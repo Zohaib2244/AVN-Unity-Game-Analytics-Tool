@@ -28,7 +28,7 @@ EXPIRY = 86400
 BATCH_PLAYERS = 20
 # Players one prepared Levels answer may cover (AVN_MAX_PREPARED_PLAYERS).
 MAX_PLAYERS = int(os.environ.get("AVN_MAX_PREPARED_PLAYERS") or 100_000)
-PARALLEL_SLICES = 6  # slices per pool process in one worker step (AVN_SCAN_PROCESSES > 1)
+PARALLEL_SLICES = 25  # slices per pool process in one worker step (AVN_SCAN_PROCESSES > 1)
 # What one Levels step may read: a batch of players, or a single heavy player on their own.
 BATCH_ROWS, BATCH_BYTES = 25_000, 16 * 1024 * 1024
 SOLO_ROWS, SOLO_BYTES = 200_000, 128 * 1024 * 1024
@@ -618,6 +618,8 @@ def _refresh(worker, game_id, revision, row, began):
                         slice_players=BATCH_PLAYERS,
                         max_rows=BATCH_ROWS,
                         max_bytes=BATCH_BYTES,
+                        solo_rows=SOLO_ROWS,
+                        solo_bytes=SOLO_BYTES,
                     ):
                         contributions.append((key, player, summary, count, token, details))
                 except journeys.BatchTooBig:

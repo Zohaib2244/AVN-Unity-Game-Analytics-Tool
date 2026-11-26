@@ -1,9 +1,9 @@
 """Levels worked out in several processes give exactly the answers of one process."""
 
 import pytest
-from parity import HIDE_TEST, build_fixture, make_storage, ranges
+from parity import HIDE_TEST, PLAYER_RULES, build_fixture, make_storage, ranges
 
-from avn_analytics import journeys, materialize, parallel_levels, views
+from avn_analytics import insights, journeys, materialize, parallel_levels, views
 
 
 @pytest.fixture
@@ -92,3 +92,109 @@ def test_scan_processes_is_a_bounded_setting(monkeypatch):
     monkeypatch.setenv("AVN_SCAN_PROCESSES", "0")
     with pytest.raises(ValueError, match="AVN_SCAN_PROCESSES"):
         Settings.from_env()
+
+
+def test_a_slice_over_its_allowance_splits_in_the_pool_with_the_same_contributions(game):
+    root, game_id, days = game
+    storage = make_storage(
+        root, analytics_read_mode="facts", read_cache_seconds=0, scan_processes=2
+    )
+    with storage.connect(storage.game_path(game_id)) as db:
+        players = journeys.scanned_players(db, *days, HIDE_TEST, "all")
+    parts = (*days, HIDE_TEST, "all", None)
+    definitions = storage.get_dictionary(game_id)
+
+    def summaries(**limits):
+        return [
+            (player, count, part[0])
+            for player, count, part in parallel_levels.player_parts(
+                storage,
+                storage.game_path(game_id),
+                players,
+                parts,
+                definitions,
+                mode="prepared",
+                slice_players=8,
+                **limits,
+            )
+        ]
+
+    whole = summaries()
+    # One row per batch forces every slice down to single players, who get the solo allowance.
+    assert summaries(max_rows=1, solo_rows=1_000_000) == whole
+    with pytest.raises(journeys.BatchTooBig):
+        summaries(max_rows=1, solo_rows=1)
+
+
+PLAYER_QUESTIONS = [
+    *(
+        {"sort": sort, "order": order}
+        for sort in (
+            "last_seen",
+            "first_seen",
+            "events",
+            "sessions",
+            "session_length",
+            "playtime",
+            "version",
+            "country",
+            "level",
+            "player",
+        )
+        for order in ("asc", "desc")
+    ),
+    {"offset": 7, "limit": 5},
+    {"search": "u00", "offset": 2},
+    *(
+        {"sort": "metric0", "conditions": rules["conditions"], "metrics": rules["metrics"]}
+        for rules in PLAYER_RULES
+    ),
+]
+
+
+@pytest.mark.parametrize("filters", [{}, HIDE_TEST])
+def test_players_in_a_pool_equal_one_query(game, filters, monkeypatch):
+    root, game_id, days = game
+    one = make_storage(root, analytics_read_mode="facts", read_cache_seconds=0)
+    expected = [
+        insights.players(one, game_id, *days, filters, **question) for question in PLAYER_QUESTIONS
+    ]
+    monkeypatch.setattr(parallel_levels, "PARTITION_EVENTS", 0)
+    used = []
+    real = parallel_levels.grouped_rows
+    monkeypatch.setattr(
+        parallel_levels,
+        "grouped_rows",
+        lambda *args, **kwargs: used.append(1) or real(*args, **kwargs),
+    )
+    pooled = make_storage(root, analytics_read_mode="facts", read_cache_seconds=0, scan_processes=3)
+    for question, answer in zip(PLAYER_QUESTIONS, expected, strict=True):
+        assert insights.players(pooled, game_id, *days, filters, **question) == answer, question
+    assert len(used) == len(PLAYER_QUESTIONS)
+
+
+def test_rows_are_ordered_like_sqlite_with_mixed_types_and_nulls():
+    import sqlite3
+
+    values = [None, 3, 2.5, "b", "B", "a", 10, None, "é", -1, 2.5]
+    rows = [
+        {"k": value, "last_seen": f"2026-01-0{index % 3}", "player": f"p{index:02d}"}
+        for index, value in enumerate(values)
+    ]
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE t(k, last_seen, player)")
+    db.executemany("INSERT INTO t VALUES(:k, :last_seen, :player)", rows)
+    for direction in ("ASC", "DESC"):
+        expected = [
+            row[0]
+            for row in db.execute(
+                f"SELECT player FROM t ORDER BY k IS NULL, k {direction}, last_seen DESC, player"
+            )
+        ]
+        ordered = parallel_levels.order_like_sqlite(
+            [dict(row) for row in rows],
+            "k",
+            direction == "DESC",
+            [("last_seen", True), ("player", False)],
+        )
+        assert [row["player"] for row in ordered] == expected

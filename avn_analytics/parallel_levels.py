@@ -61,16 +61,26 @@ def _reader(definitions, defer_details):
 
 def _slice(task):
     """One slice of players: [(player, rows read, part or None)] in player order."""
-    from . import journeys, level_views
     from .storage import Storage
 
-    (settings, path, players, parts, definitions, mode, max_rows, max_bytes) = task
-    start, end, filters, scope, until = parts
+    (settings, path, players, parts, definitions, mode, limits) = task
     reader = _reader(definitions, defer_details=mode == "live")
-    storage = Storage(settings)
-    found = []
-    with storage.connect(path) as connection:
+    with Storage(settings).connect(path) as connection:
         connection.execute("BEGIN")
+        return _players(connection, players, parts, reader, mode, limits)
+
+
+def _players(connection, players, parts, reader, mode, limits):
+    """The parts of these players. A batch over its row or byte allowance is split in halves
+    here, in the pool, down to single players, who get the larger solo allowance (as the
+    worker's own batches do); each player's part does not depend on the batch it was read in."""
+    from . import journeys, level_views
+
+    start, end, filters, scope, until = parts
+    max_rows, max_bytes, solo_rows, solo_bytes = limits
+    alone = len(players) == 1
+    found = []
+    try:
         for player, events in journeys.player_rows(
             connection,
             players,
@@ -78,8 +88,8 @@ def _slice(task):
             end,
             filters,
             until,
-            max_rows=max_rows,
-            max_bytes=max_bytes,
+            max_rows=solo_rows if alone and solo_rows else max_rows,
+            max_bytes=solo_bytes if alone and solo_bytes else max_bytes,
         ):
             counted = journeys.counted_rows(player, events, scope)
             if mode == "live":
@@ -94,6 +104,13 @@ def _slice(task):
                 )
                 part = level_views.contribution(value)
             found.append((player, len(events), part))
+    except journeys.BatchTooBig:
+        if alone:
+            raise
+        half = len(players) // 2
+        return _players(connection, players[:half], parts, reader, mode, limits) + _players(
+            connection, players[half:], parts, reader, mode, limits
+        )
     return found
 
 
@@ -113,6 +130,8 @@ def player_parts(
     slice_players=None,
     max_rows=None,
     max_bytes=None,
+    solo_rows=None,
+    solo_bytes=None,
 ):
     """Yield (player, rows read, part) for these players in player order, computed in the pool.
 
@@ -122,7 +141,15 @@ def player_parts(
     """
     pool = _executor(processes(storage.settings))
     tasks = [
-        (storage.settings, str(path), chunk, parts, definitions, mode, max_rows, max_bytes)
+        (
+            storage.settings,
+            str(path),
+            chunk,
+            parts,
+            definitions,
+            mode,
+            (max_rows, max_bytes, solo_rows, solo_bytes),
+        )
         for chunk in _slices(list(players), slice_players or SLICE_PLAYERS)
     ]
     # Keep at most a few slices per process in flight, so a stopped scan leaves little behind
@@ -165,3 +192,75 @@ def warm(storage):
     futures = [pool.submit(os.getpid) for _ in range(processes(storage.settings))]
     for future in futures:
         future.result(timeout=max(1.0, 60 - (time.monotonic() - began)))
+
+
+# ---- Grouped reads split by player (the Players page)
+#
+# A query that groups by player can be run as N partitions of the players, each in its own
+# process, and the groups put together again: every player's group is in exactly one partition.
+
+PARTITION_EVENTS = 300_000  # a smaller range is quicker in one process
+
+
+def player_partition(player, count, index):
+    """SQL keeping the players of partition `index` of `count` (a stable spread of the ids)."""
+    return f"((unicode(substr({player}, -1)) + length({player})) % {int(count)}) = {int(index)}"
+
+
+def _partition(task):
+    settings, path, sql, args, prepare = task
+    from . import insights
+    from .storage import Storage
+
+    with Storage(settings).connect(path) as connection:
+        getattr(insights, prepare)(connection)
+        return [dict(row) for row in connection.execute(sql, args)]
+
+
+def grouped_rows(storage, path, make_sql, args, prepare):
+    """Every row of make_sql(index, count) for each partition, computed in the pool.
+
+    prepare names a function in insights that registers the SQL functions the query uses."""
+    count = processes(storage.settings)
+    pool = _executor(count)
+    futures = [
+        pool.submit(
+            _partition, (storage.settings, str(path), make_sql(index, count), args, prepare)
+        )
+        for index in range(count)
+    ]
+    rows = []
+    try:
+        for future in futures:
+            while True:
+                readbudget.check()
+                try:
+                    rows.extend(future.result(timeout=0.25))
+                    break
+                except FutureTimeout:
+                    continue
+    finally:
+        for future in futures:
+            future.cancel()
+    return rows
+
+
+def _sqlite_order(value):
+    """A Python key that orders non-NULL values as SQLite does: numbers, then text (BINARY),
+    then blobs."""
+    if isinstance(value, (int, float)):
+        return (0, value)
+    if isinstance(value, str):
+        return (1, value)
+    return (2, bytes(value))
+
+
+def order_like_sqlite(rows, key, descending, then):
+    """Sort rows as ORDER BY key IS NULL, key [DESC], then... would; then is a list of
+    (column, descending). Stable sorts, last tie-breaker first."""
+    for column, down in reversed(then):
+        rows.sort(key=lambda row, column=column: _sqlite_order(row[column]), reverse=down)
+    present = [row for row in rows if row[key] is not None]
+    missing = [row for row in rows if row[key] is None]
+    present.sort(key=lambda row: _sqlite_order(row[key]), reverse=descending)
+    return present + missing

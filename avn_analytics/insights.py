@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from . import analytics, event_stats, rules, segments, session_state, stories
+from . import analytics, event_stats, parallel_levels, rules, segments, session_state, stories
 from .models import timestamp
 from .session_state import WATCHED_SQL, SessionState
 
@@ -1077,6 +1077,15 @@ def _player_progress(connection, source, condition, args, ids):
     return highest, last_events
 
 
+def player_functions(connection):
+    """The SQL functions the Players read uses."""
+    connection.create_function("version_key", 1, version_key, deterministic=True)
+    connection.create_aggregate("newest_version", 1, _NewestVersion)
+    average, total_length = _session_length_aggregates()
+    connection.create_aggregate("average_session_length", 7, average)
+    connection.create_aggregate("total_session_length", 7, total_length)
+
+
 def players(
     storage,
     game_id,
@@ -1188,26 +1197,17 @@ def players(
             having_args += page_ids
             order_by = "last_seen"
         having = f"HAVING {' AND '.join(clauses)}" if clauses else ""
-        connection.create_function("version_key", 1, version_key, deterministic=True)
-        connection.create_aggregate("newest_version", 1, _NewestVersion)
-        average, total_length = _session_length_aggregates()
-        connection.create_aggregate("average_session_length", 7, average)
-        connection.create_aggregate("total_session_length", 7, total_length)
+        player_functions(connection)
         anonymous_events = connection.execute(
             f"SELECT count(*) FROM {table} WHERE {condition} AND NOT ({source.identified})", args
-        ).fetchone()[0]
-        total = connection.execute(
-            f"SELECT count(*) FROM (SELECT {player} AS player FROM {table} "
-            f"WHERE {condition} AND {source.identified} "
-            f"GROUP BY player {total_having})",
-            (*args, *total_args),
         ).fetchone()[0]
         session_values = (
             f"{player}, {session}, name, client_ts, server_ts, {source.param('seq')}, "
             f"CASE WHEN name IN ({WATCHED_SQL}) THEN {source.params} END"
         )
-        rows = connection.execute(
-            f"""SELECT {player} AS player, count(*) AS events,
+
+        def grouped(part=""):
+            return f"""SELECT {player} AS player, count(*) AS events,
                        count(DISTINCT {session}) AS sessions,
                        average_session_length({session_values}) AS avg_session_seconds,
                        total_session_length({session_values}) AS total_play_seconds,
@@ -1217,13 +1217,62 @@ def players(
                        max({source.envelope("country")}) AS country,
                        max({source.environment}) AS environment,
                        max({source.envelope("user_id")} IS NOT NULL) AS has_user_id
-                       {"".join(columns)}
-                FROM {table} WHERE {condition} AND {source.identified} GROUP BY player {having}
-                ORDER BY {order_by} IS NULL, {order_by} {direction}, last_seen DESC, player
-                LIMIT ? OFFSET ?""",
-            (*column_args, *args, *having_args, limit, 0 if page_ids is not None else offset),
-        )
-        rows = rows.fetchall()
+                       {"".join(columns)}{sort_column}
+                FROM {table} WHERE {condition} AND {source.identified} {part}
+                GROUP BY player {having}"""
+
+        # Sorting by an aggregate that is not a result column: carry it out as one, so the
+        # pooled read below can order the groups again.
+        pooled = page_ids is None and parallel_levels.processes(storage.settings) > 1
+        sort_column = f", {order_by} AS sort_value" if pooled and sort == "level" else ""
+        if pooled:
+            pooled = (
+                connection.execute(
+                    f"SELECT count(*) FROM {table} WHERE {condition}", args
+                ).fetchone()[0]
+                >= parallel_levels.PARTITION_EVENTS
+            )
+        if pooled:
+            # The same groups, a share of the players per process (see parallel_levels.py),
+            # then ordered exactly as the single query orders them.
+            key = {"level": "sort_value", "country": "country"}.get(sort, order_by)
+            if sort == "version":
+                key = "version_key(app_version)"
+            everyone = parallel_levels.grouped_rows(
+                storage,
+                storage.game_path(game_id),
+                lambda index, count: (
+                    f"SELECT *, {key} AS sort_key FROM ("
+                    + grouped(f"AND {parallel_levels.player_partition(player, count, index)}")
+                    + ")"
+                ),
+                (*column_args, *args, *having_args),
+                "player_functions",
+            )
+            total = len(everyone)
+            everyone = parallel_levels.order_like_sqlite(
+                everyone,
+                "sort_key",
+                direction == "DESC",
+                [("last_seen", True), ("player", False)],
+            )
+            rows = everyone[offset : offset + limit]
+            for row in rows:
+                row.pop("sort_key")
+                row.pop("sort_value", None)
+        else:
+            total = connection.execute(
+                f"SELECT count(*) FROM (SELECT {player} AS player FROM {table} "
+                f"WHERE {condition} AND {source.identified} "
+                f"GROUP BY player {total_having})",
+                (*args, *total_args),
+            ).fetchone()[0]
+            rows = connection.execute(
+                grouped()
+                + f" ORDER BY {order_by} IS NULL, {order_by} {direction}, last_seen DESC, player"
+                " LIMIT ? OFFSET ?",
+                (*column_args, *args, *having_args, limit, 0 if page_ids is not None else offset),
+            ).fetchall()
         if page_ids is not None:
             position = {pid: at for at, pid in enumerate(page_ids)}
             rows.sort(key=lambda row: position[row["player"]])
