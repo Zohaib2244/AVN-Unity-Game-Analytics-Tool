@@ -1087,7 +1087,10 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         game_id: UUID, start: DateParam, end: DateParam, tz_offset: TimezoneOffset = 0
     ):
         days = day_range(start, end, tz_offset)
-        if settings.analytics_read_mode == "prepared":
+
+        def menus():
+            if settings.analytics_read_mode != "prepared":
+                return insights.facets_with_builds(storage, str(game_id), *days)
             from . import views
 
             # The worker keeps the menus of a range ready, like the pages (see views.py).
@@ -1098,12 +1101,8 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
                 (days, {}),
                 lambda: insights.facets_with_builds(storage, str(game_id), *days),
             )
-        return cached(
-            game_id,
-            "facets",
-            days,
-            lambda: insights.facets_with_builds(storage, str(game_id), *days),
-        )
+
+        return cached(game_id, "facets", days, menus)
 
     @admin_api.get("/v1/games/{game_id}/insights/summary")
     def insights_summary(
