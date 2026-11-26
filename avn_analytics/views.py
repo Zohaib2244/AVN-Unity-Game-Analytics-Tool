@@ -8,6 +8,7 @@ context/definition changes discard staging. No read snapshot survives a worker t
 import hashlib
 import json
 import logging
+import os
 import sqlite3
 import time
 import zlib
@@ -18,13 +19,16 @@ from datetime import datetime
 
 from fastapi import HTTPException
 
-from . import analytics, level_views
+from . import analytics, level_views, parallel_levels
 
 logger = logging.getLogger(__name__)
 
 VERSION = 6
 EXPIRY = 86400
 BATCH_PLAYERS = 20
+# Players one prepared Levels answer may cover (AVN_MAX_PREPARED_PLAYERS).
+MAX_PLAYERS = int(os.environ.get("AVN_MAX_PREPARED_PLAYERS") or 100_000)
+PARALLEL_SLICES = 6  # slices per pool process in one worker step (AVN_SCAN_PROCESSES > 1)
 # What one Levels step may read: a batch of players, or a single heavy player on their own.
 BATCH_ROWS, BATCH_BYTES = 25_000, 16 * 1024 * 1024
 SOLO_ROWS, SOLO_BYTES = 200_000, 128 * 1024 * 1024
@@ -509,7 +513,7 @@ def _refresh(worker, game_id, revision, row, began):
                     stage["contexts"] = contexts
             if stage is None:
                 players = journeys.scanned_players(
-                    connection, start, end, filters, scope, mark, max_players=100_000
+                    connection, start, end, filters, scope, mark, max_players=MAX_PLAYERS
                 )
                 # A published generation retains per-player contributions. Only identities with
                 # newer facts need recomputing; context/definition changes require a full rebuild.
@@ -591,12 +595,39 @@ def _refresh(worker, game_id, revision, row, began):
                 )
                 return True
             mark = stage["watermark"]
+            pool = parallel_levels.processes(storage.settings)
             queued = connection.execute(
                 "SELECT ordinal, player FROM analytics_queue WHERE view_key=? AND ordinal>=? "
                 "ORDER BY ordinal LIMIT ?",
-                (key, row["cursor"], BATCH_PLAYERS),
+                (key, row["cursor"], BATCH_PLAYERS * (PARALLEL_SLICES * pool if pool > 1 else 1)),
             ).fetchall()
-            if queued:
+            contributions = None
+            if len(queued) > BATCH_PLAYERS:
+                # Several processes work out slices of BATCH_PLAYERS players, each within the
+                # same row and byte allowance as one batch (see parallel_levels.py).
+                contributions = []
+                try:
+                    for player, count, (summary, token, details) in parallel_levels.player_parts(
+                        storage,
+                        path,
+                        [item["player"] for item in queued],
+                        (start, end, filters, scope, mark),
+                        snapshot.get_dictionary(game_id),
+                        mode="prepared",
+                        check=lambda: _guard(worker, revision, began),
+                        slice_players=BATCH_PLAYERS,
+                        max_rows=BATCH_ROWS,
+                        max_bytes=BATCH_BYTES,
+                    ):
+                        contributions.append((key, player, summary, count, token, details))
+                except journeys.BatchTooBig:
+                    pass
+                # Slices arrive whole and in order: keep the players worked out so far; a slice
+                # that was too big is redone below, alone and halved as before.
+                queued = queued[: len(contributions)] or queued[:BATCH_PLAYERS]
+                if not contributions:
+                    contributions = None
+            if queued and contributions is None:
                 reader = journeys._Reader(stories.Labeler(snapshot.get_dictionary(game_id)))
                 while True:
                     # Players with long histories can push a batch past its allowance: halve the
@@ -618,6 +649,7 @@ def _refresh(worker, game_id, revision, row, began):
                         if alone:
                             raise
                         queued = queued[: len(queued) // 2]
+            if queued:
                 if sum(level_views.contribution_bytes(item) for item in contributions) > remaining:
                     raise ValueError("Prepared answers exceed the derived storage budget")
                 _guard(worker, revision, began)

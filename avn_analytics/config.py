@@ -25,6 +25,8 @@ class Settings:
     # The longest a dashboard read may run (it is also stopped when the browser goes away); 0 = no
     # limit. The website itself gives up after 60 s, so this is only a ceiling.
     read_deadline_seconds: int = 120
+    # Processes a big Levels scan is spread over (see parallel_levels.py); 1 = no pool.
+    scan_processes: int = 1
     # Where dashboards read events (see analytics.py): legacy = the raw events' JSON; facts = the
     # analytics facts of games whose facts are complete (others stay on legacy); prepared = also
     # answers the analytics worker prepared in advance, when they are fresh.
@@ -89,6 +91,8 @@ class Settings:
             raise ValueError("Invalid storage or request limits")
         if not 0 <= self.read_cache_seconds <= 3600:
             raise ValueError("AVN_READ_CACHE_SECONDS must be between 0 and 3600")
+        if not 1 <= self.scan_processes <= 64:
+            raise ValueError("AVN_SCAN_PROCESSES must be between 1 and 64")
         if not 0 <= self.read_deadline_seconds <= 3600:
             raise ValueError("AVN_READ_DEADLINE_SECONDS must be between 0 and 3600")
         if self.analytics_read_mode not in ("legacy", "facts", "prepared"):
@@ -137,6 +141,7 @@ class Settings:
             max_export_bytes=int(os.environ.get("AVN_MAX_EXPORT_BYTES", "268435456")),
             read_cache_seconds=int(os.environ.get("AVN_READ_CACHE_SECONDS", "60")),
             read_deadline_seconds=int(os.environ.get("AVN_READ_DEADLINE_SECONDS", "120")),
+            scan_processes=int(_text("AVN_SCAN_PROCESSES", "1")),
             analytics_read_mode=_text("AVN_ANALYTICS_READ_MODE", "facts").lower(),
             analytics_worker_default_enabled=_flag("AVN_ANALYTICS_WORKER_DEFAULT_ENABLED", True),
             analytics_batch_rows=int(_text("AVN_ANALYTICS_BATCH_ROWS", "5000")),

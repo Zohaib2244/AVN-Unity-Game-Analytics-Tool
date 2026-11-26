@@ -6,6 +6,7 @@ level events are folded into one line, noise is dropped, and sessions become cha
 """
 
 import json
+import math
 import re
 from collections import Counter
 from datetime import datetime
@@ -144,6 +145,9 @@ def _int(value):
     try:
         number = float(value)
     except (TypeError, ValueError):
+        return None
+    # "Infinity", "NaN" and the like are not level numbers (int() would raise on them).
+    if not math.isfinite(number):
         return None
     return int(number) if number == int(number) else None
 

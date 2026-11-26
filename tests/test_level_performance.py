@@ -307,3 +307,14 @@ def test_summary_keeps_exact_seconds_compactly():
     assert json.loads(json.dumps(compact.levels[1]["seconds"], default=sorted)) == sorted(
         plain.levels[1]["seconds"]
     )
+
+
+@pytest.mark.parametrize("value", ["Infinity", "-Infinity", "inf", "NaN", float("inf"), 1e999])
+def test_non_finite_level_values_are_not_level_numbers(value):
+    # A game sent LEVEL_NUMBER "Infinity"; int(float("inf")) raised and stopped prepared Levels.
+    assert stories._int(value) is None
+    params = {"STATE": "Started", "LEVEL_NUMBER": value}
+    labeler = stories.Labeler()
+    labeler.label("LEVEL_ANALYSIS", params, "1.0")
+    reader = journeys._Reader(labeler)
+    reader.level("LEVEL_ANALYSIS", json.dumps(params), "1.0")

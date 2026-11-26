@@ -14,7 +14,7 @@ from statistics import median
 
 from fastapi import HTTPException
 
-from . import level_exits, readbudget, stories
+from . import level_exits, parallel_levels, readbudget, stories
 from .insights import (
     IDENTIFIED,
     MAX_FUNNEL_EVENTS,
@@ -1022,11 +1022,31 @@ def _scan_levels(storage, game_id, start, end, filters, scope, definitions):
             raise _TooMuch("range")
         if source.facts:
             players = scanned_players(connection, start, end, filters, scope)
-            rows = _limited(
-                player_rows(connection, players, start, end, filters),
-                "range" if scope == "first_session" else "history",
-                scope,
-            )
+            kind = "range" if scope == "first_session" else "history"
+            if parallel_levels.wanted(storage, len(players)):
+                # The same parts, worked out in several processes (see parallel_levels.py).
+                read = 0
+                for _player, count, part in parallel_levels.player_parts(
+                    storage,
+                    storage.game_path(game_id),
+                    players,
+                    (start, end, filters, scope, None),
+                    definitions,
+                ):
+                    read += count
+                    if read > MAX_FUNNEL_EVENTS:
+                        raise _TooMuch(kind)
+                    if part is not None:
+                        totals.add(part)
+                return {
+                    "levels": totals.levels,
+                    "transitions": totals.transitions(),
+                    "features": totals.features,
+                    "features_without_returners": totals.features_without_returners,
+                    "anonymous_events": anonymous_events,
+                    "too_many": too_many,
+                }
+            rows = _limited(player_rows(connection, players, start, end, filters), kind, scope)
         elif scope == "first_session":
             rows = _first_sessions(connection, start, end, filters, source)
         else:
