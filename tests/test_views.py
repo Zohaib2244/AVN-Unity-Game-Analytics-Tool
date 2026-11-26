@@ -947,7 +947,13 @@ def test_the_worker_container_is_passed_the_settings_only_it_uses():
     compose = (Path(__file__).parent.parent / "compose.yaml").read_text()
     worker = compose[compose.index("\n  worker:") :]
     worker = worker[: worker.index("command:")]
-    for name in ("AVN_ANALYTICS_PREPARE_SECONDS", "AVN_ANALYTICS_SUMMARY_MEMORY_BYTES"):
+    for name in (
+        "AVN_ANALYTICS_PREPARE_SECONDS",
+        "AVN_ANALYTICS_SUMMARY_MEMORY_BYTES",
+        "AVN_SCAN_PROCESSES",
+        "AVN_MAX_SCAN_EVENTS",
+        "AVN_MAX_PREPARED_PLAYERS",
+    ):
         assert name in worker
 
 
