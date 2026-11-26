@@ -1086,6 +1086,87 @@ def player_functions(connection):
     connection.create_aggregate("total_session_length", 7, total_length)
 
 
+PLAYER_TABLE_KEYS = {
+    "last_seen": "last_seen",
+    "first_seen": "first_seen",
+    "events": "events",
+    "sessions": "sessions",
+    "session_length": "avg_session_seconds",
+    "playtime": "total_play_seconds",
+    "country": "country",
+    "level": "level_sort",
+    "player": "player",
+}
+
+
+def player_table(storage, game_id, start, end, filters=None, check=None):
+    """Every player active in the range with the columns the Players page lists and sorts by,
+    unsorted: what a prepared Players answer keeps (see views.py). players() sorts and pages it
+    exactly as its own query would."""
+    with storage.connect(storage.game_path(game_id)) as connection:
+        source = read_source(storage, connection)
+        condition, args = where(start, end, filters, source=source)
+        player_functions(connection)
+        table, player = source.table, source.player
+        anonymous_events = connection.execute(
+            f"SELECT count(*) FROM {table} WHERE {condition} AND NOT ({source.identified})", args
+        ).fetchone()[0]
+        level = f"json_type({source.params}, '$.LEVEL_NUMBER')"
+        level_sort = (
+            f"max(CASE WHEN {level} IN ('integer', 'real') "
+            f"THEN json_extract({source.params}, '$.LEVEL_NUMBER') END)"
+        )
+        sql = (
+            _player_columns_sql(source, condition)
+            + f", {level_sort} AS level_sort "
+            + (f"FROM {table} WHERE {condition} AND {source.identified} {{part}} GROUP BY player")
+        )
+        if parallel_levels.processes(storage.settings) > 1:
+            rows = parallel_levels.grouped_rows(
+                storage,
+                storage.game_path(game_id),
+                lambda index, count: sql.format(
+                    part=f"AND {parallel_levels.player_partition(player, count, index)}"
+                ),
+                args,
+                "player_functions",
+                check=check,
+            )
+        else:
+            rows = [dict(row) for row in connection.execute(sql.format(part=""), args)]
+    return {"rows": rows, "total": len(rows), "anonymous_events": anonymous_events}
+
+
+def _player_columns_sql(source, condition):
+    player, session = source.player, source.session
+    session_values = (
+        f"{player}, {session}, name, client_ts, server_ts, {source.param('seq')}, "
+        f"CASE WHEN name IN ({WATCHED_SQL}) THEN {source.params} END"
+    )
+    return f"""SELECT {player} AS player, count(*) AS events,
+                       count(DISTINCT {session}) AS sessions,
+                       average_session_length({session_values}) AS avg_session_seconds,
+                       total_session_length({session_values}) AS total_play_seconds,
+                       min(client_ts) AS first_seen, max(client_ts) AS last_seen,
+                       max({source.envelope("platform")}) AS platform,
+                       newest_version({source.envelope("app_version")}) AS app_version,
+                       max({source.envelope("country")}) AS country,
+                       max({source.environment}) AS environment,
+                       max({source.envelope("user_id")} IS NOT NULL) AS has_user_id"""
+
+
+def _sorted_player_table(rows, sort, order):
+    """The rows of player_table in the order of players()' query (ORDER BY key IS NULL, key,
+    last_seen DESC, player)."""
+    if sort == "version":
+        rows = [{**row, "sort_key": version_key(row["app_version"])} for row in rows]
+    else:
+        rows = [{**row, "sort_key": row[PLAYER_TABLE_KEYS[sort]]} for row in rows]
+    return parallel_levels.order_like_sqlite(
+        rows, "sort_key", order != "asc", [("last_seen", True), ("player", False)]
+    )
+
+
 def players(
     storage,
     game_id,
@@ -1159,7 +1240,7 @@ def players(
                 clauses.append(f"coalesce({expr}, 0) >= ?")
                 expr_args = [*expr_args, rule.get("min_times") or 1]
             having_args += expr_args
-        table, player, session = source.table, source.player, source.session
+        table, player = source.table, source.player
         page_ids = None
         total_having = f"HAVING {' AND '.join(clauses)}" if clauses else ""
         total_args = list(having_args)
@@ -1198,28 +1279,50 @@ def players(
             order_by = "last_seen"
         having = f"HAVING {' AND '.join(clauses)}" if clauses else ""
         player_functions(connection)
+        if (
+            storage.settings.analytics_read_mode == "prepared"
+            and source.facts
+            and page_ids is None
+            and not search
+            and not conditions
+            and not metrics
+            and (sort in PLAYER_TABLE_KEYS or sort == "version")
+        ):
+            # The whole table is prepared by the worker (views.py); sort and page it here.
+            from . import views
+
+            listing = views.answer(
+                storage,
+                game_id,
+                "players",
+                ((start, end), filters or {}),
+                lambda: player_table(storage, game_id, start, end, filters),
+            )
+            rows = _sorted_player_table(listing["rows"], sort, order)[offset : offset + limit]
+            for row in rows:
+                row.pop("sort_key")
+                row.pop("level_sort")
+            return _player_listing(
+                connection,
+                source,
+                condition,
+                args,
+                rows,
+                listing["total"],
+                listing["anonymous_events"],
+                metrics,
+            )
         anonymous_events = connection.execute(
             f"SELECT count(*) FROM {table} WHERE {condition} AND NOT ({source.identified})", args
         ).fetchone()[0]
-        session_values = (
-            f"{player}, {session}, name, client_ts, server_ts, {source.param('seq')}, "
-            f"CASE WHEN name IN ({WATCHED_SQL}) THEN {source.params} END"
-        )
 
         def grouped(part=""):
-            return f"""SELECT {player} AS player, count(*) AS events,
-                       count(DISTINCT {session}) AS sessions,
-                       average_session_length({session_values}) AS avg_session_seconds,
-                       total_session_length({session_values}) AS total_play_seconds,
-                       min(client_ts) AS first_seen, max(client_ts) AS last_seen,
-                       max({source.envelope("platform")}) AS platform,
-                       newest_version({source.envelope("app_version")}) AS app_version,
-                       max({source.envelope("country")}) AS country,
-                       max({source.environment}) AS environment,
-                       max({source.envelope("user_id")} IS NOT NULL) AS has_user_id
-                       {"".join(columns)}{sort_column}
+            return (
+                _player_columns_sql(source, condition)
+                + f"""{"".join(columns)}{sort_column}
                 FROM {table} WHERE {condition} AND {source.identified} {part}
                 GROUP BY player {having}"""
+            )
 
         # Sorting by an aggregate that is not a result column: carry it out as one, so the
         # pooled read below can order the groups again.
@@ -1276,29 +1379,36 @@ def players(
         if page_ids is not None:
             position = {pid: at for at, pid in enumerate(page_ids)}
             rows.sort(key=lambda row: position[row["player"]])
-        highest, last_events = _player_progress(
-            connection, source, condition, args, [row["player"] for row in rows]
+        return _player_listing(
+            connection, source, condition, args, rows, total, anonymous_events, metrics
         )
-        result = []
-        for row in rows:
-            item = dict(row)
-            item["highest_level"] = highest.get(item["player"])
-            item["last_event"] = last_events.get(item["player"])
-            for key in ("avg_session_seconds", "total_play_seconds"):
-                if item[key] is not None:
-                    item[key] = round(item[key], 1)
-            item["metrics"] = [
-                round(item.pop(f"m{n}"), 2)
-                if isinstance(item.get(f"m{n}"), float)
-                else item.pop(f"m{n}")
-                for n in range(len(metrics))
-            ]
-            result.append(item)
-        return {
-            "total": total,
-            "players": result,
-            "context": {"anonymous_events": anonymous_events},
-        }
+
+
+def _player_listing(connection, source, condition, args, rows, total, anonymous_events, metrics):
+    """The Players answer for these listed rows: each one's highest level and last event."""
+    highest, last_events = _player_progress(
+        connection, source, condition, args, [row["player"] for row in rows]
+    )
+    result = []
+    for row in rows:
+        item = dict(row)
+        item["highest_level"] = highest.get(item["player"])
+        item["last_event"] = last_events.get(item["player"])
+        for key in ("avg_session_seconds", "total_play_seconds"):
+            if item[key] is not None:
+                item[key] = round(item[key], 1)
+        item["metrics"] = [
+            round(item.pop(f"m{n}"), 2)
+            if isinstance(item.get(f"m{n}"), float)
+            else item.pop(f"m{n}")
+            for n in range(len(metrics))
+        ]
+        result.append(item)
+    return {
+        "total": total,
+        "players": result,
+        "context": {"anonymous_events": anonymous_events},
+    }
 
 
 # The envelope fields a timeline shows, as the facts hold them.

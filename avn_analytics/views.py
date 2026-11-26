@@ -208,6 +208,8 @@ def answer(storage, game_id, kind, parts, compute, *, level=None, defer=False):
             if groups is not None and level in result["transitions"]:
                 result["transitions"][level]["groups"] = groups
             return result
+        if kind != "summary":
+            return result
         # Confidence is presentation state, so a threshold edit needs no event rebuild.
         threshold = storage.analytics_thresholds(game_id)["retention_min_users"]
         result["context"].update(
@@ -500,6 +502,12 @@ def _refresh(worker, game_id, revision, row, began):
         elif kind == "summary":
             days, filters, offset = parts
             result = insights.summary(snapshot, game_id, *days, filters, offset)
+            stage = None
+        elif kind == "players":
+            days, filters = parts
+            result = insights.player_table(
+                snapshot, game_id, *days, filters, check=lambda: _guard(worker, revision, began)
+            )
             stage = None
         else:
             start, end, filters, scope = parts

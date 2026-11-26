@@ -198,3 +198,53 @@ def test_rows_are_ordered_like_sqlite_with_mixed_types_and_nulls():
             [("last_seen", True), ("player", False)],
         )
         assert [row["player"] for row in ordered] == expected
+
+
+TABLE_QUESTIONS = [
+    {"sort": sort, "order": order, "offset": offset, "limit": 7}
+    for sort in (
+        "last_seen",
+        "first_seen",
+        "events",
+        "sessions",
+        "session_length",
+        "playtime",
+        "version",
+        "country",
+        "level",
+        "player",
+    )
+    for order in ("asc", "desc")
+    for offset in (0, 5)
+]
+
+
+@pytest.mark.parametrize("processes", [1, 3])
+@pytest.mark.parametrize("filters", [{}, HIDE_TEST])
+def test_prepared_players_table_equals_the_live_query(game, filters, processes, monkeypatch):
+    root, game_id, days = game
+    live = make_storage(root, analytics_read_mode="facts", read_cache_seconds=0)
+    expected = [
+        insights.players(live, game_id, *days, filters, **question) for question in TABLE_QUESTIONS
+    ]
+    storage = make_storage(
+        root, analytics_read_mode="prepared", read_cache_seconds=0, scan_processes=processes
+    )
+    # The first read registers the table (and answers live), then the worker prepares it.
+    first = insights.players(storage, game_id, *days, filters)
+    assert first == insights.players(live, game_id, *days, filters)
+    worker = materialize.Worker(storage, identity="test")
+    for _ in range(50):
+        worker.tick()
+        with storage.connect(storage.game_path(game_id)) as db:
+            rows = db.execute("SELECT spec, answer, error FROM analytics_views").fetchall()
+        assert not any(row["error"] for row in rows), [row["error"] for row in rows]
+        if any(row["spec"].startswith('["players"') and row["answer"] for row in rows):
+            break
+    else:
+        pytest.fail("the players table was not prepared")
+    monkeypatch.setattr(
+        insights, "player_table", lambda *args, **kwargs: pytest.fail("unexpected live table")
+    )
+    for question, answer in zip(TABLE_QUESTIONS, expected, strict=True):
+        assert insights.players(storage, game_id, *days, filters, **question) == answer, question

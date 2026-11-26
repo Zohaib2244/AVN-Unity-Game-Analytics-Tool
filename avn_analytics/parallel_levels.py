@@ -217,7 +217,7 @@ def _partition(task):
         return [dict(row) for row in connection.execute(sql, args)]
 
 
-def grouped_rows(storage, path, make_sql, args, prepare):
+def grouped_rows(storage, path, make_sql, args, prepare, check=None):
     """Every row of make_sql(index, count) for each partition, computed in the pool.
 
     prepare names a function in insights that registers the SQL functions the query uses."""
@@ -233,7 +233,7 @@ def grouped_rows(storage, path, make_sql, args, prepare):
     try:
         for future in futures:
             while True:
-                readbudget.check()
+                (check or readbudget.check)()
                 try:
                     rows.extend(future.result(timeout=0.25))
                     break
