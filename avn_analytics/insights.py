@@ -305,6 +305,16 @@ def published_builds(storage, game_id, start, end):
     )
 
 
+def facets_with_builds(storage, game_id, start, end):
+    """The filter choices, plus the newest published build and the one before it."""
+    builds = published_builds(storage, game_id, start, end)
+    return {
+        **facets(storage, game_id, start, end),
+        "latest_app_version": builds[0] if builds else None,
+        "previous_app_version": builds[1] if len(builds) > 1 else None,
+    }
+
+
 def latest_build(storage, game_id, start, end):
     """The newest published app version in the range, or None."""
     return next(iter(published_builds(storage, game_id, start, end)), None)

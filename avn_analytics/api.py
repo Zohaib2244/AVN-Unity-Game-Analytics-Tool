@@ -1087,11 +1087,22 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         game_id: UUID, start: DateParam, end: DateParam, tz_offset: TimezoneOffset = 0
     ):
         days = day_range(start, end, tz_offset)
+        if settings.analytics_read_mode == "prepared":
+            from . import views
+
+            # The worker keeps the menus of a range ready, like the pages (see views.py).
+            return views.answer(
+                storage,
+                str(game_id),
+                "facets",
+                (days, {}),
+                lambda: insights.facets_with_builds(storage, str(game_id), *days),
+            )
         return cached(
             game_id,
             "facets",
             days,
-            lambda: _facets_with_builds(storage, str(game_id), days),
+            lambda: insights.facets_with_builds(storage, str(game_id), *days),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/summary")
@@ -1929,16 +1940,6 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     app.include_router(admin_api)
     return app
-
-
-def _facets_with_builds(storage, game_id, days):
-    """The filter choices, plus the newest published build and the one before it."""
-    builds = insights.published_builds(storage, game_id, *days)
-    return {
-        **insights.facets(storage, game_id, *days),
-        "latest_app_version": builds[0] if builds else None,
-        "previous_app_version": builds[1] if len(builds) > 1 else None,
-    }
 
 
 def dump_on_signal():

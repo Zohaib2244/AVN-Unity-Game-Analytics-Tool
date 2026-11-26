@@ -1,5 +1,7 @@
 """Levels worked out in several processes give exactly the answers of one process."""
 
+import json
+
 import pytest
 from parity import HIDE_TEST, PLAYER_RULES, build_fixture, make_storage, ranges
 
@@ -248,3 +250,46 @@ def test_prepared_players_table_equals_the_live_query(game, filters, processes, 
     )
     for question, answer in zip(TABLE_QUESTIONS, expected, strict=True):
         assert insights.players(storage, game_id, *days, filters, **question) == answer, question
+
+
+def test_prepared_filter_menus_equal_the_live_ones(game, monkeypatch):
+    from datetime import date, timedelta
+
+    from fastapi.testclient import TestClient
+
+    from avn_analytics.api import create_app
+    from avn_analytics.config import Settings
+
+    root, game_id, days = game
+    start, end = days[0][:10], days[1][:10]
+    after = (date.fromisoformat(end) + timedelta(days=1)).isoformat()
+    live = make_storage(root, analytics_read_mode="facts", read_cache_seconds=0)
+    expected = insights.facets_with_builds(
+        live, game_id, f"{start}T00:00:00.000000+00:00", f"{after}T00:00:00.000000+00:00"
+    )
+    settings = Settings(
+        data_dir=root, admin_token="x" * 40, analytics_read_mode="prepared", read_cache_seconds=0
+    )
+    client = TestClient(create_app(settings, admin=True))
+    headers = {"Authorization": "Bearer " + "x" * 40}
+    query = {"start": start, "end": end}
+    first = client.get(f"/v1/games/{game_id}/insights/facets", params=query, headers=headers)
+    assert first.status_code == 200
+    storage = make_storage(root, analytics_read_mode="prepared", read_cache_seconds=0)
+    worker = materialize.Worker(storage, identity="test")
+    for _ in range(50):
+        worker.tick()
+        with storage.connect(storage.game_path(game_id)) as db:
+            ready = db.execute(
+                "SELECT answer FROM analytics_views WHERE spec LIKE '[\"facets\"%'"
+            ).fetchone()
+        if ready and ready["answer"]:
+            break
+    else:
+        pytest.fail("the filter menus were not prepared")
+    monkeypatch.setattr(
+        insights, "facets_with_builds", lambda *args: pytest.fail("unexpected live menus")
+    )
+    again = client.get(f"/v1/games/{game_id}/insights/facets", params=query, headers=headers)
+    assert again.status_code == 200
+    assert first.json() == again.json() == json.loads(json.dumps(expected))

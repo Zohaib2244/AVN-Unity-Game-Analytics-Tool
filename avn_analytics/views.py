@@ -503,6 +503,10 @@ def _refresh(worker, game_id, revision, row, began):
             days, filters, offset = parts
             result = insights.summary(snapshot, game_id, *days, filters, offset)
             stage = None
+        elif kind == "facets":
+            days, _filters = parts
+            result = insights.facets_with_builds(snapshot, game_id, *days)
+            stage = None
         elif kind == "players":
             days, filters = parts
             result = insights.player_table(
