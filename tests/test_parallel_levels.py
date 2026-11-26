@@ -293,3 +293,22 @@ def test_prepared_filter_menus_equal_the_live_ones(game, monkeypatch):
     again = client.get(f"/v1/games/{game_id}/insights/facets", params=query, headers=headers)
     assert again.status_code == 200
     assert first.json() == again.json() == json.loads(json.dumps(expected))
+
+
+def test_the_overview_tool_reads_the_prepared_overview(game, monkeypatch):
+    from avn_analytics.nutbot import NutBot
+
+    root, game_id, days = game
+    storage = make_storage(root, analytics_read_mode="prepared", read_cache_seconds=0)
+    expected = insights.summary(storage, game_id, *days, HIDE_TEST)
+    asked = []
+    real = views.answer
+    monkeypatch.setattr(
+        views, "answer", lambda *args, **kwargs: asked.append(args[2]) or real(*args, **kwargs)
+    )
+    bot = NutBot.__new__(NutBot)
+    bot.storage = storage
+    monkeypatch.setattr(NutBot, "_range", lambda self, run, args: days)
+    monkeypatch.setattr(NutBot, "_filters", lambda self, run, args: HIDE_TEST)
+    assert bot.tool_get_overview(None, game_id, {}) == expected
+    assert asked == ["summary"]

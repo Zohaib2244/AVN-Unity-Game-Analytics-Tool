@@ -854,7 +854,19 @@ Analysis guide
 
     def tool_get_overview(self, run, game_id, args):
         start, end = self._range(run, args)
-        return insights.summary(self.storage, game_id, start, end, self._filters(run, args))
+        filters = self._filters(run, args)
+        if self.storage.settings.analytics_read_mode == "prepared":
+            from . import views
+
+            # The same prepared Overview the website reads (kept fresh by the worker).
+            return views.answer(
+                self.storage,
+                game_id,
+                "summary",
+                ((start, end), filters, 0),
+                lambda: insights.summary(self.storage, game_id, start, end, filters),
+            )
+        return insights.summary(self.storage, game_id, start, end, filters)
 
     def tool_run_funnel(self, run, game_id, args):
         start, end, raw = self._funnel_query(args, run)
