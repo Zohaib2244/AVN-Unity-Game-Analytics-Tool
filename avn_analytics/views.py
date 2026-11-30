@@ -23,7 +23,7 @@ from . import analytics, level_views, parallel_levels
 
 logger = logging.getLogger(__name__)
 
-VERSION = 6
+VERSION = 7
 EXPIRY = 86400
 BATCH_PLAYERS = 20
 # Players one prepared Levels answer may cover (AVN_MAX_PREPARED_PLAYERS).
@@ -244,9 +244,6 @@ def restore_scan(scan):
     scan["levels"] = {int(key): value for key, value in scan["levels"].items()}
     scan["transitions"] = {int(key): value for key, value in scan["transitions"].items()}
     scan["features"] = {int(key): value for key, value in scan.get("features", {}).items()}
-    scan["features_without_returners"] = {
-        int(key): value for key, value in scan.get("features_without_returners", {}).items()
-    }
     for level in scan["levels"].values():
         for field in ("other", "powerups"):
             level[field] = Counter(level[field])
@@ -432,7 +429,7 @@ def _level_contributions(connection, key, queued, parts, reader, check, max_rows
         check()
         if len(events) > journeys.MAX_FUNNEL_EVENTS:
             raise ValueError("Levels history exceeds the existing event limit")
-        counted = journeys.counted_rows(player, events, scope)
+        counted = journeys.counted_rows(player, events, scope, filters)
         value = (
             journeys.player_levels(*counted, scope, start, reader)
             if counted
@@ -706,7 +703,6 @@ def _refresh(worker, game_id, revision, row, began):
                 "levels": totals.levels,
                 "transitions": totals.transitions(),
                 "features": totals.features,
-                "features_without_returners": totals.features_without_returners,
                 "anonymous_events": stage["anonymous_events"],
                 "too_many": stage["too_many"],
             }

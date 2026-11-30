@@ -22,8 +22,8 @@ class Settings:
     requests_per_minute: int = 120
     max_export_bytes: int = 268_435_456
     read_cache_seconds: int = 60  # how long a slow dashboard answer is reused; 0 turns it off
-    # The longest a dashboard read may run (it is also stopped when the browser goes away); 0 = no
-    # limit. The website itself gives up after 60 s, so this is only a ceiling.
+    # The longest a dashboard or external MCP read may run. Disconnects also stop reads; 0 means
+    # no time limit. The website itself gives up after 60 s, so this is only a ceiling.
     read_deadline_seconds: int = 120
     # Processes a big Levels scan is spread over (see parallel_levels.py); 1 = no pool.
     scan_processes: int = 1
@@ -60,6 +60,7 @@ class Settings:
     mcp_enabled: bool = True  # the read-only MCP server for outside agents (see mcp_server.py)
     mcp_public_url: str = ""  # where /mcp is reachable from outside, shown with each key
     mcp_calls_per_minute: int = 60  # per key
+    mcp_concurrent_queries: int = 1  # across all keys; metadata does not need a slot
     nutbot_enabled: bool = True
     nutbot_internal_url: str = "http://127.0.0.1:8000"  # how the agent reaches this app
     nutbot_daily_limit: int = 100  # messages per person per day
@@ -113,6 +114,8 @@ class Settings:
             raise ValueError("AVN_ANALYTICS_SUMMARY_MEMORY_BYTES must be 0 or 16 MiB to 2 GiB")
         if not 1 <= self.mcp_calls_per_minute <= 6000:
             raise ValueError("AVN_MCP_CALLS_PER_MINUTE must be between 1 and 6000")
+        if self.mcp_concurrent_queries < 1:
+            raise ValueError("AVN_MCP_CONCURRENT_QUERIES must be at least 1")
         if self.nutbot_keep_days < 0 or not 1 <= self.nutbot_limit_warn <= 100:
             raise ValueError("AVN_NUTBOT_KEEP_DAYS must be 0 or more; AVN_NUTBOT_LIMIT_WARN 1-100")
 
@@ -164,6 +167,7 @@ class Settings:
             mcp_enabled=_flag("AVN_MCP", True),
             mcp_public_url=os.environ.get("AVN_PUBLIC_MCP_URL", "").strip().rstrip("/"),
             mcp_calls_per_minute=int(_text("AVN_MCP_CALLS_PER_MINUTE", "60")),
+            mcp_concurrent_queries=int(_text("AVN_MCP_CONCURRENT_QUERIES", "1")),
             nutbot_enabled=_flag("AVN_NUTBOT", True),
             nutbot_internal_url=os.environ.get("AVN_NUTBOT_INTERNAL_URL", "http://127.0.0.1:8000")
             .strip()

@@ -1,11 +1,15 @@
 """The read-only MCP server for outside agents: keys, scope, and that nothing here can write."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
 from test_backend import AUTH, TOKEN, event, register, send
+from test_readbudget import run_forever
 
+from avn_analytics import readbudget
 from avn_analytics.api import create_app
 from avn_analytics.config import Settings
 from avn_analytics.mcp_server import READ_ONLY_TOOLS
@@ -352,3 +356,49 @@ def test_calls_are_limited_per_key(tmp_path):
         error, text = call(admin, busy, "list_games")
         assert error and "Too many calls" in text
         assert not call(admin, calm, "list_games")[0]  # another key is not held back
+
+
+def test_parallel_game_queries_leave_listing_and_health_available(world, monkeypatch):
+    admin, games = world
+    first = make_key(admin, game_ids=[games["first"]["id"]])["secret"]
+    second = make_key(admin, game_ids=[games["second"]["id"]])["secret"]
+    started, finish = Event(), Event()
+
+    def slow_levels(run, game_id, arguments):
+        started.set()
+        assert finish.wait(10)
+        return {"rows": []}
+
+    monkeypatch.setattr(admin.app.state.nutbot, "tool_get_level_progress", slow_levels)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        active = pool.submit(call, admin, first, "get_level_progress")
+        try:
+            assert started.wait(5)
+            error, text = pool.submit(call, admin, second, "get_overview").result(timeout=5)
+            assert error and "Analytics is busy" in text
+            error, text = call(admin, second, "list_games")
+            assert not error and json.loads(text)["games"][0]["id"] == games["second"]["id"]
+            assert rpc(admin, second, "tools/list").status_code == 200
+            assert admin.get("/healthz", headers=AUTH).status_code == 200
+        finally:
+            finish.set()
+        assert not active.result(timeout=5)[0]
+    assert not call(admin, second, "get_overview")[0]
+
+
+def test_game_queries_stop_at_the_read_deadline(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path, read_deadline_seconds=1)
+    with TestClient(create_app(settings, admin=True)) as admin:
+        game = register(admin)
+        key = make_key(admin, game_ids=[game["id"]])["secret"]
+        storage = admin.app.state.storage
+
+        def slow_levels(run, game_id, arguments):
+            assert readbudget._current.get() is not None
+            run_forever(storage, storage.game_path(game_id))
+            pytest.fail("The tool's SQL query ran to completion")
+
+        monkeypatch.setattr(admin.app.state.nutbot, "tool_get_level_progress", slow_levels)
+        error, text = call(admin, key, "get_level_progress")
+        assert error and "took too long" in text
+        assert not call(admin, key, "get_overview")[0]

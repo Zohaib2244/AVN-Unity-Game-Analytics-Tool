@@ -1,13 +1,13 @@
-"""Stops a dashboard read once nobody is waiting for it.
+"""Stops a dashboard or external MCP read once nobody is waiting for it.
 
 A slow page used to keep counting after the browser had given up on it (it waits a minute, then
 shows an error), and whoever opened the next page queued behind that work on the same CPU. Now
 each dashboard read has a budget: it is spent when the browser disconnects, or when the read has
 run for AVN_READ_DEADLINE_SECONDS. A statement that is running when the budget is spent is
-interrupted by SQLite (see Storage.connect) and the request ends with a 504.
+interrupted by SQLite (see Storage.connect), so the client receives a timeout error.
 
-Only reads are covered: the insights pages and the mapping status. Writes, exports, ingest and
-NutBot never run under a budget, so nothing is interrupted half way through a change.
+Only reads are covered: insights pages, mapping status and the external read-only MCP endpoint.
+Writes, exports, ingest and NutBot's own tools run outside a budget.
 """
 
 import asyncio
@@ -61,6 +61,8 @@ def watch(connection):
 
 def is_read(scope):
     path, method = scope["path"], scope["method"]
+    if path == "/mcp" or path.startswith("/mcp/"):
+        return method == "POST"
     if not path.startswith("/v1/games/"):
         return False
     if method == "GET":
@@ -69,7 +71,7 @@ def is_read(scope):
 
 
 class ReadBudget:
-    """ASGI wrapper that gives each dashboard read a budget and notices the browser going away."""
+    """ASGI wrapper that gives reads a budget and notices when the client goes away."""
 
     def __init__(self, app, seconds, max_body_bytes):
         self.app = app
@@ -84,8 +86,8 @@ class ReadBudget:
         token = _current.set(budget)
         messages = asyncio.Queue()
 
-        async def watch_browser():
-            # Nothing else listens while a read runs in its thread, so this does. What the browser
+        async def watch_client():
+            # Nothing else listens while a read runs in its thread, so this does. What the client
             # sends is passed on to the app unchanged, up to the body limit (which then refuses it).
             queued = 0
             while True:
@@ -103,7 +105,7 @@ class ReadBudget:
                 return {"type": "http.disconnect"}
             return await messages.get()
 
-        watcher = asyncio.create_task(watch_browser())
+        watcher = asyncio.create_task(watch_client())
         try:
             await self.app(scope, passed_on, send)
         finally:

@@ -13,7 +13,7 @@ export function LevelScopeControls({ nav, onChange }: {
           <button key={key} type="button" aria-pressed={nav.scope === key} onClick={() => onChange({ scope: key })}><Ico name={key === 'all' ? 'users' : 'user-plus'} size={14} />{label}</button>
         ))}
       </div>
-      <label className="inline-field level-return-option" title="Exclude players with a later session after an interruption on this level, by the end date. Starter counts stay the same; Came back later stays available.">
+      <label className="inline-field level-return-option" title="Count only players with no later session after their first matching activity in this date range.">
         <input type="checkbox" className="cb-in" checked={nav.excludeReturners} onChange={(event) => onChange({ excludeReturners: event.target.checked })} />
         <span>Exclude players who came back</span>
       </label>

@@ -143,12 +143,21 @@ export function LevelDrill({ game, filters, scope, excludeReturners, level, row,
   const quitting = !CARRIED_ON_GROUPS.includes(state.group);
   const returned = state.group === 'came_back_later';
   const counts: Record<string, number> | null = first.data?.counts ?? (row?.transition ? { left: row.transition.left, finished_stopped: row.transition.finished_stopped, kept_going: row.transition.kept_going, straight_on: row.transition.straight_on, came_back_later: row.transition.came_back_later, unknown_progress: row.transition.unknown_progress, failed_left: row.transition.failed_left, failed_kept_playing: row.transition.failed_kept_playing } : null);
+  const visibleGroups = LEVEL_DRILL_GROUPS.filter(([key]) => (counts?.[key] ?? 0) > 0);
+  const fallback = first.data && !first.data.counts[state.group] ? visibleGroups[0]?.[0] : undefined;
+  useEffect(() => {
+    if (fallback) setStateRaw((previous) => {
+      const next = { ...previous, group: fallback, lastAction: null, cause: null, ending: null };
+      memory.set(level, next);
+      return next;
+    });
+  }, [fallback, level, memory]);
   return (
     <div className="level-drill level-page-list" data-level-drill={level}>
       <div className="level-drill-head">
-        <div className="segmented" role="group" aria-label={`Players on level ${level}`}>
-          {LEVEL_DRILL_GROUPS.map(([key, label]) => <button key={key} type="button" data-drill-group={key} aria-pressed={state.group === key} onClick={() => { if (state.group !== key) setState({ group: key, lastAction: null, cause: null, ending: null }); }}>{excludeReturners && key === 'left' ? 'Stopped during level · no return' : excludeReturners && key === 'finished_stopped' ? 'Stopped after finishing · no return' : excludeReturners && key === 'failed_left' ? 'Failed · no return' : label}{counts ? <> <span className="drill-count">{number(counts[key])}</span></> : null}</button>)}
-        </div>
+        {visibleGroups.length > 0 && <div className="segmented" role="group" aria-label={`Players on level ${level}`}>
+          {visibleGroups.map(([key, label]) => <button key={key} type="button" data-drill-group={key} aria-pressed={state.group === key} onClick={() => { if (state.group !== key) setState({ group: key, lastAction: null, cause: null, ending: null }); }}>{excludeReturners && key === 'left' ? 'Stopped during level · no return' : excludeReturners && key === 'finished_stopped' ? 'Stopped after finishing · no return' : excludeReturners && key === 'failed_left' ? 'Failed · no return' : label}{counts ? <> <span className="drill-count">{number(counts[key])}</span></> : null}</button>)}
+        </div>}
         <div className="quiet-actions">
           <label className="inline-field icon-field"><Ico name="sort" size={14} /><span className="sr-only">Sort</span><select data-drill-sort aria-label="Sort players" value={state.sort} onChange={(event) => setState({ sort: event.target.value as DrillSort })}><option value="exit_at">Latest on this level</option><option value="tries">Most tries</option><option value="fails">Most fails</option></select></label>
           <button type="button" className="button" data-drill-csv onClick={exportCSV}><Ico name="export" size={14} /> CSV</button>
@@ -156,7 +165,7 @@ export function LevelDrill({ game, filters, scope, excludeReturners, level, row,
       </div>
       {counts?.unknown_progress ? <p className="help">{number(counts.unknown_progress)} more {counts.unknown_progress === 1 ? 'player' : 'players'} in the drop started a later level without a start of level {level + 1}.</p> : null}
       {quitting && first.data?.no_ending ? <p className="help" data-no-ending>{number(first.data.no_ending)} of these {first.data.no_ending === 1 ? 'player has' : 'players have'} no known ending: they haven't returned, so “Last seen” is the last thing we heard, not why they left.</p> : null}
-      {returned && excludeReturners ? <p className="help">Returners stay visible here and are excluded from drop counts, even if they have not reached the next level.</p> : returned && counts ? <p className="help">{number(counts.kept_going! - counts.straight_on!)} of them went on to reach level {level + 1}, so Drop doesn't count them.</p> : null}
+      {returned && excludeReturners ? <p className="help">Players who came back are excluded from this group.</p> : returned && counts ? <p className="help">{number(counts.kept_going! - counts.straight_on!)} of them went on to reach level {level + 1}, so Drop doesn't count them.</p> : null}
       <LastActions level={level} group={state.group} lastActions={first.data?.last_actions} causes={first.data?.causes} lastAction={state.lastAction} cause={state.cause} ending={state.ending} onPick={(text) => setState({ lastAction: text })} onCause={(key) => setState({ cause: key, ending: null, lastAction: null })} onEnding={(key) => setState({ ending: key })} />
       <QueryRegion query={first} path={firstPath} skeleton={<Skeleton kind="table" rows={5} columns={8} />}>
         {(result) => {

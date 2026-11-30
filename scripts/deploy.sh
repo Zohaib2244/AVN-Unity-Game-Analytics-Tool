@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploy a tagged release of AVN Analytics on this server (avns2).
+# Deploy a tagged release of AVN Analytics locally or on the configured SSH host.
 #
 #   scripts/deploy.sh             deploy the newest v* tag
 #   scripts/deploy.sh v0.2.0      deploy a specific tag
@@ -18,6 +18,39 @@ set -euo pipefail
 YES=0; args=()
 for a in "$@"; do if [ "$a" = --yes ]; then YES=1; else args+=("$a"); fi; done
 set -- ${args[@]+"${args[@]}"}
+
+# The release gate and tag creation run in the dev checkout. Send only the deploy
+# program and its arguments to the host, leaving its Compose config and data there.
+AVN_DEPLOY_SSH=${AVN_DEPLOY_SSH-$(git -C "$(dirname "$0")" config --local --get avn.deploySSH || true)}
+if [ -n "$AVN_DEPLOY_SSH" ]; then
+  remote_deploy() {
+    local command
+    local -a tty=()
+    if [ -t 0 ]; then tty=(-t); fi
+    command=$(python3 - "$0" "${AVN_DEPLOY_REMOTE_ROOT:-/opt/docker/avns_apps}" "$@" <<'PYREMOTE'
+import shlex
+import sys
+from pathlib import Path
+
+script, root, *args = sys.argv[1:]
+print(shlex.join(["env", "AVN_DEPLOY_SSH=", f"AVNS_APPS_ROOT={root}",
+                  "bash", "-c", Path(script).read_text(), "deploy.sh", *args]))
+PYREMOTE
+    ) || return
+    ssh "${tty[@]}" -o StrictHostKeyChecking=yes -- "$AVN_DEPLOY_SSH" "$command"
+  }
+  echo "Deployment host: $AVN_DEPLOY_SSH"
+  if [ "${1:-}" = --release ]; then
+    remote_deploy --preflight
+    shift
+    release_args=(--deploy)
+    if [ "$YES" = 1 ]; then release_args+=(--yes); fi
+    exec "$(dirname "$0")/release.sh" "${release_args[@]}" "$@"
+  fi
+  if [ "$YES" = 1 ]; then set -- --yes "$@"; fi
+  remote_deploy "$@"
+  exit
+fi
 
 APP=avn-analytics
 IMAGE=avn-analytics:local
@@ -105,13 +138,17 @@ ship() { # ship <tag>
   echo
   confirm "Deploy $target to the live server now?"
   prev_for_rollback=$current
+  if [ "$current" != "(none)" ]; then
+    # A host first deployed by commit can have a human-readable marker.
+    prev_for_rollback=$(git_src describe --exact-match --tags HEAD 2>/dev/null || git_src rev-parse HEAD)
+  fi
   docker image inspect "$IMAGE" > /dev/null 2>&1 && docker tag "$IMAGE" "$ROLLBACK_IMAGE"
   log "DEPLOY $current -> $target"
   git_src checkout --quiet --detach "$target"
   dc build
   dc up -d --remove-orphans
   if wait_healthy; then
-    echo "$current" > "$ROOT/.previous"; echo "$target" > "$ROOT/.deployed"
+    echo "$prev_for_rollback" > "$ROOT/.previous"; echo "$target" > "$ROOT/.deployed"
     log "OK $target healthy"; echo "deployed $target, healthy"
   else
     echo "!! $target did not become healthy; last log lines:" >&2
@@ -131,13 +168,27 @@ case "${1:-}" in
     [ "$YES" = 1 ] && release_args+=(--yes)
     exec "$(dirname "$0")/release.sh" "${release_args[@]}" "${@:2}"
     ;;
+  --preflight)
+    preflight
+    dc config --quiet
+    docker info > /dev/null
+    ;;
   --status)
     [ -d "$SRC/.git" ] || die "no checkout at $SRC"
     git_src fetch --quiet --tags --prune origin
     echo "deployed : $(deployed_tag)"
     echo "latest   : $(latest_tag)"
     echo "previous : $(cat "$ROOT/.previous" 2>/dev/null || echo '(none)')"
-    [ "$(deployed_tag)" = "$(latest_tag)" ] && echo "up to date" || echo "update available"
+    latest=$(latest_tag)
+    if [ -z "$latest" ]; then
+      echo "no release tags"
+    elif [ "$(deployed_tag)" = "$latest" ]; then
+      echo "up to date"
+    elif ! git_src merge-base --is-ancestor HEAD "$latest"; then
+      echo "the newest tag does not include the deployed checkout; publish a new release"
+    else
+      echo "update available"
+    fi
     ;;
   --rollback)
     preflight
@@ -150,6 +201,9 @@ case "${1:-}" in
     preflight
     target=${1:-$(latest_tag)}
     [ -n "$target" ] || die "no v* tags yet; run scripts/release.sh first"
+    if [ "$#" = 0 ] && [ -f "$ROOT/.deployed" ] && ! git_src merge-base --is-ancestor HEAD "$target"; then
+      die "$target does not include the deployed checkout; use --release, or name a tag explicitly"
+    fi
     ship "$target"
     ;;
 esac

@@ -65,6 +65,7 @@ services:
       AVN_MCP: ${AVN_MCP:-true}
       AVN_PUBLIC_MCP_URL: ${AVN_PUBLIC_MCP_URL:-}
       AVN_MCP_CALLS_PER_MINUTE: ${AVN_MCP_CALLS_PER_MINUTE:-60}
+      AVN_MCP_CONCURRENT_QUERIES: ${AVN_MCP_CONCURRENT_QUERIES:-1}
       # NutBot (see README): the agents, their models and limits. The adapters are in the image;
       # the sign-ins live in data/nutbot/home.
       AVN_NUTBOT: ${AVN_NUTBOT:-true}

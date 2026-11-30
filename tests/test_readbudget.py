@@ -58,7 +58,11 @@ def test_nothing_is_interrupted_outside_a_budgeted_read(tmp_path):
             connection.execute("SELECT * FROM missing")
 
 
-def test_a_read_stops_when_the_browser_goes_away(tmp_path):
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("GET", "/v1/games/x/insights/summary"), ("POST", "/mcp"), ("POST", "/mcp/test-key")],
+)
+def test_a_read_stops_when_the_client_goes_away(tmp_path, method, path):
     storage = make_storage(tmp_path)
     outcome = []
 
@@ -75,7 +79,7 @@ def test_a_read_stops_when_the_browser_goes_away(tmp_path):
     async def send(message):
         pass
 
-    scope = {"type": "http", "method": "GET", "path": "/v1/games/x/insights/summary"}
+    scope = {"type": "http", "method": method, "path": path}
     began = time.monotonic()
     asyncio.run(ReadBudget(app, seconds=0, max_body_bytes=1024)(scope, browser, send))
     assert outcome == [504]
@@ -104,7 +108,7 @@ def test_a_read_that_is_still_wanted_is_not_stopped_early(tmp_path):
     assert outcome == [42]
 
 
-def test_only_dashboard_reads_get_a_budget():
+def test_only_dashboard_and_external_mcp_reads_get_a_budget():
     def reads(method, path):
         return readbudget.is_read({"method": method, "path": path})
 
@@ -115,7 +119,9 @@ def test_only_dashboard_reads_get_a_budget():
     assert reads("GET", f"{game}/mappings")
     assert reads("POST", f"{game}/insights/funnel")
     assert reads("POST", f"{game}/insights/journeys/players")
-    # changes, exports, NutBot and everything outside a game are never interrupted
+    assert reads("POST", "/mcp")
+    assert reads("POST", "/mcp/test-key")
+    # changes, exports and NutBot are never interrupted
     assert not reads("POST", f"{game}/insights/highlights")
     assert not reads("PUT", f"{game}/insights/funnels/f1")
     assert not reads("POST", f"{game}/insights/group-library")
@@ -124,6 +130,8 @@ def test_only_dashboard_reads_get_a_budget():
     assert not reads("POST", f"{game}/mappings/preview")
     assert not reads("POST", "/v1/events")
     assert not reads("GET", "/v1/overview")
+    assert not reads("GET", "/mcp")
+    assert not reads("POST", "/nutbot/mcp")
 
 
 def test_a_read_over_its_ceiling_ends_with_a_clear_504(tmp_path, monkeypatch):

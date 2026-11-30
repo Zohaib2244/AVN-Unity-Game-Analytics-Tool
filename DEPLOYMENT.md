@@ -40,7 +40,7 @@ Edit `.env`:
 | `SQLITE_TMPDIR` | SQLite query scratch directory **inside** the containers. Defaults to `/data/sqlite-tmp` on the disk-backed data mount; startup creates and write-checks it. If changed, mount a writable local disk at that location too. |
 | `AVN_REQUESTS_PER_MINUTE` | Per-API-key rate limit. Default 120; raise it if many players share one key. |
 | `AVN_READ_CACHE_SECONDS` | How long the dashboard reuses a slow answer. Default 60; `0` turns it off. New events appear once it has passed. |
-| `AVN_READ_DEADLINE_SECONDS` | The longest a dashboard read may run before the server stops it (the page then says it took too long). Default 120; `0` means no limit. A read is also stopped as soon as the browser has gone away. |
+| `AVN_READ_DEADLINE_SECONDS` | Time limit for dashboard and external MCP reads. Default 120 seconds. Set `0` for no time limit. Reads are also interrupted when the HTTP client disconnects. |
 | `AVN_ANALYTICS_READ_MODE` | `legacy` (default) reads the raw events; `facts` reads the analytics facts of each game whose facts are complete, with the same answers, faster; `prepared` also reuses fresh exact worker answers. See [the analytics pipeline](docs/analytics-pipeline.md) for the rollout. |
 | `AVN_BIND_HOST` | Address the ports bind to. Default `127.0.0.1` (this machine only); use `0.0.0.0` to listen on all interfaces, for example when a proxy on another host forwards to it. |
 | `AVN_INGEST_PORT` / `AVN_ADMIN_PORT` | Host ports. Defaults 8100 and 8101. |
@@ -332,3 +332,28 @@ newly accepted events. The additive triggers continue to populate facts when a c
 binary inserts raw events. Before re-enabling prepared reads after any older binary, verify coverage
 and extraction and let the worker rebuild; do not assume all historical application versions have
 identical context behavior. Release and live deployment commands remain owner operations.
+
+## Deploy from a development checkout over SSH
+
+Configure an OpenSSH host alias on the development machine with the production
+hostname, user, port and identity. Verify its host key on first connection.
+The SSH account needs Docker Compose access and write access to the deployment
+checkout. Its checkout must be able to fetch release tags from its own origin.
+
+Save the SSH destination for this checkout with `git config --local avn.deploySSH my-deploy-alias`. You can also override it by exporting `AVN_DEPLOY_SSH` in the shell that runs the deploy action. If necessary
+also export `AVN_DEPLOY_REMOTE_ROOT`, the directory containing the production
+`avn-analytics/src` checkout and `avn-analytics/config` directory. These are
+deployment shell settings. Putting them in the Compose env file alone has no effect.
+
+From a clean development checkout on main:
+
+```bash
+scripts/deploy.sh --status
+scripts/deploy.sh --release
+```
+
+The combined command checks the remote installation, runs the release checks
+locally, asks for confirmation, publishes the version, and deploys that exact
+tag over SSH. The existing host configuration supplies the production volumes
+and services. Use `scripts/deploy.sh vX.Y.Z` to retry a published release and
+`scripts/deploy.sh --rollback` to restore the previous release.

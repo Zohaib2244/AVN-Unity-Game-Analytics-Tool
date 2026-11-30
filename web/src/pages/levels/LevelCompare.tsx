@@ -113,7 +113,7 @@ export function LevelCompare({ game, filters, nav, prefs, onPrefs, onRestore, on
 
   return (
     <section className="panel level-explore">
-      <div className="panel-header"><div><h2>Compare releases</h2><p>Start, finish and drop of two app versions, level by level.{nav.excludeReturners ? ' Drop excludes players who came back; starter counts stay the same.' : ''}</p></div></div>
+      <div className="panel-header"><div><h2>Compare releases</h2><p>Start, finish and drop of two app versions, level by level.{nav.excludeReturners ? ' All counts exclude players who came back.' : ''}</p></div></div>
       <details className="level-saved-options">
         <summary>Saved views on this device</summary>
         <div className="level-saved-views">

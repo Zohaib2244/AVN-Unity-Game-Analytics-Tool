@@ -341,7 +341,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     admin_api = APIRouter(dependencies=[Depends(current)])
     add_website(app)
-    # Outermost, so every dashboard read runs under its budget (see readbudget.py).
+    # Wrap the dashboard and external MCP reads in a budget (see readbudget.py).
     app.add_middleware(
         ReadBudget,
         seconds=settings.read_deadline_seconds,
@@ -393,9 +393,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             raise HTTPException(404, "Not found")
         header = request.headers.get("authorization", "")
         if header.lower().startswith("bearer "):
-            key = mcp_keys.find(header[7:])
+            key = await asyncio.to_thread(mcp_keys.find, header[7:])
         elif url_secret:
-            key = mcp_keys.find(url_secret, from_url=True)
+            key = await asyncio.to_thread(mcp_keys.find, url_secret, from_url=True)
         else:
             key = None
         if key is None:

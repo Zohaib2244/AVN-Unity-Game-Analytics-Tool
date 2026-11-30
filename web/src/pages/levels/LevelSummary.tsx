@@ -62,7 +62,7 @@ export function LevelSummary({ open, onClose, levels, minimum, dropFlag, quitFla
   return (
     <DialogShell open={open} onOpenChange={(next) => { if (!next) onClose(); }} title="Players remaining by level">
       <div className="levels-summary">
-        <p className="summary-range">{first && last ? `${number(levels.length)} levels · ${first.level} to ${last.level}${firstSession ? ' · new players, first session' : ''}${excludeReturners ? ' · stops with no return observed' : ''}` : 'No levels yet'}</p>
+        <p className="summary-range">{first && last ? `${number(levels.length)} levels · ${first.level} to ${last.level}${firstSession ? ' · new players, first session' : ''}${excludeReturners ? ' · players with no return observed' : ''}` : 'No levels yet'}</p>
         <div className="summary-spots">
           {spots.map((spot, index) => (
             <motion.button key={spot.key} type="button" className="summary-spot" disabled={!spot.row} onClick={() => spot.row && go(spot.row.level)} {...rise(index)} whileTap={{ scale: 0.97 }}>

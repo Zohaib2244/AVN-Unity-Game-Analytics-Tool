@@ -55,7 +55,6 @@ LEVEL_GROUPS = (
     "missing_history",
 )
 LEVEL_PLAYER_SORTS = ("exit_at", "tries", "fails")
-RETURN_FILTER_GROUPS = ("total_drop", "left", "finished_stopped", "unknown_progress", "failed_left")
 # Whose levels to count: everyone active in the range, or new players within their first session.
 LEVEL_SCOPES = ("all", "first_session")
 STUCK_TRIES = 3
@@ -485,22 +484,16 @@ def _first_sessions(connection, start, end, filters, source):
         (*history_args, start, *args, *history_args, MAX_FUNNEL_EVENTS + 1),
     )
 
-    def first_session(player, events):
-        if events and events[0]["selected"]:
-            session = events[0]["session_id"]
-            return player, [row for row in events if row["session_id"] == session], events[-1]
-        return None
-
     player, events = None, []
     for count, row in enumerate(rows, 1):
         if count > MAX_FUNNEL_EVENTS:
             raise _TooMuch("range")
         if row["player"] != player:
-            if found := first_session(player, events):
+            if found := counted_rows(player, events, "first_session", filters):
                 yield found
             player, events = row["player"], []
         events.append(row)
-    if found := first_session(player, events):
+    if found := counted_rows(player, events, "first_session", filters):
         yield found
 
 
@@ -532,12 +525,12 @@ def _histories(connection, start, end, filters, source):
         if count > MAX_FUNNEL_EVENTS:
             raise _TooMuch("history")
         if row["player"] != player:
-            if events:
-                yield player, events, None
+            if counted := counted_rows(player, events, "all", filters):
+                yield counted
             player, events = row["player"], []
         events.append(row)
-    if events:
-        yield player, events, None
+    if counted := counted_rows(player, events, "all", filters):
+        yield counted
 
 
 LEVEL_BATCH = 200  # players whose facts are read per query
@@ -623,12 +616,21 @@ def player_rows(
             yield player, events
 
 
-def counted_rows(player, events, scope):
+def counted_rows(player, events, scope, filters=None):
     """(player, rows, latest) as player_levels takes them, or None when the player doesn't count.
 
     scope "all": a player counts with any selected event. "first_session": a player counts when
     their very first event is selected; rows are that event's session and latest their last event.
     """
+    if not events:
+        return None
+    if (filters or {}).get("exclude_returners"):
+        first = next((index for index, row in enumerate(events) if row["selected"]), None)
+        if first is None or any(
+            events[index]["session_id"] != events[first]["session_id"]
+            for index in range(first + 1, len(events))
+        ):
+            return None
     if scope == "first_session":
         if not events[0]["selected"]:
             return None
@@ -1042,11 +1044,12 @@ def _scan_levels(storage, game_id, start, end, filters, scope, definitions):
                     "levels": totals.levels,
                     "transitions": totals.transitions(),
                     "features": totals.features,
-                    "features_without_returners": totals.features_without_returners,
                     "anonymous_events": anonymous_events,
                     "too_many": too_many,
                 }
-            rows = _limited(player_rows(connection, players, start, end, filters), kind, scope)
+            rows = _limited(
+                player_rows(connection, players, start, end, filters), kind, scope, filters
+            )
         elif scope == "first_session":
             rows = _first_sessions(connection, start, end, filters, source)
         else:
@@ -1058,13 +1061,12 @@ def _scan_levels(storage, game_id, start, end, filters, scope, definitions):
         "levels": totals.levels,
         "transitions": totals.transitions(),
         "features": totals.features,
-        "features_without_returners": totals.features_without_returners,
         "anonymous_events": anonymous_events,
         "too_many": too_many,
     }
 
 
-def _limited(found, kind, scope):
+def _limited(found, kind, scope, filters):
     """The counted players of player_rows, stopping with _TooMuch once more than
     MAX_FUNNEL_EVENTS rows have been read (counted or not, as the raw-event scans count them)."""
     read = 0
@@ -1072,7 +1074,7 @@ def _limited(found, kind, scope):
         read += len(events)
         if read > MAX_FUNNEL_EVENTS:
             raise _TooMuch(kind)
-        if counted := counted_rows(player, events, scope):
+        if counted := counted_rows(player, events, scope, filters):
             yield counted
 
 
@@ -1086,7 +1088,6 @@ class _LevelTotals:
         self.groups = {}
         self.observed = set()
         self.features = {}  # level -> key -> [players, times, dropped, left session, right after]
-        self.features_without_returners = {}
 
     def add(self, part):
         for number, mine in part["progress"].items():
@@ -1118,25 +1119,14 @@ class _LevelTotals:
         self.add_groups(part["groups"])
         self.observed.update(part["observed"])
         for number, mine in part.get("features", {}).items():
-            records = part["groups"].get(number, {})
-            returned = (
-                records[5]
-                if isinstance(records, list)
-                else "came_back_later" in records or records.get("started", {}).get("came_back")
-            )
-            for features, exclude in (
-                (self.features, False),
-                (self.features_without_returners, True),
-            ):
-                target = features.setdefault(number, {})
-                for key, (count, dropped, left, right) in mine.items():
-                    total = target.setdefault(key, [0, 0, 0, 0, 0])
-                    total[0] += 1
-                    total[1] += count
-                    if not (exclude and returned):
-                        total[2] += dropped
-                        total[3] += left
-                        total[4] += right
+            target = self.features.setdefault(number, {})
+            for key, (count, dropped, left, right) in mine.items():
+                total = target.setdefault(key, [0, 0, 0, 0, 0])
+                total[0] += 1
+                total[1] += count
+                total[2] += dropped
+                total[3] += left
+                total[4] += right
 
     def add_groups(self, groups):
         for number, records in groups.items():
@@ -1181,19 +1171,11 @@ class _LevelTotals:
 def group_summary(groups):
     """One player's memberships and the few facts the table needs, without their details."""
     started = groups.get("started", {})
-    returned = bool("came_back_later" in groups or started.get("came_back"))
-    mask = sum(1 << index for index, name in enumerate(LEVEL_GROUPS) if name in groups)
-    without = mask
-    if returned:
-        for name in RETURN_FILTER_GROUPS:
-            without &= ~(1 << LEVEL_GROUPS.index(name))
     return [
-        mask,
-        without,
+        sum(1 << index for index, name in enumerate(LEVEL_GROUPS) if name in groups),
         int(bool(started.get("completed"))),
         int(started.get("entry_context") == "returning"),
         int(started.get("entry_context") == "missing_history"),
-        int(returned),
     ]
 
 
@@ -1211,7 +1193,7 @@ class _LevelSummary(_LevelTotals):
 
     def add(self, part):
         # Conservative retained-state accounting: rows/counters, sample objects and list
-        # slots, feature keys and their two count arrays. Do not charge each discarded
+        # slots, feature keys and their count arrays. Do not charge each discarded
         # contribution again: repeated players add counts, not another copy of the groups.
         for number, mine in part["progress"].items():
             previous = self.levels.get(number)
@@ -1245,14 +1227,10 @@ class _LevelSummary(_LevelTotals):
         for number, values in groups.items():
             if isinstance(values, dict):
                 values = group_summary(values)
-            target = self.groups.setdefault(
-                number, [[0] * len(LEVEL_GROUPS), [0] * len(LEVEL_GROUPS), 0, 0, 0]
-            )
-            for side in (0, 1):
-                mask = values[side]
-                for index in range(len(LEVEL_GROUPS)):
-                    target[side][index] += bool(mask & (1 << index))
-            for index in (2, 3, 4):
+            target = self.groups.setdefault(number, [[0] * len(LEVEL_GROUPS), 0, 0, 0])
+            for index in range(len(LEVEL_GROUPS)):
+                target[0][index] += bool(values[0] & (1 << index))
+            for index in (1, 2, 3):
                 target[index] += values[index]
 
     def transitions(self):
@@ -1262,68 +1240,29 @@ class _LevelSummary(_LevelTotals):
             counts = dict(zip(LEVEL_GROUPS, values[0], strict=True))
             started = counts["started"]
             available = number + 1 in self.observed and started > 0
-            common = {
+            summary = {
+                **counts,
                 "next_level": number + 1,
                 "available": available,
-                "matched_completed": values[2],
+                "matched_completed": values[1],
                 "entrants": counts["returning"] + counts["missing_history"],
-                "starters_returning": values[3],
-                "starters_missing_history": values[4],
+                "starters_returning": values[2],
+                "starters_missing_history": values[3],
                 "net_change": self.groups.get(number + 1, [[0] * len(LEVEL_GROUPS)])[0][started_at]
                 - started
                 if available
                 else None,
             }
-            summaries = []
-            for side in (0, 1):
-                chosen = dict(zip(LEVEL_GROUPS, values[side], strict=True))
-                summaries.append(
-                    {
-                        **common,
-                        **chosen,
-                        "drop_percent": round(100 * chosen["total_drop"] / started, 1)
-                        if available
-                        else None,
-                        "fail_drop_percent": round(
-                            100 * chosen["failed_left"] / chosen["failed"], 1
-                        )
-                        if available and chosen["failed"]
-                        else None,
-                    }
-                )
-            result[number] = {"summary": summaries[0], "summary_without_returners": summaries[1]}
+            summary["drop_percent"] = (
+                round(100 * counts["total_drop"] / started, 1) if available else None
+            )
+            summary["fail_drop_percent"] = (
+                round(100 * counts["failed_left"] / counts["failed"], 1)
+                if available and counts["failed"]
+                else None
+            )
+            result[number] = {"summary": summary}
         return result
-
-
-def _without_returners(scan):
-    """Select drop numerators without changing the cached scan or its starter cohort.
-
-    A return is a later session after an interruption on this level, observed by range end.
-    Keep the returners' own tab and all progression/occurrence denominators available.
-    """
-    transitions = {}
-    for number, transition in scan["transitions"].items():
-        if "groups" not in transition:
-            transitions[number] = {**transition, "summary": transition["summary_without_returners"]}
-            continue
-        groups = transition["groups"]
-        returned = {item["player"] for item in groups["came_back_later"]}
-        returned.update(item["player"] for item in groups["started"] if item["came_back"])
-        selected = dict(groups)
-        for name in RETURN_FILTER_GROUPS:
-            selected[name] = [item for item in groups[name] if item["player"] not in returned]
-        summary = {**transition["summary"], **{key: len(rows) for key, rows in selected.items()}}
-        started, failed = summary["started"], summary["failed"]
-        summary["drop_percent"] = (
-            round(100 * summary["total_drop"] / started, 1) if summary["available"] else None
-        )
-        summary["fail_drop_percent"] = (
-            round(100 * summary["failed_left"] / failed, 1)
-            if summary["available"] and failed
-            else None
-        )
-        transitions[number] = {"groups": selected, "summary": summary}
-    return {**scan, "transitions": transitions, "features": scan["features_without_returners"]}
 
 
 def level_progress(
@@ -1335,6 +1274,8 @@ def level_progress(
     """
     storage.get_game(game_id)
     _check_scope(scope)
+    if exclude_returners:
+        filters = {**(filters or {}), "exclude_returners": [True]}
     try:
         scan = _level_scan(storage, game_id, start, end, filters, scope, defer=defer)
     except _TooMuch as error:
@@ -1342,8 +1283,6 @@ def level_progress(
         raise HTTPException(400, message) from None
     if scan["too_many"]:
         raise HTTPException(400, TOO_MUCH["range"])
-    if exclude_returners:
-        scan = _without_returners(scan)
     threshold = storage.analytics_thresholds(game_id)["levels_min_players"]
     return render_levels(scan, threshold, scope)
 
@@ -1358,6 +1297,8 @@ def level_features(
     """
     storage.get_game(game_id)
     _check_scope(scope)
+    if exclude_returners:
+        filters = {**(filters or {}), "exclude_returners": [True]}
     try:
         scan = _level_scan(storage, game_id, start, end, filters, scope, defer=defer)
     except _TooMuch as error:
@@ -1365,8 +1306,6 @@ def level_features(
         raise HTTPException(400, message) from None
     if scan["too_many"]:
         raise HTTPException(400, TOO_MUCH["range"])
-    if exclude_returners:
-        scan = _without_returners(scan)
     threshold = storage.analytics_thresholds(game_id)["levels_min_players"]
     return render_features(scan, threshold, scope)
 
@@ -1609,13 +1548,13 @@ def level_players(
     if sort not in LEVEL_PLAYER_SORTS:
         raise HTTPException(400, "Unknown sort")
     _check_scope(scope)
+    if exclude_returners:
+        filters = {**(filters or {}), "exclude_returners": [True]}
     try:
         scan = _level_scan(storage, game_id, start, end, filters, scope, level=level, defer=defer)
     except _TooMuch:
         message = TOO_MUCH["range" if scope == "first_session" else "history"]
         raise HTTPException(400, message) from None
-    if exclude_returners:
-        scan = _without_returners(scan)
     groups = scan["transitions"].get(level, {}).get("groups", {name: [] for name in LEVEL_GROUPS})
     return players_in_group(
         groups,

@@ -61,7 +61,7 @@ class Storage:
     def connect(self, path):
         connection = sqlite3.connect(path, timeout=5)
         connection.row_factory = sqlite3.Row
-        budget = readbudget.watch(connection)  # only dashboard reads have one (readbudget.py)
+        budget = readbudget.watch(connection)
         try:
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute("PRAGMA synchronous=FULL")

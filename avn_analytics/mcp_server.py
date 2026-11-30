@@ -15,7 +15,9 @@ import threading
 import time
 from collections import defaultdict, deque
 
-from . import mcp_protocol
+from fastapi import HTTPException
+
+from . import mcp_protocol, readbudget
 from .nutbot import TOOLS, Run
 from .nutbot_extras import EXTRA_READ_ONLY
 from .nutbot_playertools import PLAYER_READ_ONLY
@@ -108,6 +110,7 @@ class McpServer:
         self.keys = keys
         self._recent = defaultdict(deque)
         self._lock = threading.Lock()
+        self._query_slots = threading.BoundedSemaphore(settings.mcp_concurrent_queries)
         by_name = {tool["name"]: tool for tool in TOOLS}
         missing = [name for name in READ_ONLY_TOOLS if name not in by_name]
         if missing:
@@ -146,6 +149,22 @@ class McpServer:
     def _call(self, key, name, arguments):
         if not isinstance(arguments, dict) or name not in (*LOCAL_TOOLS, *READ_ONLY_TOOLS):
             return f"There is no tool called {name}.", True
+        needs_slot = name != "list_games"
+        # Return a tool error immediately so excess queries never queue in the admin server.
+        if needs_slot and not self._query_slots.acquire(blocking=False):
+            return "Analytics is busy. Wait a little and retry this query.", True
+        try:
+            return self._run_tool(key, name, arguments)
+        except HTTPException as error:
+            if error.status_code != 504:
+                raise
+            return str(error.detail), True
+        finally:
+            if needs_slot:
+                self._query_slots.release()
+
+    def _run_tool(self, key, name, arguments):
+        readbudget.check()
         if not self._within_rate(key["id"]):
             return "Too many calls this minute. Wait a little and try again.", True
         self.keys.used(key["id"])
@@ -167,7 +186,9 @@ class McpServer:
             can_write=False,
             defaults=self.nutbot._defaults({}),
         )
-        return self.nutbot._answer_tool(run, name, {**arguments, "game_id": game_id})
+        result = self.nutbot._answer_tool(run, name, {**arguments, "game_id": game_id})
+        readbudget.check()
+        return result
 
     def _list_games(self, games):
         with self.accounts.storage.connect(self.accounts.registry) as connection:

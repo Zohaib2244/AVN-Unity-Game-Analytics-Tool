@@ -44,7 +44,7 @@ function FailQuitCell({ game, row, display, excludeReturners }: { game: Game; ro
   if (!transition?.available) return <span className="muted" title="Needs a later level to tell who left.">—</span>;
   if (!transition.failed) return <span className="muted" title="Nobody failed this level in these days.">—</span>;
   return (
-    <Link to={gamePath(game, 'levels')} search={{ level: String(row.level), group: 'failed_left' }} className="level-drop-button" title={`${number(transition.failed_left)} of ${number(transition.failed)} players who failed level ${row.level} did not pass it or play on. ${excludeReturners ? 'Returners are excluded from this quit count; the failure denominator stays the same.' : `${number(transition.failed_kept_playing)} failed and kept playing.`}`}>
+    <Link to={gamePath(game, 'levels')} search={{ level: String(row.level), group: 'failed_left' }} className="level-drop-button" title={`${number(transition.failed_left)} of ${number(transition.failed)} players who failed level ${row.level} did not pass it or play on. ${excludeReturners ? 'All counts use the selected player group.' : `${number(transition.failed_kept_playing)} failed and kept playing.`}`}>
       <HeatValue value={transition.fail_drop_percent ?? 0} threshold={display.quitFlag} style={display.style} counts={display.counts} count={`${number(transition.failed_left)}/${number(transition.failed)}`} title={`${number(transition.failed_left)} of ${number(transition.failed)} who failed then left`} />
     </Link>
   );
@@ -153,7 +153,7 @@ export function LevelTable({ game, filters, scope, nav, onNav, query, path, jump
                   <thead><tr><th>Level</th>
                     {columns.started ? <Th icon="play">Started</Th> : null}
                     {columns.finished ? <Th icon="check">Finished</Th> : null}
-                    {columns.drop ? <Th icon="trend" title="Players who started this level but did not later start the next numbered level ÷ players who started this level">{nav.excludeReturners ? 'Drop to next level · no return' : 'Drop to next level'}</Th> : null}
+                    {columns.drop ? <Th icon="trend" title={nav.excludeReturners ? "Share of starters who did not later start the next level and had no observed return session by the end of the date range" : "Share of starters who did not later start the next level in the date range"}>{nav.excludeReturners ? 'Drop · no return' : 'Drop'}</Th> : null}
                     {columns.failquit ? <Th icon="exit" title="Of the players who failed this level, the share who then did not pass it or play on">Failed → quit</Th> : null}
                     {columns.tries ? <Th icon="refresh">Tries / player</Th> : null}
                     {columns.fails ? <Th icon="alert" title="Times the level was failed. The small number with ↻ is how often it was restarted.">Fails</Th> : null}

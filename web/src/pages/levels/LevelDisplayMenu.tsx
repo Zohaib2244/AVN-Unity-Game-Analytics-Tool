@@ -37,7 +37,7 @@ export function LevelDisplayMenu({ display, onChange }: { display: LevelDisplay;
           <div className="pop-grp"><span className="eyebrow">Drop and quit as</span></div>
           <Segmented<DropStyle> label="Drop and quit style" value={display.style} onChange={(style) => onChange({ ...display, style })} options={[{ value: 'cell', label: 'Heat cell' }, { value: 'bar', label: 'Bar' }]} />
           <div className="pop-grp"><span className="eyebrow">Flag above</span></div>
-          <Flag label="Drop to next level" value={display.dropFlag} min={FLAG_RANGE.drop.min} max={FLAG_RANGE.drop.max} onChange={(dropFlag) => onChange({ ...display, dropFlag })} />
+          <Flag label="Drop" value={display.dropFlag} min={FLAG_RANGE.drop.min} max={FLAG_RANGE.drop.max} onChange={(dropFlag) => onChange({ ...display, dropFlag })} />
           {display.columns.failquit ? <Flag label="Failed → quit" value={display.quitFlag} min={FLAG_RANGE.quit.min} max={FLAG_RANGE.quit.max} onChange={(quitFlag) => onChange({ ...display, quitFlag })} /> : null}
         </div>
         <div className="pop-foot">

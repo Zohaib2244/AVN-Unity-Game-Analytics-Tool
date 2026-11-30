@@ -30,6 +30,12 @@ if args[:2] == ['branch', '--show-current']:
     print('main')
 elif args[:2] == ['tag', '-l']:
     print('v1.2.3')
+elif args[:2] == ['merge-base', '--is-ancestor'] and os.environ.get('UNTAGGED_DEPLOY'):
+    sys.exit(1)
+elif args == ['describe', '--exact-match', '--tags', 'HEAD']:
+    if os.environ.get('UNTAGGED_DEPLOY'):
+        sys.exit(1)
+    print('v1.2.3')
 elif args == ['rev-parse', 'HEAD']:
     print('old-head' if os.environ.get('ALREADY_RELEASED') == '1' else 'new-head')
 elif args[:2] == ['rev-list', '-n1']:
@@ -159,4 +165,44 @@ def test_failed_release_checks_prevent_publish_and_deploy(sandbox):
     code, output, calls = run_script(sandbox, "deploy.sh", ("--release",), GATE_EXIT="1")
     assert code != 0
     assert "[y/N]" not in output
+    assert not mutations(calls)
+
+
+def test_remote_release_targets_the_configured_host_and_exact_tag(sandbox):
+    checkout, env, _ = sandbox
+    ssh = Path(env["PATH"].split(os.pathsep)[0]) / "ssh"
+    ssh.write_text(
+        '#!/bin/bash\nprintf "%s\\n" "${@: -2:1}" >> "$SSH_HOSTS"\nexec bash -c "${@: -1}"\n'
+    )
+    ssh.chmod(0o755)
+    hosts = checkout / "hosts"
+    code, output, calls = run_script(
+        sandbox,
+        "deploy.sh",
+        ("--release", "--yes"),
+        answer=None,
+        AVN_DEPLOY_SSH="test-target",
+        AVN_DEPLOY_REMOTE_ROOT=env["AVNS_APPS_ROOT"],
+        AVNS_APPS_ROOT="/missing-local-install",
+        SSH_HOSTS=str(hosts),
+    )
+    assert code == 0, output
+    assert hosts.read_text().splitlines() == ["test-target", "test-target"]
+    assert ["docker", "info"] in calls
+    assert "deployed v1.2.4, healthy" in output
+
+
+def test_previous_release_records_the_checkout_for_an_untagged_install(sandbox):
+    _, env, _ = sandbox
+    app = Path(env["AVNS_APPS_ROOT"]) / "avn-analytics"
+    (app / ".deployed").write_text("new-head Initial setup by commit\n")
+    code, output, _ = run_script(sandbox, "deploy.sh", ("v1.2.3",), UNTAGGED_DEPLOY="1")
+    assert code == 0, output
+    assert (app / ".previous").read_text().strip() == "new-head"
+
+
+def test_implicit_deploy_cannot_replace_a_newer_checkout_with_an_older_tag(sandbox):
+    code, output, calls = run_script(sandbox, "deploy.sh", UNTAGGED_DEPLOY="1")
+    assert code != 0
+    assert "does not include the deployed checkout" in output
     assert not mutations(calls)

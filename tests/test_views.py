@@ -498,7 +498,7 @@ def test_reducer_contributions_exclude_details_and_account_for_their_storage(pre
             summary = views.unpack(row["part"])
             full = {**summary, "groups": {}}
             assert all(
-                isinstance(value, list) and len(value) == 6 for value in summary["groups"].values()
+                isinstance(value, list) and len(value) == 4 for value in summary["groups"].values()
             )
             for level in db.execute(
                 "SELECT payload FROM analytics_level_groups WHERE token=?", (row["token"],)

@@ -223,7 +223,7 @@ def came_back_rows(game, *plays, level=1):
 
 
 @pytest.mark.parametrize("scope,unfiltered_drop", [("all", 3), ("first_session", 4)])
-def test_excluding_returners_changes_only_stop_counts(game, scope, unfiltered_drop):
+def test_excluding_returners_filters_the_whole_cohort(game, scope, unfiltered_drop):
     straight = Play("straight").level("Started").ad("Show").ad("Closed")
     straight.level("Completed").level("Started", 2)
     progressed = Play("progressed").level("Started").ad("Show").next_session("s2")
@@ -243,15 +243,14 @@ def test_excluding_returners_changes_only_stop_counts(game, scope, unfiltered_dr
     selected = {**params, "exclude_returners": True}
     row = admin.get(root, params=selected).json()["levels"][0]
     assert original["levels"][0]["transition"]["total_drop"] == unfiltered_drop
-    assert row["started"] == 5
-    for key in ("completed", "attempts", "fails", "tries_per_player"):
-        assert row[key] == original["levels"][0][key]
+    assert original["levels"][0]["started"] == 5
+    assert row["started"] == row["attempts"] == 2
+    assert row["completed"] == row["fails"] == 1
     assert row["transition"]["total_drop"] == 1
-    assert row["transition"]["drop_percent"] == 20
-    assert row["transition"]["failed"] == 2
-    assert row["transition"]["failed_left"] == 1
-    assert row["transition"]["fail_drop_percent"] == 50
-    assert row["transition"]["came_back_later"] == 3
+    assert row["transition"]["drop_percent"] == 50
+    assert row["transition"]["failed"] == row["transition"]["failed_left"] == 1
+    assert row["transition"]["fail_drop_percent"] == 100
+    assert row["transition"]["came_back_later"] == 0
 
     drill = admin.get(root + "/players", params={**selected, "level": 1}).json()
     assert [p["player"] for p in drill["players"]] == ["gone"]
@@ -260,13 +259,14 @@ def test_excluding_returners_changes_only_stop_counts(game, scope, unfiltered_dr
     returned = admin.get(
         root + "/players", params={**selected, "level": 1, "group": "came_back_later"}
     ).json()
-    assert {p["player"] for p in returned["players"]} == {"progressed", "retry", "menu"}
+    assert returned["players"] == []
 
     features = admin.get(root + "/features", params=selected).json()["levels"][0]
     original_features = admin.get(root + "/features", params=params).json()["levels"][0]
-    assert features["started"] == original_features["started"] == 5
+    assert features["started"] == 2
+    assert original_features["started"] == 5
     ad = features["things"]["ads"]["Interstitial"]
-    assert ad["players"] == ad["times"] == 5
+    assert ad["players"] == ad["times"] == 2
     assert ad["dropped"] == features["dropped"] == 1
     assert ad["left_session"] == features["left_session"] == 1
     assert ad["right_after"] == 1

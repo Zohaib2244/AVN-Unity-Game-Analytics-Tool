@@ -91,7 +91,7 @@ def _players(connection, players, parts, reader, mode, limits):
             max_rows=solo_rows if alone and solo_rows else max_rows,
             max_bytes=solo_bytes if alone and solo_bytes else max_bytes,
         ):
-            counted = journeys.counted_rows(player, events, scope)
+            counted = journeys.counted_rows(player, events, scope, filters)
             if mode == "live":
                 part = journeys.player_levels(*counted, scope, start, reader) if counted else None
             else:

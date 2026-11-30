@@ -26,7 +26,7 @@ for (const theme of ['dark', 'light']) {
       const label = toggle.locator('..');
       expect((await label.boundingBox())!.height).toBeLessThanOrEqual(48);
       expect((await label.locator('span').boundingBox())!.width).toBeGreaterThan(150);
-      await expect(page.getByRole('columnheader', { name: 'Drop to next level · no return' })).toBeVisible();
+      await expect(page.getByRole('columnheader', { name: 'Drop · no return' })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({ path: info.outputPath(`returns-${theme}-${palette}.png`), fullPage: true });
 
@@ -39,9 +39,8 @@ for (const theme of ['dark', 'light']) {
       await page.locator('.level-open').first().click();
       await drill;
       await expect(toggle).toBeChecked();
-      await expect(page.getByRole('button', { name: /Came back later/ })).toBeVisible();
-      await page.getByRole('button', { name: /Came back later/ }).click();
-      await expect(page.getByText('Returners stay visible here', { exact: false })).toBeVisible();
+      await expect(page.getByRole('button', { name: /Stopped during level/ })).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByRole('button', { name: /Stopped after finishing|Came back later|Failed · no return/ })).toHaveCount(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({ path: info.outputPath(`returned-players-${theme}-${palette}.png`), fullPage: true });
 
@@ -89,4 +88,11 @@ test('saved level views restore the return filter and release comparison scope',
   await saved.selectOption('No return');
   await expect(toggle).toBeChecked();
   await expect(page.getByRole('button', { name: 'New players · first session', exact: true })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('opening an empty player group selects a group with players', async ({ page }) => {
+  await installPlayerFixture(page);
+  await page.goto('/games/viewer-game/levels?level=12&group=failed_left');
+  await expect(page.getByRole('button', { name: /Quit during level/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-drill-group="failed_left"]')).toHaveCount(0);
 });

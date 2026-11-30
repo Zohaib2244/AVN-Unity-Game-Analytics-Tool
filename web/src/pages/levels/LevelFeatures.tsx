@@ -47,7 +47,7 @@ export function LevelFeatures({ game, filters, scope, excludeReturners, onOpen }
   return (
     <section className="panel level-features">
       <div className="panel-header">
-        <div><h2>{prefs.mode === 'occurrence' ? 'Who met it, level by level' : 'Do players who ran into this leave more often?'}</h2><p>{prefs.mode === 'occurrence' ? 'Share of each level’s starters; the small ×number is how often per player.' : `Compared with players on the same level who didn’t${excludeReturners ? ' · players who came back are not counted as gone' : ''}.`}</p></div>
+        <div><h2>{prefs.mode === 'occurrence' ? 'Who met it, level by level' : 'Do players who ran into this leave more often?'}</h2><p>{prefs.mode === 'occurrence' ? 'Share of each level’s starters; the small ×number is how often per player.' : `Compared with players on the same level who didn’t${excludeReturners ? ' · all counts exclude players who came back' : ''}.`}</p></div>
       </div>
       <div className="panel-body">
         <div className="level-analysis-controls feature-controls">
@@ -64,7 +64,7 @@ export function LevelFeatures({ game, filters, scope, excludeReturners, onOpen }
         {body}
         {query.data && values?.length ? (
           <p className="help">{prefs.mode === 'drop'
-            ? `Only levels with at least ${MIN_SIDE} players on each side count towards the sentence at the top; smaller levels are greyed. This shows what happens together, not what caused it: ads and powerups often show up on the harder levels. ${excludeReturners ? 'Players who came back by the end date are not counted as gone. ' : ''}`
+            ? `Only levels with at least ${MIN_SIDE} players on each side count towards the sentence at the top; smaller levels are greyed. This shows what happens together, not what caused it: ads and powerups often show up on the harder levels. ${excludeReturners ? 'All counts exclude players who came back by the end date. ' : ''}`
             : 'Counts are the level’s starters in these dates and filters. An ad or powerup belongs to the level it names, or to the level just played when it names none. Small samples are marked.'}</p>
         ) : null}
       </div>
