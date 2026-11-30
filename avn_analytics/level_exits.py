@@ -12,7 +12,7 @@ who never returns never delivers them, and all we can say is the last thing we h
 
 import re
 
-from .stories import _words, param_text
+from .stories import NUMBER_TYPES, _words, param_text
 
 SDK_EVENTS = {"session_start", "session_end", "first_open"}
 # Sent by the game by itself, so never why a session ended.
@@ -34,8 +34,20 @@ def _ad(params):
 
 def _in_order(pairs):
     """seq order when every event has one (it can settle a timestamp tie), else as read."""
-    numbered = all(isinstance(row["seq"], int | float) for row, _ in pairs)
+    numbered = all(isinstance(row["seq"], NUMBER_TYPES) for row, _ in pairs)
     return sorted(pairs, key=lambda pair: pair[0]["seq"]) if numbered else pairs
+
+
+def _last_in_order(pairs):
+    """_in_order(pairs)[-1][0] without sorting: the last of the highest seq (a stable sort keeps
+    equal seqs in reading order), else the last read."""
+    if not all(isinstance(row["seq"], NUMBER_TYPES) for row, _ in pairs):
+        return pairs[-1][0]
+    last = pairs[0][0]
+    for row, _ in pairs:
+        if row["seq"] >= last["seq"]:
+            last = row
+    return last
 
 
 def _sentence_case(text):
@@ -120,13 +132,15 @@ def where_they_left(rows, reader):
     if cause == "Ad":
         ads = [row for row, _ in content if row["name"] == "AD_ANALYSIS"]
         return f"during {_ad(reader.params(ads[-1]['params']))}" if ads else "during an ad"
-    closed = _ad_closings(content, reader)
+    closed = None  # read only when an ad is reached: most endings are decided before one
     passed_start = False
     for position in range(len(content) - 1, -1, -1):
         row, info = content[position]
         if info and info[0] in ("started", "restarted"):
             passed_start = True
         elif row["name"] == "AD_ANALYSIS":
+            if closed is None:
+                closed = _ad_closings(content, reader)
             found = _ad_reason(content, position, closed, cause, passed_start, reader)
             if found:
                 return found
@@ -144,7 +158,7 @@ def ending_arrived(rows, reader, later_session):
     """
     if later_session:
         return True
-    last = _in_order(rows)[-1][0]
+    last = _last_in_order(rows)
     if last["name"] == "session_end":
         return True
     return _background_cause(last, reader.params(last["params"])) is not None

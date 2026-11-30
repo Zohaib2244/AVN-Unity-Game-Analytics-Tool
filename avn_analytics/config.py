@@ -27,6 +27,14 @@ class Settings:
     read_deadline_seconds: int = 120
     # Processes a big Levels scan is spread over (see parallel_levels.py); 1 = no pool.
     scan_processes: int = 1
+    # SQLite memory per connection (MiB): the page cache, at most this much for the game file and
+    # as much again for temporary tables (they spill to SQLITE_TMPDIR beyond it); and how much of
+    # a game's file is read memory-mapped, sharing the OS file cache instead of copying pages.
+    sqlite_cache_mb: int = 32
+    sqlite_mmap_mb: int = 256
+    # Overview, the filter menus and Events read per-hour activity totals (activity.py) instead
+    # of every event, when the answer is the same; false reads the events as before.
+    activity_rollup: bool = True
     # Where dashboards read events (see analytics.py): legacy = the raw events' JSON; facts = the
     # analytics facts of games whose facts are complete (others stay on legacy); prepared = also
     # answers the analytics worker prepared in advance, when they are fresh.
@@ -94,6 +102,8 @@ class Settings:
             raise ValueError("AVN_READ_CACHE_SECONDS must be between 0 and 3600")
         if not 1 <= self.scan_processes <= 64:
             raise ValueError("AVN_SCAN_PROCESSES must be between 1 and 64")
+        if not 2 <= self.sqlite_cache_mb <= 4096 or not 0 <= self.sqlite_mmap_mb <= 65536:
+            raise ValueError("AVN_SQLITE_CACHE_MB must be 2-4096 and AVN_SQLITE_MMAP_MB 0-65536")
         if not 0 <= self.read_deadline_seconds <= 3600:
             raise ValueError("AVN_READ_DEADLINE_SECONDS must be between 0 and 3600")
         if self.analytics_read_mode not in ("legacy", "facts", "prepared"):
@@ -145,6 +155,9 @@ class Settings:
             read_cache_seconds=int(os.environ.get("AVN_READ_CACHE_SECONDS", "60")),
             read_deadline_seconds=int(os.environ.get("AVN_READ_DEADLINE_SECONDS", "120")),
             scan_processes=int(_text("AVN_SCAN_PROCESSES", "1")),
+            sqlite_cache_mb=int(_text("AVN_SQLITE_CACHE_MB", "32")),
+            sqlite_mmap_mb=int(_text("AVN_SQLITE_MMAP_MB", "256")),
+            activity_rollup=_flag("AVN_ACTIVITY_ROLLUP", True),
             analytics_read_mode=_text("AVN_ANALYTICS_READ_MODE", "facts").lower(),
             analytics_worker_default_enabled=_flag("AVN_ANALYTICS_WORKER_DEFAULT_ENABLED", True),
             analytics_batch_rows=int(_text("AVN_ANALYTICS_BATCH_ROWS", "5000")),

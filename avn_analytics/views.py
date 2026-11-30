@@ -270,6 +270,8 @@ class Cancelled(Exception):
 class Snapshot:
     """Route a computation's game reads through one bounded SQLite snapshot."""
 
+    pinned = True  # derived totals are never refreshed through it (activity.refreshed)
+
     def __init__(self, storage, game_id, connection):
         self.base = storage
         self.path = storage.game_path(game_id)

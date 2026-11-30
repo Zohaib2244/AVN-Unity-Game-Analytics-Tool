@@ -40,7 +40,13 @@ def overview(storage, allowed=None, timezone_offset_minutes=0, *, totals=True):
             ).fetchone()[0]
             source = insights.read_source(storage, connection)
             scoped = insights.scope_events(
-                connection, yesterday, tomorrow, real_players, source=source
+                connection,
+                yesterday,
+                tomorrow,
+                real_players,
+                source=source,
+                rollup=storage.settings.activity_rollup,
+                offset_minutes=timezone_offset_minutes,
             )
             daily = connection.execute(
                 f"SELECT count(DISTINCT CASE WHEN client_ts>=? THEN player END), "

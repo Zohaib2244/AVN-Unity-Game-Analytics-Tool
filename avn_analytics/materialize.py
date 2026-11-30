@@ -34,7 +34,7 @@ import threading
 import time
 from datetime import UTC, datetime, timedelta
 
-from . import analytics, event_stats
+from . import activity, analytics, event_stats
 from .models import timestamp
 
 logger = logging.getLogger("avn_analytics.worker")
@@ -436,6 +436,9 @@ class Worker:
                 connection.set_progress_handler(self._interrupt(revision), 10000)
                 self.job = (game_id, "event totals")
                 if event_stats.catch_up(connection):
+                    return True
+                self.job = (game_id, "activity totals")
+                if activity.catch_up(connection):
                     return True
             return views.refresh(self, game_id, revision)
         except sqlite3.OperationalError as error:

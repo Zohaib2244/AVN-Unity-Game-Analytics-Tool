@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import HTTPException
 
+from . import activity as activity_totals
 from . import conditions, event_stats, stories
 from .insights import (
     HIDDEN_PARAMS,
@@ -87,6 +88,7 @@ def overview(storage, game_id, start, end, filters, timezone_offset_minutes=0):
     drafts = storage.get_drafts(game_id)
     day = day_expression(timezone_offset_minutes)
     event_stats.refreshed(storage, game_id)
+    activity_totals.refreshed(storage, game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
         source = read_source(storage, connection)
         totals = event_stats.name_totals(connection) if source.facts else None
@@ -112,18 +114,26 @@ def overview(storage, game_id, start, end, filters, timezone_offset_minutes=0):
                         FROM {source.table} GROUP BY name"""
                 )
             }
-        scoped = scope_events(connection, start, end, filters, source=source)
+        scoped = scope_events(
+            connection,
+            start,
+            end,
+            filters,
+            source=source,
+            rollup=storage.settings.activity_rollup,
+            offset_minutes=timezone_offset_minutes,
+        )
         ranged = {
             row["name"]: dict(row)
             for row in connection.execute(
-                f"""SELECT name, count(*) AS events, count(DISTINCT player) AS players,
-                           count(DISTINCT session_id) AS sessions, max(client_ts) AS last_seen
+                f"""SELECT name, sum(events) AS events, count(DISTINCT player) AS players,
+                           count(DISTINCT session_id) AS sessions, max(last_ts) AS last_seen
                     FROM {scoped} GROUP BY name"""
             )
         }
         series = defaultdict(dict)
         for row in connection.execute(
-            f"SELECT name, {day} AS day, count(*) AS events FROM {scoped} GROUP BY name, day"
+            f"SELECT name, {day} AS day, sum(events) AS events FROM {scoped} GROUP BY name, day"
         ):
             series[row["name"]][row["day"]] = row["events"]
         params = _observed_params(connection, source=source)

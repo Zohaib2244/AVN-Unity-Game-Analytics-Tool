@@ -98,6 +98,64 @@ and rebuild each game's facts at startup (a deploy failed on that). Leaving out 
 change what exports contain (`json_type` tells a missing key from a null one). Binary JSON
 (JSONB) for the facts' parameters measured 11% smaller there and 15% faster to read.
 
+## Hourly activity rows, November 30
+
+`activity.py` keeps one row per hour, event name, session and dimensions (about 6 events per row
+on the SDK-shaped game) beside the facts; Overview, the filter menus, Events and the Games list
+count from them plus the newer facts, read live. Same answers (`tests/test_activity.py`), on
+whole-hour ranges and time zones without a player segment; anything else reads the facts as
+before. 250,081 events, warm, cache off, median of three:
+
+| Request | Every fact | Hourly rows |
+| --- | ---: | ---: |
+| Overview, 7 / 30 / 60 days | 1.17 / 2.12 / 2.51 s | 0.23 / 0.41 / 0.47 s |
+| Filter menus, 7 / 30 / 60 days | 0.22 / 0.77 / 1.08 s | 0.06 / 0.19 / 0.27 s |
+| Events, 30 / 60 days | 0.72 / 1.06 s | 0.16 / 0.24 s |
+
+Building the rows for all 250k facts took 0.8 s; they added 13 MB (3%) to the 377 MB database. Connections
+also get a larger page cache (`AVN_SQLITE_CACHE_MB`, for the temporary tables too) and
+memory-mapped reads (`AVN_SQLITE_MMAP_MB`).
+
+## Players from the kept rows, November 30
+
+Players (`insights.player_table`, and `players()` when it has no search, conditions, metrics or
+value sort) adds its per-player columns up from the same hourly rows (which now also keep whether
+a user_id was sent and the highest numeric LEVEL_NUMBER) and takes session lengths and statuses
+from `activity_sessions`: one row per session and player, made from all the session's facts and
+redone when facts are added to it. A kept session is used only when the read counts every one of
+its facts and none is newer; the others (across a range edge, partly filtered, late events) are
+replayed from their facts. Same answers (`tests/test_player_rollup.py`, including open and closed
+sessions at two clock times). Same game, all environments but test ones, median of three:
+
+| Request | Every fact | Kept rows |
+| --- | ---: | ---: |
+| `player_table`, 7 / 30 / 60 days | 0.40 / 1.74 / 2.48 s | 0.07 / 0.19 / 0.32 s |
+| `players()` first page, 7 / 30 / 60 days | 0.44 / 1.80 / 2.81 s | 0.10 / 0.23 / 0.33 s |
+| `players()` by session length, 7 / 30 / 60 days | 0.41 / 1.61 / 2.65 s | 0.09 / 0.20 / 0.30 s |
+
+The 3,813 session rows take 0.5 MB; the two new hourly columns about 0.1 MB more. Building the
+rows and sessions for all 250k facts took 2.6 s (from 0.8 s: each chunk replays the sessions it
+touches).
+
+## Looked at and not done, November 30
+
+Where an event's bytes are on the SDK-shaped game (average stored length): the raw row about 530
+(`payload` 415, `event_id` 36, both times 32 each, name 14); the facts row about 380 (`params`
+151, `session_id` 36, `event_id` 36, both times 32 each, `device_id` 32); the rest is indexes.
+
+- **Integer times and IDs in the facts** (about 10% smaller). Every read compares stored ISO text
+  with range bounds and orders a player's events by `(client_ts, event_id)`; about 30 modules and
+  the reference parity would change, and the facts schema would have to be rebuilt in place on
+  every game, which is what broke a deploy before. Worth it only as its own project with a
+  background rebuild (a second facts table filled in short steps, then renamed).
+- **Facts keyed by the raw row instead of `event_id`** (about 5%): `event_id` is the tie-break
+  for events with the same time in about 25 queries, so answers would change.
+- **Binary JSON for the facts' parameters** (about 1%): too small for a facts rebuild.
+- **Columnar files (Parquet) read with DuckDB.** The range pages that scan many events now read
+  the hourly rows; what stays slow (Levels, and Players outside whole-hour ranges) is per-player
+  Python, which another engine would not speed up. Moving raw events out of SQLite would move the
+  only copy of them, and a second copy beside them makes the data bigger, not smaller.
+
 ## Reproducing
 
 ```bash

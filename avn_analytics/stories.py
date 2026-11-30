@@ -48,6 +48,8 @@ HIDDEN_PARAMS = {"seq"}
 BOUNDARY_EVENTS = {"session_start", "session_end"}
 CHAPTER_STATE = ("seconds", "away_seconds", "status", "end_reason", "trips")
 MEMO_LIMIT = 4096
+# isinstance(value, int | float) builds the union on every call; this tuple is the same test.
+NUMBER_TYPES = (int, float)
 
 
 class _Memo(dict):
@@ -66,7 +68,7 @@ class _Memo(dict):
 def _parameter_key(params, fields):
     # Event parameters are scalars. Preserve types (1, 1.0 and "1" can render differently),
     # with the old JSON representation available for historical/non-SDK structured values.
-    values = tuple(params[field] for field in fields)
+    values = tuple(map(params.__getitem__, fields))
     try:
         hash(values)
     except TypeError:
@@ -230,6 +232,7 @@ class Labeler:
         self._level_meanings = _Memo(8 * MEMO_LIMIT)
         self._level_names = _Memo()
         self._display_fields = _Memo()
+        self._hidden = {}  # name -> hidden (one entry per event name)
 
     def display_key(self, name, params, app_version=None, *, label=False):
         """Caption inputs, excluding metadata the caption ignores.
@@ -271,8 +274,9 @@ class Labeler:
             )
             # Whether each field's name mentions a level depends on the name only: once per shape.
             levelish = tuple(bool(LEVELISH_KEY.search(field)) for field in fields)
-            found = self._display_fields[shape] = (fields, required, levelish)
-        fields, required, levelish = found
+            # The fields of a label's key for each choice of shown fields (a handful per shape).
+            found = self._display_fields[shape] = (fields, required, levelish, {})
+        fields, required, levelish, merged = found
         order = ()
         if label:
             # Generic labels stop after three displayed parts. Later snapshot values cannot
@@ -282,7 +286,7 @@ class Labeler:
                 value = params[field]
                 if (
                     named_level
-                    or isinstance(value, int | float)
+                    or isinstance(value, NUMBER_TYPES)
                     or isinstance(value, str)
                     and (len(value) <= 32 or _number(value) is not None)
                 ):
@@ -290,11 +294,16 @@ class Labeler:
                     if len(shown) == 3:
                         break
             order = tuple(shown)
-            fields = tuple(dict.fromkeys((*required, *shown)))
+            fields = merged.get(order)
+            if fields is None:
+                fields = merged[order] = tuple(dict.fromkeys((*required, *shown)))
         return name, app_version, order, fields, _parameter_key(params, fields)
 
     def hidden(self, name):
-        return bool((self.definitions.get(name) or {}).get("hidden"))
+        found = self._hidden.get(name)
+        if found is None:
+            found = self._hidden[name] = bool((self.definitions.get(name) or {}).get("hidden"))
+        return found
 
     def canonical_rules(self, name, params, app_version=None):
         """The mapping rules of this event's definition that its parameters satisfy."""
@@ -308,8 +317,9 @@ class Labeler:
         """Shared analytics concepts matched by this raw event and its parameters."""
         return [rule["action"] for rule in self.canonical_rules(name, params, app_version)]
 
-    def level_info(self, name, params, app_version=None):
-        """(verb, level number) when the event is a level start/complete/fail/restart."""
+    def may_be_level(self, name, app_version=None):
+        """Whether events of this name (and version) can be level events at all; when not,
+        level_info is None whatever their parameters."""
         kind = (name, app_version)
         possible = self._level_names.get(kind)
         if possible is None:
@@ -318,7 +328,11 @@ class Labeler:
                 in {"level_started", "level_completed", "level_failed", "level_restarted"}
                 for _, rule in active_mappings(self.definitions.get(name), app_version)
             )
-        if not possible:
+        return possible
+
+    def level_info(self, name, params, app_version=None):
+        """(verb, level number) when the event is a level start/complete/fail/restart."""
+        if not self.may_be_level(name, app_version):
             return None
         # SDK sequence numbers, ad IDs and other changing metadata do not usually change
         # a level's meaning. Share this work with labels and actions as well as the scan.

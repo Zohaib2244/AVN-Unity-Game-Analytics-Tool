@@ -86,3 +86,51 @@ publication, staging isolation, prior-version failure recovery, and HTTP pending
 The browser regression covers preparation, keyboard retry, dense tables and existing return filters
 at three widths, both themes and two palettes. A separate 250k-event synthetic game was reviewed
 at 1440, 900 and 390 pixels without response mocks, with no page overflow or browser errors.
+
+## Levels replay
+
+Each counted player's history is replayed in Python (`journeys.player_levels`) for every date
+range, live or prepared. On a synthetic 250,081-event SDK-shaped game (1,815 players, 60 days,
+every event with a changing `seq` and most with unique ad/attempt IDs), the 60-day all-players
+scan spent about 1.4 s reading rows from SQLite and 9 s replaying them: 2.7 s naming the
+non-level events counted on each level (caption keys), 2.6 s on transitions (session lengths,
+session endings, run walks), 1.1 s decoding parameters, 0.6 s on feature steps and the rest in the
+loop itself. Prepared contributions add about 1.2 s of packing.
+
+What changed, each with the same answers by construction:
+
+- History rows that cannot be level events (by name and dictionary mappings, `may_be_level`)
+  are no longer decoded; nothing reads their parameters except session endings, which still do.
+- `_Features.step` work is skipped for names that are never feature events; the remaining effect
+  (record a start, clear the last action) is applied inline.
+- The first level-number parameter is found from a per-shape list of level-ish names instead of a
+  regex per parameter per event, and shared by the table and feature counts.
+- Session lengths are worked out only for sessions a record asks for, reusing decoded parameters;
+  session runs are walked only when asked; an ending's ad closings are read only when an ad is
+  reached; the last event in seq order is found without sorting.
+- Smaller costs: `isinstance(x, int | float)` built a union per call (now a tuple), a progress
+  dict was built for every `setdefault`, the hidden flag and power-up name test are remembered per
+  name, caption keys reuse their merged field list, parameters are decoded with the JSON scanner
+  directly (falling back to `json.loads` for anything but exactly one value), and the prepared
+  byte allowance counts UTF-8 bytes once per row.
+
+No answer format, schema or `VERSION` changed. Prepared contributions are byte-identical (summary
+and detail payloads compared directly; tokens are random as before).
+
+Measured on that game, fresh process per run, reference and new runs alternated, median of 3
+(4-core i5, the box under other load, so CPU and wall agree within 1%):
+
+| Case | Before | After | Speed-up |
+| --- | ---: | ---: | ---: |
+| Live Levels, 30 days, all players | 7.73 s | 5.48 s | 1.41× |
+| Live Levels, 60 days, all players | 10.73 s | 7.81 s | 1.37× |
+| Live Levels, 30 days, first session | 3.96 s | 3.12 s | 1.27× |
+| Live Levels, 60 days, first session | 5.77 s | 4.42 s | 1.31× |
+| Prepared contributions, 30 days | 163 players/s | 221 players/s | 1.36× |
+| Prepared contributions, 60 days | 160 players/s | 217 players/s | 1.36× |
+
+Exactness was checked against the unchanged modules on that game for three ranges, both scopes and
+four filter sets (scan totals, rendered table and features, every group's resolved player records
+and every prepared contribution), and again with a dictionary using labels, hidden events,
+version-scoped and `seq`-based level mappings. What remains is spread thin: caption keys for
+counted non-level events (about 2 s) and transitions (about 1.8 s) are the largest parts.

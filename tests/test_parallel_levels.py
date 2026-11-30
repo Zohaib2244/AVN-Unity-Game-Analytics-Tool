@@ -169,7 +169,14 @@ def test_players_in_a_pool_equal_one_query(game, filters, monkeypatch):
         "grouped_rows",
         lambda *args, **kwargs: used.append(1) or real(*args, **kwargs),
     )
-    pooled = make_storage(root, analytics_read_mode="facts", read_cache_seconds=0, scan_processes=3)
+    # The pool reads every fact: the kept activity rows (on for `one`) would answer instead.
+    pooled = make_storage(
+        root,
+        analytics_read_mode="facts",
+        read_cache_seconds=0,
+        scan_processes=3,
+        activity_rollup=False,
+    )
     for question, answer in zip(PLAYER_QUESTIONS, expected, strict=True):
         assert insights.players(pooled, game_id, *days, filters, **question) == answer, question
     assert len(used) == len(PLAYER_QUESTIONS)

@@ -10,7 +10,16 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from . import analytics, avn_events_standard, event_stats, insights, materialize, readbudget, views
+from . import (
+    activity,
+    analytics,
+    avn_events_standard,
+    event_stats,
+    insights,
+    materialize,
+    readbudget,
+    views,
+)
 from .config import Settings
 from .models import Batch, EventDefinition, GameCreate, GameUpdate, timestamp
 from .readcache import ReadCache
@@ -68,6 +77,12 @@ class Storage:
             # After a checkpoint, shrink the write-ahead log back to this size instead of keeping
             # it as large as it ever grew (a big import or backfill can leave hundreds of MB).
             connection.execute(f"PRAGMA journal_size_limit={WAL_SIZE_LIMIT}")
+            # A bigger page cache than SQLite's 2 MB default keeps a page's temporary tables in
+            # memory, and memory-mapped reads share the OS file cache between connections.
+            cache = -self.settings.sqlite_cache_mb * 1024  # negative: KiB
+            connection.execute(f"PRAGMA cache_size={cache}")
+            connection.execute(f"PRAGMA temp.cache_size={cache}")
+            connection.execute(f"PRAGMA mmap_size={self.settings.sqlite_mmap_mb * 1024 * 1024}")
             with connection:
                 yield connection
         except sqlite3.OperationalError as error:
@@ -256,6 +271,7 @@ class Storage:
         analytics.install(connection)
         views.install(connection)
         event_stats.install(connection)
+        activity.install(connection)
 
     def game_path(self, game_id):
         return self.root / "games" / f"{game_id}.sqlite3"

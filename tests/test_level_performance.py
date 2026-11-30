@@ -318,3 +318,91 @@ def test_non_finite_level_values_are_not_level_numbers(value):
     labeler.label("LEVEL_ANALYSIS", params, "1.0")
     reader = journeys._Reader(labeler)
     reader.level("LEVEL_ANALYSIS", json.dumps(params), "1.0")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"STATE":"Started","LEVEL_NUMBER":3,"seq":7}',
+        ' {"a": 1}',
+        '{"a": 1}\n',
+        '{"a": 1, "a": 2}',
+        '{"a": NaN, "b": -Infinity, "c": 1e999}',
+        '{"nested": {"x": [1, 2.5, "é"]}}',
+        "[1, 2]",
+        '"text"',
+        "﻿{}",
+        '{"a": 1} {"b": 2}',
+        '{"a": 1',
+        "",
+        b'{"a": 1}',
+    ],
+)
+def test_reading_parameters_returns_or_raises_exactly_as_json_loads(raw):
+    try:
+        expected = json.loads(raw)
+    except Exception as error:  # the same error, from the same place
+        with pytest.raises(type(error)) as caught:
+            journeys._json_object(raw)
+        assert str(caught.value) == str(error)
+        return
+    actual = journeys._json_object(raw)
+    assert json.dumps(actual) == json.dumps(expected)
+    assert type(actual) is type(expected)
+
+
+def test_last_event_of_a_session_in_seq_order_matches_sorting():
+    import itertools
+
+    from avn_analytics import level_exits
+
+    seqs = [3, 1, 3, 2.0, 2, None, "4"]
+    for size in range(1, 5):
+        for chosen in itertools.product(seqs, repeat=size):
+            pairs = [({"seq": seq, "id": index}, None) for index, seq in enumerate(chosen)]
+            assert level_exits._last_in_order(pairs) is level_exits._in_order(pairs)[-1][0]
+
+
+def test_session_runs_are_walked_only_when_asked_and_match_a_full_walk():
+    import random
+
+    def full_walk(events, labeler):
+        # The walk of every position Levels did before runs became lazy.
+        count = len(events)
+        run_of, next_action, index = [None] * count, [None] * count, 0
+        while index < count:
+            session = events[index][0]["session_id"]
+            end = index
+            while end + 1 < count and events[end + 1][0]["session_id"] == session:
+                end += 1
+            last_event = upcoming = None
+            for position in range(end, index - 1, -1):
+                row = events[position][0]
+                next_action[position] = upcoming
+                if row["name"] not in journeys.NOT_AN_ACTION and not labeler.hidden(row["name"]):
+                    upcoming = position
+                if last_event is None and row["name"] not in journeys.SDK_EVENTS:
+                    last_event = position
+            for position in range(index, end + 1):
+                run_of[position] = (index, end, last_event)
+            index = end + 1
+        return run_of, next_action
+
+    labeler = stories.Labeler({"hidden_one": {"hidden": True}})
+    names = ["session_start", "session_end", "LEVEL_ANALYSIS", "APP_ANALYSIS", "hidden_one", "x"]
+    generator = random.Random(5)
+    for _ in range(200):
+        events = [
+            (
+                {"session_id": generator.choice(["a", "b", None]), "name": generator.choice(names)},
+                None,
+            )
+            for _ in range(generator.randrange(1, 12))
+        ]
+        runs = journeys._session_runs(events, labeler)
+        positions = list(range(len(events)))
+        generator.shuffle(positions)
+        run_of, next_action = full_walk(events, labeler)
+        for position in positions:
+            assert runs.run(position) == run_of[position]
+            assert runs.next_action(position) == next_action[position]

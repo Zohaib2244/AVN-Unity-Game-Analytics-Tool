@@ -29,6 +29,7 @@ time away, never below 0.
 """
 
 import json
+import math
 from datetime import UTC, datetime
 
 DEFAULT_TIMEOUT = 1800
@@ -46,6 +47,27 @@ def clock():
 
 def seconds_between(first, last):
     return (datetime.fromisoformat(last) - datetime.fromisoformat(first)).total_seconds()
+
+
+def outcome(has_end, end_reason, ended_last, received, timeout, now):
+    """(status, closed_by, end_reason, in_progress) as of now, from what a session's events made
+    of it: SessionState.outcome, also asked of the sessions activity.py keeps."""
+    idle_for = (now - datetime.fromisoformat(received)).total_seconds()
+    reason = end_reason
+    if has_end and (reason is None or reason == "recovered"):
+        return "closed", "client", reason or "recovered", False
+    if ended_last and reason in FINAL_REASONS:
+        return "closed", "client", reason, False
+    if idle_for > timeout + CLOSING_GRACE:
+        if ended_last:
+            return "closed", "client", reason, False
+        return "closed", "server", "inferred", False
+    return "open", None, None, idle_for <= timeout
+
+
+def total(lengths):
+    """Seconds added up the same whatever order the sessions (or returns) come in."""
+    return math.fsum(lengths)
 
 
 def _number(value):
@@ -160,7 +182,7 @@ class SessionState:
 
     @property
     def away_seconds(self):
-        return sum(away for away, _ in self.returns_inside)
+        return total(away for away, _ in self.returns_inside)
 
     @property
     def returns_inside(self):
@@ -174,17 +196,9 @@ class SessionState:
 
     def outcome(self, now):
         """(status, closed_by, end_reason, in_progress) as of now: see the table above."""
-        idle_for = (now - datetime.fromisoformat(self.received)).total_seconds()
-        reason = self.end_reason
-        if self.has_end and (reason is None or reason == "recovered"):
-            return "closed", "client", reason or "recovered", False
-        if self.ended_last and reason in FINAL_REASONS:
-            return "closed", "client", reason, False
-        if idle_for > self.timeout + CLOSING_GRACE:
-            if self.ended_last:
-                return "closed", "client", reason, False
-            return "closed", "server", "inferred", False
-        return "open", None, None, idle_for <= self.timeout
+        return outcome(
+            self.has_end, self.end_reason, self.ended_last, self.received, self.timeout, now
+        )
 
     def summary(self, now):
         status, closed_by, end_reason, in_progress = self.outcome(now)

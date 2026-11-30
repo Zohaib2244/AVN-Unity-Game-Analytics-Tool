@@ -16,7 +16,16 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from . import analytics, event_stats, parallel_levels, rules, segments, session_state, stories
+from . import (
+    activity,
+    analytics,
+    event_stats,
+    parallel_levels,
+    rules,
+    segments,
+    session_state,
+    stories,
+)
 from .models import timestamp
 from .session_state import WATCHED_SQL, SessionState
 
@@ -135,6 +144,23 @@ FACTS = Source(
     },
     facts=True,
 )
+# The per-hour activity rows (activity.py), read like the facts: same columns, same environment.
+ROLLUP = Source(
+    table="activity_hours",
+    player="player",
+    session="session_id",
+    environment=FACT_ENVIRONMENT.replace("analytics_facts.", "activity_hours."),
+    dimensions={
+        "environment": FACT_ENVIRONMENT.replace("analytics_facts.", "activity_hours."),
+        **{
+            name: f"coalesce({name}, 'unknown')"
+            for name in ("app_version", "build", "country", "platform")
+        },
+    },
+    params="NULL",
+    fields={name: name for name in ("session_id", "app_version", "build", "country", "platform")},
+    facts=True,
+)
 READ_MODES = ("legacy", "facts", "prepared")
 
 
@@ -211,7 +237,17 @@ def where(start, end, filters=None, column="client_ts", source=LEGACY, span=None
     return " AND ".join(clauses), args
 
 
-def scope_events(connection, start, end, filters=None, only=None, table="scoped", source=LEGACY):
+def scope_events(
+    connection,
+    start,
+    end,
+    filters=None,
+    only=None,
+    table="scoped",
+    source=LEGACY,
+    rollup=False,
+    offset_minutes=0,
+):
     """Copy the events of these days and filters into a temporary table of plain columns.
 
     Every number on a dashboard page needs the same few values of each event (who, which session,
@@ -219,22 +255,83 @@ def scope_events(connection, start, end, filters=None, only=None, table="scoped"
     is most of what a page costs. This reads them once; the page's counts then read this narrow
     table, which lives only as long as the connection. Nothing is stored. `only` keeps one event
     name.
+
+    Each row carries `events` (how many events it stands for) and `first_ts`/`last_ts` (their
+    earliest and latest client time). Read one event per row they are 1 and the event's time.
+    With `rollup` (a caller that counts with sum(events), min(first_ts) and max(last_ts), and
+    reads days with an `offset_minutes` day offset) a row may instead stand for one hour of a
+    session's events of one name (activity.py), with client_ts the hour's start: the same answers
+    from far fewer rows. That happens only when it is exact: facts ready, the hourly rows
+    current, whole-hour bounds and offset, and no player segment.
     """
+    connection.execute(f"DROP TABLE IF EXISTS temp.{table}")
+    if rollup:
+        # One read snapshot for `through`, the kept rows and the newer facts, so a refresh that
+        # adds rows meanwhile can't make an event counted twice or not at all. Committing keeps
+        # the temporary table (a prepared computation is already inside its own snapshot).
+        snapshot = not connection.in_transaction
+        if snapshot:
+            connection.execute("BEGIN")
+        try:
+            through = rollup_through(connection, source, start, end, filters, offset_minutes)
+            if through is not None:
+                _scope_rollup(connection, start, end, filters, only, table, through)
+        finally:
+            if snapshot:
+                connection.commit()  # nothing written but the temporary table
+        if through is not None:
+            return table
     condition, args = where(start, end, filters, source=source)
     if only is not None:
         condition, args = f"name=? AND {condition}", [only, *args]
     dimensions = source.dimensions
-    connection.execute(f"DROP TABLE IF EXISTS temp.{table}")
     connection.execute(
         f"""CREATE TEMP TABLE {table} AS
             SELECT client_ts, name, {source.player} AS player, {source.session} AS session_id,
                    {source.environment} AS environment,
                    {dimensions["app_version"]} AS app_version, {dimensions["build"]} AS build,
-                   {dimensions["country"]} AS country, {dimensions["platform"]} AS platform
+                   {dimensions["country"]} AS country, {dimensions["platform"]} AS platform,
+                   1 AS events, client_ts AS first_ts, client_ts AS last_ts
             FROM {source.table} WHERE {condition}""",
         args,
     )
     return table
+
+
+def rollup_through(connection, source, start, end, filters=None, offset_minutes=0):
+    """The facts `id` the hourly rows are kept up to, when they give exact answers for this read
+    (see scope_events); else None."""
+    if (
+        not source.facts
+        or (filters or {}).get("segments")
+        or int(offset_minutes) % 60
+        or not activity.whole_hour(start)
+        or not activity.whole_hour(end)
+    ):
+        return None
+    return activity.current(connection)
+
+
+def _scope_rollup(connection, start, end, filters, only, table, through):
+    """scope_events from the kept hourly rows plus, live, the facts newer than them."""
+    kept = (ROLLUP, None, "client_ts", "events", "first_ts", "last_ts")
+    newer = (FACTS, "id > ?", activity.HOUR, "1", "client_ts", "client_ts")
+    for index, (source, extra, hour, events, first, last) in enumerate((kept, newer)):
+        condition, args = where(start, end, filters, source=source)
+        if only is not None:
+            condition, args = f"name=? AND {condition}", [only, *args]
+        if extra:
+            condition, args = f"{extra} AND {condition}", [through, *args]
+        dimensions = source.dimensions
+        select = f"""SELECT {hour} AS client_ts, name, {source.player} AS player,
+                            {source.session} AS session_id, {source.environment} AS environment,
+                            {dimensions["app_version"]} AS app_version,
+                            {dimensions["build"]} AS build, {dimensions["country"]} AS country,
+                            {dimensions["platform"]} AS platform, {events} AS events,
+                            {first} AS first_ts, {last} AS last_ts
+                     FROM {source.table} WHERE {condition}"""
+        prefix = f"CREATE TEMP TABLE {table} AS" if index == 0 else f"INSERT INTO {table}"
+        connection.execute(f"{prefix} {select}", args)
 
 
 # The dimensions are columns of scope_events' table under their own names.
@@ -248,21 +345,31 @@ def facets(storage, game_id, start, end):
     """
     storage.get_game(game_id)
     result = {}
+    rollup = storage.settings.activity_rollup
+    if rollup:
+        activity.refreshed(storage, game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
         source = read_source(storage, connection)
-        condition, args = where(start, end, source=source)
-        # One pass over the events: each player's combinations of the dimensions, with their
-        # event counts (about one row per player). Every menu is then counted from that small
-        # table, with the same distinct players and event totals as counting the events.
-        values = ", ".join(
-            f"{source.dimensions[column]} AS {column}" for column in SCOPED_DIMENSIONS
-        )
+        # One pass over the events (or the hourly activity rows standing for them): each
+        # player's combinations of the dimensions, with their event counts (about one row per
+        # player). Every menu is then counted from that small table, with the same distinct
+        # players and event totals as counting the events.
+        if rollup and rollup_through(connection, source, start, end) is not None:
+            from_table = scope_events(connection, start, end, source=source, rollup=True)
+            values, player, count = ", ".join(SCOPED_DIMENSIONS), "player", "sum(events)"
+            condition, args = "1", []
+        else:
+            from_table, player, count = source.table, source.player, "count(*)"
+            values = ", ".join(
+                f"{source.dimensions[column]} AS {column}" for column in SCOPED_DIMENSIONS
+            )
+            condition, args = where(start, end, source=source)
         # Grouped by position: the facts have raw columns under some of these names.
         positions = ", ".join(str(index + 1) for index in range(len(SCOPED_DIMENSIONS) + 1))
         connection.execute("DROP TABLE IF EXISTS temp.facet_combos")
         connection.execute(
-            f"CREATE TEMP TABLE facet_combos AS SELECT {values}, {source.player} AS player,"
-            f" count(*) AS events FROM {source.table} WHERE {condition} GROUP BY {positions}",
+            f"CREATE TEMP TABLE facet_combos AS SELECT {values}, {player} AS player,"
+            f" {count} AS events FROM {from_table} WHERE {condition} GROUP BY {positions}",
             args,
         )
         for column in SCOPED_DIMENSIONS:
@@ -286,7 +393,13 @@ def published_builds(storage, game_id, start, end):
     """
     storage.get_game(game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
-        scoped = scope_events(connection, start, end, source=read_source(storage, connection))
+        scoped = scope_events(
+            connection,
+            start,
+            end,
+            source=read_source(storage, connection),
+            rollup=storage.settings.activity_rollup,
+        )
         marks = ",".join("?" for _ in TEST_ENVIRONMENTS)
         published = [
             row[0]
@@ -382,7 +495,7 @@ def _session_starts(connection, scoped):
     connection.execute("DROP TABLE IF EXISTS temp.session_starts")
     connection.execute(
         f"""CREATE TEMP TABLE session_starts AS
-            SELECT session_id, min(client_ts) AS client_ts FROM {scoped}
+            SELECT session_id, min(first_ts) AS client_ts FROM {scoped}
             WHERE player IS NOT NULL AND session_id IS NOT NULL GROUP BY session_id"""
     )
     return "session_starts"
@@ -404,15 +517,28 @@ def summary(storage, game_id, start, end, filters, timezone_offset_minutes=0):
     # or the 30 days active users look back over) to the end.
     earliest = min(previous_start, _day_start(end_moment - timedelta(days=30)))
     inside = "client_ts>=? AND client_ts<?"
+    rollup = storage.settings.activity_rollup
+    if rollup:
+        activity.refreshed(storage, game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
         source = read_source(storage, connection)
-        scoped = scope_events(connection, earliest, end, filters, source=source)
+        scoped = scope_events(
+            connection,
+            earliest,
+            end,
+            filters,
+            source=source,
+            rollup=rollup,
+            offset_minutes=timezone_offset_minutes,
+        )
+        # Rows may stand for several events each (scope_events): events are sum(events).
         totals = dict(
             connection.execute(
-                f"SELECT count(*) AS events, count(DISTINCT player) AS players, "
+                f"SELECT coalesce(sum(events), 0) AS events, count(DISTINCT player) AS players, "
                 f"count(DISTINCT CASE WHEN player IS NOT NULL THEN session_id END) AS sessions, "
-                f"count(*) FILTER (WHERE player IS NOT NULL) AS identified_events, "
-                f"count(*) FILTER (WHERE player IS NULL) AS anonymous_events "
+                f"coalesce(sum(events) FILTER (WHERE player IS NOT NULL), 0) "
+                f"AS identified_events, "
+                f"coalesce(sum(events) FILTER (WHERE player IS NULL), 0) AS anonymous_events "
                 f"FROM {scoped} WHERE {inside}",
                 (start, end),
             ).fetchone()
@@ -425,7 +551,7 @@ def summary(storage, game_id, start, end, filters, timezone_offset_minutes=0):
         ).fetchone()[0]
         previous = dict(
             connection.execute(
-                f"SELECT count(*) AS events, count(DISTINCT player) AS players "
+                f"SELECT coalesce(sum(events), 0) AS events, count(DISTINCT player) AS players "
                 f"FROM {scoped} WHERE {inside}",
                 (previous_start, start),
             ).fetchone()
@@ -440,7 +566,7 @@ def summary(storage, game_id, start, end, filters, timezone_offset_minutes=0):
         days = [
             dict(row)
             for row in connection.execute(
-                f"SELECT {day_sql} AS day, count(*) AS events, "
+                f"SELECT {day_sql} AS day, sum(events) AS events, "
                 f"count(DISTINCT player) AS players "
                 f"FROM {scoped} WHERE {inside} GROUP BY day ORDER BY day",
                 (start, end),
@@ -458,7 +584,7 @@ def summary(storage, game_id, start, end, filters, timezone_offset_minutes=0):
             column: [
                 dict(row)
                 for row in connection.execute(
-                    f"SELECT {column} AS value, count(*) AS events, "
+                    f"SELECT {column} AS value, sum(events) AS events, "
                     f"count(DISTINCT player) AS players FROM {scoped} WHERE {inside} "
                     "GROUP BY value ORDER BY players DESC, events DESC LIMIT 15",
                     (start, end),
@@ -469,7 +595,7 @@ def summary(storage, game_id, start, end, filters, timezone_offset_minutes=0):
         top_events = [
             dict(row)
             for row in connection.execute(
-                f"SELECT name, count(*) AS events, count(DISTINCT player) AS players "
+                f"SELECT name, sum(events) AS events, count(DISTINCT player) AS players "
                 f"FROM {scoped} WHERE {inside} GROUP BY name ORDER BY events DESC LIMIT 15",
                 (start, end),
             )
@@ -988,7 +1114,12 @@ class _NewestVersion:
         self.best = None
 
     def step(self, value):
-        if value is not None and (self.best is None or version_key(value) > version_key(self.best)):
+        # Versions that differ only in letter case tie on version_key: the larger text wins, so
+        # the answer never depends on the order the events come in.
+        if value is not None and (
+            self.best is None
+            or (version_key(value), str(value)) > (version_key(self.best), str(self.best))
+        ):
             self.best = value
 
     def finalize(self):
@@ -1037,14 +1168,14 @@ def _session_length_aggregates():
             lengths = [
                 state.seconds for state in self.states() if state.outcome(now)[0] == "closed"
             ]
-            return sum(lengths) / len(lengths) if lengths else None
+            return session_state.total(lengths) / len(lengths) if lengths else None
 
     class Total(Lengths):
         def finalize(self):
             states = list(self.states())
             if not states:
                 return None
-            return sum(state.seconds for state in states)
+            return session_state.total(state.seconds for state in states)
 
     return Average, Total
 
@@ -1112,11 +1243,30 @@ PLAYER_TABLE_KEYS = {
 def player_table(storage, game_id, start, end, filters=None, check=None):
     """Every player active in the range with the columns the Players page lists and sorts by,
     unsorted: what a prepared Players answer keeps (see views.py). players() sorts and pages it
-    exactly as its own query would."""
+    exactly as its own query would.
+
+    With AVN_ACTIVITY_ROLLUP the rows come from the kept activity rows when that is exact
+    (_player_rollup); otherwise every event of the range is read."""
     with storage.connect(storage.game_path(game_id)) as connection:
         source = read_source(storage, connection)
-        condition, args = where(start, end, filters, source=source)
         player_functions(connection)
+        if storage.settings.activity_rollup:
+            # One read snapshot, so `through` and the kept rows read agree even while a refresh
+            # adds rows (a prepared computation is already inside one).
+            snapshot = not connection.in_transaction
+            if snapshot:
+                connection.execute("BEGIN")
+            try:
+                through = rollup_through(connection, source, start, end, filters)
+                if through is not None:
+                    rows, anonymous_events = _player_rollup(
+                        connection, start, end, filters, through, check
+                    )
+                    return {"rows": rows, "total": len(rows), "anonymous_events": anonymous_events}
+            finally:
+                if snapshot:
+                    connection.rollback()  # nothing written but temporary tables
+        condition, args = where(start, end, filters, source=source)
         table, player = source.table, source.player
         anonymous_events = connection.execute(
             f"SELECT count(*) FROM {table} WHERE {condition} AND NOT ({source.identified})", args
@@ -1145,6 +1295,125 @@ def player_table(storage, game_id, start, end, filters=None, check=None):
         else:
             rows = [dict(row) for row in connection.execute(sql.format(part=""), args)]
     return {"rows": rows, "total": len(rows), "anonymous_events": anonymous_events}
+
+
+# The highest LEVEL_NUMBER of one fact, when it is sent as a number (activity.LEVEL per row).
+FACT_LEVEL = (
+    "CASE WHEN json_type(params, '$.LEVEL_NUMBER') IN ('integer', 'real')"
+    " THEN json_extract(params, '$.LEVEL_NUMBER') END"
+)
+
+
+def _player_rollup(connection, start, end, filters, through, check=None):
+    """player_table's rows and anonymous events from the kept activity rows (activity.py), with
+    the facts newer than them read live: the same answer as reading every event of the range.
+
+    Everything but the session lengths adds up from the hourly rows (sums, min, max, distinct
+    sessions; newest_version and max ignore order). A session's length and status are taken from
+    its kept row (activity_sessions, made from ALL its facts up to `through`) only when this read
+    counts every one of those facts: the range and filters keep as many of its events as the row
+    was made from, and no newer fact belongs to the session. Then SessionState saw exactly the
+    events the live read would step. Every other session (crossing a range edge, only partly kept
+    by the filters, or with newer events) is worked out from its facts here, as before.
+    """
+    connection.execute("DROP TABLE IF EXISTS temp.player_rows")
+    kept = (ROLLUP, None, "events", "first_ts", "last_ts", "user_ids", "level")
+    newer = (FACTS, "id > ?", "1", "client_ts", "client_ts", "user_id IS NOT NULL", FACT_LEVEL)
+    for index, (source, extra, events, first, last, user_ids, level) in enumerate((kept, newer)):
+        condition, args = where(start, end, filters, source=source)
+        if extra:
+            condition, args = f"{extra} AND {condition}", [through, *args]
+        select = f"""SELECT player, session_id, {events} AS events, {first} AS first_ts,
+                            {last} AS last_ts, platform, app_version, country,
+                            {source.environment} AS environment, {user_ids} AS user_ids,
+                            {level} AS level
+                     FROM {source.table} WHERE {condition}"""
+        prefix = "CREATE TEMP TABLE player_rows AS" if index == 0 else "INSERT INTO player_rows"
+        connection.execute(f"{prefix} {select}", args)
+    if check:
+        check()
+    anonymous_events = connection.execute(
+        "SELECT coalesce(sum(events), 0) FROM temp.player_rows WHERE player IS NULL"
+    ).fetchone()[0]
+    # The keys in the order of _player_columns_sql, the lengths filled in below.
+    rows = [
+        dict(row)
+        for row in connection.execute(
+            """SELECT player, sum(events) AS events, count(DISTINCT session_id) AS sessions,
+                      NULL AS avg_session_seconds, NULL AS total_play_seconds,
+                      min(first_ts) AS first_seen, max(last_ts) AS last_seen,
+                      max(platform) AS platform, newest_version(app_version) AS app_version,
+                      max(country) AS country, max(environment) AS environment,
+                      max(user_ids) AS has_user_id, max(level) AS level_sort
+               FROM temp.player_rows WHERE player IS NOT NULL GROUP BY player"""
+        )
+    ]
+    touched = {
+        row[0]
+        for row in connection.execute(
+            "SELECT DISTINCT session_id FROM analytics_facts"
+            " WHERE id > ? AND session_id IS NOT NULL",
+            (through,),
+        )
+    }
+    lengths, live = {}, set()
+    for row in connection.execute(
+        """SELECT kept.player, kept.session_id, kept.events AS counted, s.events AS stored,
+                  s.seconds, s.has_end, s.end_reason, s.ended_last, s.received, s.timeout
+           FROM (SELECT player, session_id, sum(events) AS events FROM temp.player_rows
+                 WHERE player IS NOT NULL AND session_id IS NOT NULL
+                 GROUP BY player, session_id) AS kept
+           LEFT JOIN activity_sessions AS s
+             ON s.session_id = kept.session_id AND s.player = kept.player"""
+    ):
+        if row["stored"] == row["counted"] and row["session_id"] not in touched:
+            lengths.setdefault(row["player"], []).append(tuple(row)[4:])
+        else:
+            live.add((row["player"], row["session_id"]))
+    if check:
+        check()
+    if live:
+        connection.execute("DROP TABLE IF EXISTS temp.player_live_sessions")
+        connection.execute("CREATE TEMP TABLE player_live_sessions (session_id)")
+        connection.executemany(
+            "INSERT INTO temp.player_live_sessions VALUES (?)",
+            [(session_id,) for session_id in {session_id for _player, session_id in live}],
+        )
+        condition, args = where(start, end, filters, source=FACTS)
+        states = activity.session_states(
+            row
+            for row in connection.execute(
+                f"""{activity.SESSION_FACTS}
+                    WHERE session_id IN (SELECT session_id FROM temp.player_live_sessions)
+                      AND player IS NOT NULL AND {condition} {activity.SESSION_ORDER}""",
+                args,
+            )
+            if (row[0], row[1]) in live
+        )
+        for (player, _session_id), state in states.items():
+            lengths.setdefault(player, []).append(
+                (
+                    state.seconds,
+                    state.has_end,
+                    state.end_reason,
+                    state.ended_last,
+                    state.received,
+                    state.timeout,
+                )
+            )
+    now = session_state.clock()
+    for row in rows:
+        sessions = lengths.get(row["player"]) or []
+        closed = [
+            seconds
+            for seconds, *status in sessions
+            if session_state.outcome(*status, now)[0] == "closed"
+        ]
+        row["avg_session_seconds"] = session_state.total(closed) / len(closed) if closed else None
+        row["total_play_seconds"] = (
+            session_state.total(seconds for seconds, *_ in sessions) if sessions else None
+        )
+    return rows, anonymous_events
 
 
 def _player_columns_sql(source, condition):
@@ -1211,6 +1480,16 @@ def players(
     else:
         raise HTTPException(400, "Unknown sort")
     direction = "ASC" if order == "asc" else "DESC"
+    rolled = (
+        storage.settings.activity_rollup
+        and storage.settings.analytics_read_mode == "facts"
+        and not search
+        and not conditions
+        and not metrics
+        and sort not in VALUE_SORTS
+    )
+    if rolled:
+        activity.refreshed(storage, game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
         source = read_source(storage, connection)
         document = rules.PARAMS if source.facts else rules.PAYLOAD
@@ -1289,15 +1568,16 @@ def players(
             order_by = "last_seen"
         having = f"HAVING {' AND '.join(clauses)}" if clauses else ""
         player_functions(connection)
-        if (
-            storage.settings.analytics_read_mode == "prepared"
-            and source.facts
+        whole_table = (
+            source.facts
             and page_ids is None
             and not search
             and not conditions
             and not metrics
             and (sort in PLAYER_TABLE_KEYS or sort == "version")
-        ):
+        )
+        listing = None
+        if whole_table and storage.settings.analytics_read_mode == "prepared":
             # The whole table is prepared by the worker (views.py); sort and page it here.
             from . import views
 
@@ -1308,6 +1588,14 @@ def players(
                 ((start, end), filters or {}),
                 lambda: player_table(storage, game_id, start, end, filters),
             )
+        elif (
+            whole_table
+            and rolled
+            and rollup_through(connection, source, start, end, filters) is not None
+        ):
+            # The whole table from the kept activity rows (player_table), sorted and paged here.
+            listing = player_table(storage, game_id, start, end, filters)
+        if listing is not None:
             rows = _sorted_player_table(listing["rows"], sort, order)[offset : offset + limit]
             for row in rows:
                 row.pop("sort_key")

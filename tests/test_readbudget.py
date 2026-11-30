@@ -162,6 +162,8 @@ def test_levels_stop_during_python_reduction(abandoned):
 
     class Reader:
         calls = 0
+        # player_levels asks the labeler which unselected rows could be level events.
+        labeler = SimpleNamespace(may_be_level=lambda name, app_version: True)
 
         def level(self, *args):
             self.calls += 1

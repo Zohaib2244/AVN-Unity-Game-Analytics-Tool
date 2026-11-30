@@ -25,7 +25,7 @@ from .insights import (
     read_source,
     where,
 )
-from .session_state import SessionState
+from .session_state import WATCHED, SessionState
 
 TOP_JOURNEYS = 40
 TOP_EXITS = 25
@@ -65,6 +65,22 @@ NOT_AN_ACTION = {"session_start", "session_end", "first_open", "APP_ANALYSIS"}
 # The filters that decide whether a player's earlier history counts (the rest pick the cohort).
 HISTORY_FILTERS = ("environments", "exclude_environments", "platforms", "exclude_platforms")
 _PendingText = namedtuple("_PendingText", "kind name params app_version")
+_SCAN_JSON = json.JSONDecoder().scan_once
+
+
+def _json_object(raw):
+    """json.loads(raw), without its two whitespace searches when raw is exactly one value.
+
+    json.loads skips leading whitespace, scans one value from there and refuses anything but
+    whitespace after it. When the scan from position 0 succeeds and ends at the end of the text,
+    that is the value json.loads returns; anything else (whitespace, a BOM, bytes, an error) is
+    left to json.loads itself, so it returns or raises exactly as before.
+    """
+    try:
+        value, end = _SCAN_JSON(raw, 0)
+    except Exception:
+        return json.loads(raw)
+    return value if end == len(raw) else json.loads(raw)
 
 
 class _Reader:
@@ -87,13 +103,20 @@ class _Reader:
         self._labels = stories._Memo(16 * stories.MEMO_LIMIT)
 
     def params(self, raw):
-        found = self._params.get(raw)
+        memo = self._params
+        found = memo.get(raw)
         if found is None:
-            found = self._params[raw] = json.loads(raw) if raw else {}
+            found = _json_object(raw) if raw else {}
+            # Called for every event: _Memo's bound, without the cost of its __setitem__.
+            if len(memo) >= memo.limit:
+                memo.clear()
+            dict.__setitem__(memo, raw, found)
         return found
 
     def level(self, name, raw_params, app_version):
         """(params, level_info) of an event."""
+        if not self.labeler.may_be_level(name, app_version):
+            return self.params(raw_params), None
         key = (name, raw_params, app_version)
         found = self._levels.get(key)
         if found is None:
@@ -117,11 +140,14 @@ class _Reader:
 
     def label(self, row):
         """The labeler's label of a row."""
-        params = self.params(row["params"])
-        key = self.labeler.display_key(row["name"], params, row["app_version"], label=True)
+        return self.label_of(row["name"], self.params(row["params"]), row["app_version"])
+
+    def label_of(self, name, params, app_version):
+        """The labeler's label of an event whose parameters are already read."""
+        key = self.labeler.display_key(name, params, app_version, label=True)
         found = self._labels.get(key)
         if found is None:
-            found = self._labels[key] = self.labeler.label(row["name"], params, row["app_version"])
+            found = self._labels[key] = self.labeler.label(name, params, app_version)
         return found
 
     def text(self, row):
@@ -157,6 +183,35 @@ def _resolved_player(record, reader):
         "next_action": resolve(record["next_action"]),
         "last_event": {**last, "text": resolve(last["text"]), "after": resolve(last["after"])},
     }
+
+
+# Per parameter shape (its names in order): the names that mention a level.
+_LEVELISH_FIELDS = stories._Memo()
+
+
+def _level_number(params):
+    """The first parameter whose name mentions a level and whose value is a whole number."""
+    shape = tuple(params)
+    fields = _LEVELISH_FIELDS.get(shape)
+    if fields is None:
+        fields = _LEVELISH_FIELDS[shape] = tuple(
+            key for key in shape if stories.LEVELISH_KEY.search(key)
+        )
+    for field in fields:
+        number = stories._int(params[field])
+        if number is not None:
+            return number
+    return None
+
+
+_POWERUP_NAMES = stories._Memo()
+
+
+def _powerup_name(name):
+    found = _POWERUP_NAMES.get(name)
+    if found is None:
+        found = _POWERUP_NAMES[name] = bool(POWERUP_NAME.search(name))
+    return found
 
 
 def _definitions(storage, game_id):
@@ -602,9 +657,9 @@ def player_rows(
             if max_rows is not None and read > max_rows:
                 raise BatchTooBig("A player batch exceeds the prepared history memory budget")
             if max_bytes is not None:
-                used_bytes += 1024 + sum(
-                    len(value.encode()) for value in row if isinstance(value, str)
-                )
+                # The UTF-8 length of the row's text values (the same total as encoding each).
+                text = "".join([value for value in row if isinstance(value, str)])
+                used_bytes += 1024 + (len(text) if text.isascii() else len(text.encode()))
                 if used_bytes > max_bytes:
                     raise BatchTooBig("A player batch exceeds the prepared history memory budget")
             if row["player"] != player:
@@ -673,26 +728,44 @@ def player_levels(player, rows, latest, scope, start, reader):
     opened, last_level = {}, None
     events = []
     seen = _Features()
+    every_row = scope == "first_session"
+    level, step, may_be_level = reader.level, seen.step, reader.labeler.may_be_level
     for index, row in enumerate(rows):
         if index % 1024 == 0:
             readbudget.check()
-        params, info = reader.level(row["name"], row["params"], row["app_version"])
+        name, app_version = row["name"], row["app_version"]
+        selected = every_row or row["selected"]
+        if selected or may_be_level(name, app_version):
+            params, info = level(name, row["params"], app_version)
+        else:
+            # Earlier history only says where levels were: an event that can't be a level event
+            # needs no parameters here (session endings read theirs when asked).
+            params, info = None, None
         events.append((row, info))
-        seen.step(len(events) - 1, row, params, info, last_level, scope == "first_session")
-        if scope != "first_session" and not row["selected"]:
+        if name in FEATURE_NAMES or (info is not None and info[0] == "failed"):
+            step(index, row, params, info, last_level, every_row)
+        else:
+            # What _Features.step does with any other event, selected or not.
+            if info is not None and info[0] in ("started", "restarted"):
+                seen.starts.append((index, info[1], row["session_id"]))
+            if name not in NOT_AN_ACTION:
+                seen.last = None
+        if not selected:
             continue
         if info is None:
-            for key, value in params.items():
-                number = stories._int(value) if stories.LEVELISH_KEY.search(key) else None
-                if number is not None:
-                    bucket = "powerups" if POWERUP_NAME.search(row["name"]) else "other"
-                    item = progress.setdefault(number, _new_progress())
-                    counts = item[bucket] = item[bucket] or Counter()
-                    counts[reader.label(row)] += 1
-                    break
+            number = _level_number(params)
+            if number is not None:
+                bucket = "powerups" if _powerup_name(name) else "other"
+                item = progress.get(number)
+                if item is None:
+                    item = progress[number] = _new_progress()
+                counts = item[bucket] = item[bucket] or Counter()
+                counts[reader.label_of(name, params, app_version)] += 1
             continue
         verb, number = info
-        item = progress.setdefault(number, _new_progress())
+        item = progress.get(number)
+        if item is None:
+            item = progress[number] = _new_progress()
         last_level = (number, verb)
         if verb in ("started", "restarted"):
             item["started"] = True
@@ -724,6 +797,7 @@ FEATURE_EVENTS = {
     ("AD_ANALYSIS", "Show"): (("ads", "FORMAT"), ("ad_placement", "PLACEMENT")),
     ("POWERUP_ANALYSIS", "Used"): (("powerups", "POWERUP"),),
 }
+FEATURE_NAMES = {name for name, _ in FEATURE_EVENTS}
 
 
 class _Features:
@@ -753,23 +827,24 @@ class _Features:
             keys.append(("fails", reason or "Unspecified"))
             number = info[1]
         else:
-            found = FEATURE_EVENTS.get((row["name"], stories.param_text(params, "STATE")))
+            name = row["name"]
+            # Only a few event names can be one of these; the rest need no parameter lookups.
+            found = (
+                FEATURE_EVENTS.get((name, stories.param_text(params, "STATE")))
+                if name in FEATURE_NAMES
+                else None
+            )
             if not found:
-                if row["name"] not in NOT_AN_ACTION:
+                if name not in NOT_AN_ACTION:
                     self.last = None
                 return
             for kind, parameter in found:
                 value = stories.param_text(params, parameter)
                 if value:
                     keys.append((kind, value))
-            number = next(
-                (
-                    stories._int(value)
-                    for key, value in params.items()
-                    if stories.LEVELISH_KEY.search(key) and stories._int(value) is not None
-                ),
-                last_level[0] if last_level else None,
-            )
+            number = _level_number(params)
+            if number is None:
+                number = last_level[0] if last_level else None
         if number is None or not keys:
             return
         mine = self.counts.setdefault(number, {})
@@ -818,7 +893,7 @@ def _player_transitions(player, events, latest, scope, start, reader):
     latest = latest or events[-1][0]
     count = len(events)
     stamps = [row["client_ts"] for row, _ in events]
-    session_lengths = {}
+    sessions = {}  # session id -> its positions; a session's length is worked out when asked
     starts, completes, fails, positions = {}, {}, {}, {}
     first_starts, selected_starts = {}, {}
     versions = {}  # app version -> first position (only versions the code counts as set)
@@ -826,12 +901,14 @@ def _player_transitions(player, events, latest, scope, start, reader):
     for index, (row, info) in enumerate(events):
         if index % 1024 == 0:
             readbudget.check()
-        session = session_lengths.get(row["session_id"])
+        session = sessions.get(row["session_id"])
         if session is None:
-            session = session_lengths[row["session_id"]] = SessionState()
-        session.add(row["name"], row["client_ts"], row["server_ts"], row["seq"], row["params"])
-        if row["app_version"]:
-            versions.setdefault(row["app_version"], index)
+            sessions[row["session_id"]] = [index]
+        else:
+            session.append(index)
+        version = row["app_version"]
+        if version:
+            versions.setdefault(version, index)
         lowest[index + 1] = lowest[index]
         if info:
             verb, number = info
@@ -847,7 +924,22 @@ def _player_transitions(player, events, latest, scope, start, reader):
                 completes.setdefault(number, []).append(index)
             elif verb == "failed":
                 fails.setdefault(number, []).append(index)
-    session_seconds = {key: round(value.seconds, 1) for key, value in session_lengths.items()}
+    session_seconds = {}
+
+    def seconds_of(session_id):
+        """A session's length, from its events in the order they were read."""
+        found = session_seconds.get(session_id)
+        if found is None:
+            state = SessionState()
+            for position in sessions[session_id]:
+                row = events[position][0]
+                name, raw = row["name"], row["params"]
+                # Only the watched events' parameters are read; reuse the decoded ones.
+                params = reader.params(raw) if raw and name in WATCHED else raw
+                state.add(name, row["client_ts"], row["server_ts"], row["seq"], params)
+            found = session_seconds[session_id] = round(state.seconds, 1)
+        return found
+
     highest = [None] * (count + 1)  # highest level number among level events from a position on
     for index in range(count - 1, -1, -1):
         info = events[index][1]
@@ -881,7 +973,7 @@ def _player_transitions(player, events, latest, scope, start, reader):
             **_ending(events, last_index, latest, reader, runs),
             "next_action": _next_action(events, last_index, reader, runs),
             "last_event": _last_event(events, last_index, reader, runs),
-            "session_seconds": session_seconds[last["session_id"]],
+            "session_seconds": seconds_of(last["session_id"]),
             "last_seen": latest["client_ts"],
             # Any later session counts, even the same day.
             "came_back": latest["client_ts"] > last["client_ts"]
@@ -948,32 +1040,56 @@ def _player_transitions(player, events, latest, scope, start, reader):
     return groups, set(starts)
 
 
+class _SessionRuns:
+    """Runs of consecutive events of one session: for a position, its run as (first, last, the
+    run's last non-SDK event), and the next action after it within the run. Only the runs asked
+    about are walked (levels end in a few of them); endings keeps each run's ending (_ending)."""
+
+    def __init__(self, events, labeler):
+        self.events, self.labeler = events, labeler
+        sessions = [row["session_id"] for row, _ in events]
+        self.firsts = [0] if events else []
+        self.firsts += [
+            index for index in range(1, len(sessions)) if sessions[index] != sessions[index - 1]
+        ]
+        self.walked = {}  # run number -> (run, next action of each of its positions)
+        self.endings = {}
+
+    def _walk(self, index):
+        number = bisect_right(self.firsts, index) - 1
+        found = self.walked.get(number)
+        if found is None:
+            first = self.firsts[number]
+            end = (
+                self.firsts[number + 1] - 1
+                if number + 1 < len(self.firsts)
+                else len(self.events) - 1
+            )
+            next_action = [None] * (end - first + 1)
+            last_event = None
+            upcoming = None
+            for position in range(end, first - 1, -1):
+                name = self.events[position][0]["name"]
+                next_action[position - first] = upcoming
+                if name not in NOT_AN_ACTION and not self.labeler.hidden(name):
+                    upcoming = position
+                if last_event is None and name not in SDK_EVENTS:
+                    last_event = position
+            found = self.walked[number] = ((first, end, last_event), next_action)
+        return found
+
+    def run(self, index):
+        return self._walk(index)[0]
+
+    def next_action(self, index):
+        run, next_action = self._walk(index)
+        return next_action[index - run[0]]
+
+
 def _session_runs(events, labeler):
     """Per position: its run of consecutive events of one session, as (first, last), plus the
-    run's last non-SDK event, and the next action after each position."""
-    count = len(events)
-    run_of = [None] * count
-    next_action = [None] * count
-    index = 0
-    while index < count:
-        session = events[index][0]["session_id"]
-        end = index
-        while end + 1 < count and events[end + 1][0]["session_id"] == session:
-            end += 1
-        last_event = None
-        upcoming = None
-        for position in range(end, index - 1, -1):
-            row = events[position][0]
-            next_action[position] = upcoming
-            if row["name"] not in NOT_AN_ACTION and not labeler.hidden(row["name"]):
-                upcoming = position
-            if last_event is None and row["name"] not in SDK_EVENTS:
-                last_event = position
-        run = (index, end, last_event)
-        for position in range(index, end + 1):
-            run_of[position] = run
-        index = end + 1
-    return {"run": run_of, "next_action": next_action, "endings": {}}
+    run's last non-SDK event, and the next action after each position (see _SessionRuns)."""
+    return _SessionRuns(events, labeler)
 
 
 def _level_scan(storage, game_id, start, end, filters, scope, *, level=None, defer=False):
@@ -1424,15 +1540,15 @@ def _ending(events, index, latest, reader, runs):
     """How the session of events[index] ended: the tag, whether it is known, and how the phone
     says the app went, from the next launch. One session is read once, however many levels it had.
     """
-    first, end, _ = runs["run"][index]
-    known = runs["endings"].get(first)
+    first, end, _ = runs.run(index)
+    known = runs.endings.get(first)
     if known is None:
         rows = events[first : end + 1]
         arrived = level_exits.ending_arrived(rows, reader, _later_session(events, end, latest))
         words = level_exits.phrase(level_exits.where_they_left(rows, reader), arrived)
         how = _previous_exit(events, end, reader)
         known = {"last_action": words, "ending_known": arrived, **how}
-        runs["endings"][first] = known
+        runs.endings[first] = known
     return known
 
 
@@ -1454,7 +1570,7 @@ def _came_back_later(events, began, number, positions, following, since, latest,
     Returns what the row of the Came back later tab needs, about the first time they left, or None
     when they went straight on or never returned.
     """
-    end = runs["run"][began][1]
+    end = runs.run(began)[1]
     session = events[began][0]["session_id"]
     if following and following[-1] >= since:
         ahead = following[bisect_left(following, since)]
@@ -1480,7 +1596,7 @@ def _moment(row):
 
 def _next_action(events, index, reader, runs):
     """What the player did first after events[index], in its session; None when nothing followed."""
-    position = runs["next_action"][index]
+    position = runs.next_action(index)
     return None if position is None else reader.detail("action", events[position][0])
 
 
@@ -1493,7 +1609,7 @@ def _last_event(events, index, reader, runs):
     to this event, None when this is events[index] itself.
     """
     session = events[index][0]["session_id"]
-    _, _, run_event = runs["run"][index]
+    _, _, run_event = runs.run(index)
     end = run_event if run_event is not None and run_event > index else index
     row = events[end][0]
     last = {
