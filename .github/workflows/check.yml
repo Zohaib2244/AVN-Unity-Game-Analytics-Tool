@@ -1,0 +1,39 @@
+# Runs scripts/check.sh (the same gate release.sh runs) on every push and PR,
+# so each branch shows a green tick or a red cross on GitHub before you release.
+# It only checks. Releasing and deploying stay manual (scripts/release.sh, scripts/deploy.sh).
+name: check
+
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["**"]
+  pull_request:
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      # setup.sh builds the pinned SQLite when the system one is too old; keep the build between runs.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/avn-analytics
+          key: sqlite-${{ runner.os }}-${{ hashFiles('scripts/_env.sh') }}
+
+      - run: scripts/setup.sh
+      - run: scripts/check.sh

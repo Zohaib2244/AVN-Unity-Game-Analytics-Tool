@@ -54,7 +54,7 @@ def sandbox(tmp_path):
     checkout = tmp_path / "dev checkout"
     scripts = checkout / "scripts"
     scripts.mkdir(parents=True)
-    for name in ("deploy.sh", "release.sh"):
+    for name in ("deploy.sh", "release.sh", "notify.sh", "release-page.sh"):
         shutil.copy2(ROOT / "scripts" / name, scripts / name)
     gate = scripts / "check.sh"
     gate.write_text('#!/usr/bin/env bash\nexit "${GATE_EXIT:-0}"\n')
@@ -206,3 +206,33 @@ def test_implicit_deploy_cannot_replace_a_newer_checkout_with_an_older_tag(sandb
     assert code != 0
     assert "does not include the deployed checkout" in output
     assert not mutations(calls)
+
+
+def test_remote_deploy_sends_one_alert_from_the_dev_machine(sandbox):
+    checkout, env, _ = sandbox
+    binaries = Path(env["PATH"].split(os.pathsep)[0])
+    ssh = binaries / "ssh"
+    ssh.write_text('#!/bin/bash\nexec bash -c "${@: -1}"\n')
+    ssh.chmod(0o755)
+    alerts = checkout / "alerts"
+    curl = binaries / "curl"
+    curl.write_text('#!/bin/bash\n{ cat; printf "args %s\\n" "$*"; } >> "$ALERTS"\n')
+    curl.chmod(0o755)
+    code, output, _ = run_script(
+        sandbox,
+        "deploy.sh",
+        ("--yes", "v1.2.3"),
+        answer=None,
+        AVN_DEPLOY_SSH="test-target",
+        AVN_DEPLOY_REMOTE_ROOT=env["AVNS_APPS_ROOT"],
+        AVNS_APPS_ROOT="/missing-local-install",
+        NTFY_URL="https://alerts.invalid/topic",
+        NTFY_TOKEN="test-token",
+        ALERTS=str(alerts),
+    )
+    assert code == 0, output
+    sent = alerts.read_text()
+    assert sent.count("args ") == 1  # the host copy runs with AVN_NOTIFY=0
+    assert "Title: AVN Analytics v1.2.3 deployed" in sent
+    assert "Authorization: Bearer test-token" in sent
+    assert "test-token" not in sent.split("args ")[1]  # never on the command line

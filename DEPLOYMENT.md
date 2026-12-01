@@ -341,6 +341,15 @@ also export `AVN_DEPLOY_REMOTE_ROOT`, the directory containing the production
 `avn-analytics/src` checkout and `avn-analytics/config` directory. These are
 deployment shell settings. Putting them in the Compose env file alone has no effect.
 
+Deploys can send a push alert (deployed, failed and rolled back, or down) to an
+[ntfy](https://ntfy.sh) topic. It is off until you set it for this checkout:
+`git config --local avn.ntfyUrl https://ntfy.example/releases`, plus
+`git config --local avn.ntfyTokenFile ~/path/to/token` if the topic needs a token.
+Alerts are sent from the machine that runs the script, so SSH deploys need no
+settings on the server. `AVN_NOTIFY=0` turns them off for one run.
+`scripts/release.sh` also creates a GitHub release page listing the commits when
+`gh` is installed and logged in (`AVN_RELEASE_PAGE=0` skips it).
+
 From a clean development checkout on main:
 
 ```bash

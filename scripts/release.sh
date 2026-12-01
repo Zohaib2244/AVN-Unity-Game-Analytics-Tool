@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Cut a release: run the gate, tag main, push main + tag to GitHub.
+# Cut a release: run the gate, tag main, push main + tag to GitHub, make the
+# GitHub release page (scripts/release-page.sh) and send an alert (scripts/notify.sh).
 #
 #   scripts/release.sh            next patch version (v0.1.0 if there are no tags yet)
 #   scripts/release.sh minor      next minor;  `major` likewise
@@ -71,6 +72,16 @@ fi
 git tag -a "$next" -m "AVN Analytics $next"
 git push origin main "$next"
 echo "released $next"
+
+# Release page with the commit list, and a push alert (both optional, never fatal).
+if [ -f scripts/release-page.sh ]; then
+  . scripts/release-page.sh
+  release_page "$next" "$last" "AVN Analytics"
+fi
+if [ "$DEPLOY" != 1 ] && [ -f scripts/notify.sh ]; then  # a deploy sends its own alert
+  . scripts/notify.sh
+  notify "AVN Analytics $next released" "$(git rev-list --count "${last:+$last..}$next") commits since ${last:-the start}. Not deployed yet: scripts/deploy.sh" low package
+fi
 if [ "$DEPLOY" = 1 ]; then
   exec scripts/deploy.sh --yes "$next"
 fi

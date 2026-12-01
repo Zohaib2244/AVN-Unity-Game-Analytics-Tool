@@ -58,8 +58,8 @@ scripts/check.sh   # web typecheck + Vitest + build, then ruff check + ruff form
 scripts/dev.sh     # admin website on 127.0.0.1:${PORT:-8201} with a throwaway ./data (serves the last web build)
 cd web && npm run dev   # live-reloading website on 127.0.0.1:5190, proxying /v1 to the server above
 cd web && npm run e2e   # Playwright screenshot self-check at three widths (needs scripts/dev.sh running)
-scripts/release.sh # (owner) run the gate, tag main vX.Y.Z, push
-scripts/deploy.sh  # (owner) deploy the newest tag on the server, health-checked, auto-rollback
+scripts/release.sh # (owner) run the gate, tag main vX.Y.Z, push, GitHub release page (scripts/release-page.sh)
+scripts/deploy.sh  # (owner) deploy the newest tag on the server, health-checked, auto-rollback, push alert (scripts/notify.sh)
 docker compose exec -T admin python - < scripts/measure_speed.py  # (owner) read-only: events per game and how long each page takes
 scripts/benchmark.py generate|measure|ingest|plans|compare --dir <scratch dir>  # synthetic benchmark (never a real data dir)
 scripts/nutbot_questions.py [--json out.json]  # can NutBot's tools answer real questions: checked against raw events of a synthetic game, spends no allowance

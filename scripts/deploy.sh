@@ -19,6 +19,15 @@ YES=0; args=()
 for a in "$@"; do if [ "$a" = --yes ]; then YES=1; else args+=("$a"); fi; done
 set -- ${args[@]+"${args[@]}"}
 
+# Push alerts (scripts/notify.sh; off unless configured). The copy sent over SSH
+# has no notify.sh next to it and runs with AVN_NOTIFY=0: alerts go from here.
+if [ "${AVN_NOTIFY:-1}" != 0 ] && [ -f "$(dirname "$0")/notify.sh" ]; then
+  . "$(dirname "$0")/notify.sh"
+else
+  notify() { :; }
+  notify_configured() { return 1; }
+fi
+
 # The release gate and tag creation run in the dev checkout. Send only the deploy
 # program and its arguments to the host, leaving its Compose config and data there.
 AVN_DEPLOY_SSH=${AVN_DEPLOY_SSH-$(git -C "$(dirname "$0")" config --local --get avn.deploySSH || true)}
@@ -33,7 +42,7 @@ import sys
 from pathlib import Path
 
 script, root, *args = sys.argv[1:]
-print(shlex.join(["env", "AVN_DEPLOY_SSH=", f"AVNS_APPS_ROOT={root}",
+print(shlex.join(["env", "AVN_DEPLOY_SSH=", "AVN_NOTIFY=0", f"AVNS_APPS_ROOT={root}",
                   "bash", "-c", Path(script).read_text(), "deploy.sh", *args]))
 PYREMOTE
     ) || return
@@ -47,9 +56,24 @@ PYREMOTE
     if [ "$YES" = 1 ]; then release_args+=(--yes); fi
     exec "$(dirname "$0")/release.sh" "${release_args[@]}" "$@"
   fi
+  action=${1:-}
   if [ "$YES" = 1 ]; then set -- --yes "$@"; fi
-  remote_deploy "$@"
-  exit
+  rc=0; remote_deploy "$@" || rc=$?
+  case "$action" in --status|--preflight|-h|--help) exit "$rc" ;; esac
+  # Exit codes from the host: 0 done, 3 failed and rolled back, 4 rollback failed.
+  if notify_configured && { [ "$rc" = 0 ] || [ "$rc" = 3 ]; }; then
+    now=$(remote_deploy --status 2> /dev/null < /dev/null | tr -d '\r' | awk '$1 == "deployed" {print $3}')
+  fi
+  case "$rc" in
+    0) if [ "$action" = --rollback ]; then
+         notify "AVN Analytics rolled back" "Rolled back on $AVN_DEPLOY_SSH; now running ${now:-?}." default rewind
+       else
+         notify "AVN Analytics ${now:-} deployed" "${now:-The new release} is live on $AVN_DEPLOY_SSH and healthy." default rocket
+       fi ;;
+    3) notify "AVN Analytics deploy failed" "The new release was unhealthy on $AVN_DEPLOY_SSH and was rolled back to ${now:-the previous one}. See deploy.log there." high warning ;;
+    4) notify "AVN Analytics is DOWN" "A deploy failed on $AVN_DEPLOY_SSH and the rollback did not become healthy either. Check it now: docker compose -p avn-analytics logs" urgent rotating_light ;;
+  esac
+  exit "$rc"
 fi
 
 APP=avn-analytics
@@ -120,7 +144,10 @@ roll_back_to() { # roll_back_to <tag>
   if wait_healthy; then
     echo "$tag" > "$ROOT/.deployed"; log "ROLLED BACK to $tag"; echo "rolled back to $tag, healthy"
   else
-    log "ROLLBACK to $tag FAILED"; die "rollback to $tag did not become healthy, check: docker compose -p $APP logs"
+    log "ROLLBACK to $tag FAILED"
+    notify "AVN Analytics is DOWN" "The rollback to $tag did not become healthy. Check it now: docker compose -p $APP logs" urgent rotating_light
+    echo "deploy: rollback to $tag did not become healthy, check: docker compose -p $APP logs" >&2
+    exit 4
   fi
 }
 
@@ -150,13 +177,18 @@ ship() { # ship <tag>
   if wait_healthy; then
     echo "$prev_for_rollback" > "$ROOT/.previous"; echo "$target" > "$ROOT/.deployed"
     log "OK $target healthy"; echo "deployed $target, healthy"
+    notify "AVN Analytics $target deployed" "$target is live and healthy (was $current)." default rocket
   else
     echo "!! $target did not become healthy; last log lines:" >&2
     dc logs --tail 20 >&2 || true
     log "FAILED $target, rolling back"
-    if [ "$prev_for_rollback" = "(none)" ]; then die "first deploy failed; nothing to roll back to"; fi
+    if [ "$prev_for_rollback" = "(none)" ]; then
+      notify "AVN Analytics deploy failed" "The first deploy ($target) was unhealthy and there is nothing to roll back to." urgent rotating_light
+      die "first deploy failed; nothing to roll back to"
+    fi
     roll_back_to "$prev_for_rollback"
-    exit 1
+    notify "AVN Analytics deploy failed" "$target was unhealthy and was rolled back to $prev_for_rollback. See $LOG." high warning
+    exit 3
   fi
 }
 
@@ -195,6 +227,7 @@ case "${1:-}" in
     prev=$(cat "$ROOT/.previous" 2>/dev/null) || die "no previous release recorded"
     confirm "Roll back from $(deployed_tag) to $prev?"
     roll_back_to "$prev"
+    notify "AVN Analytics rolled back" "Now running $prev." default rewind
     ;;
   -h|--help) sed -n '2,12p' "$0" ;;
   *)
