@@ -15,6 +15,9 @@ from .models import timestamp
 HISTORY_DAYS = 7
 FACT_RATE_IDS = 10_000
 READ_SECONDS = 0.5
+# The day's sample keeps its sizes and tallies, but summary lag changes by the minute (a new
+# release builds its summaries in its first hours), so it is measured again this often.
+LAG_SECONDS = 600
 BUSY_SECONDS = 0.05
 MIB = 1024**2
 
@@ -135,9 +138,7 @@ def _measure(connection, day):
     oldest = oldest[0] if oldest else None
     newest = newest[0] if newest else None
     facts, rate = _fact_rate(connection)
-    lag = {
-        module.SUMMARY.name: module.SUMMARY.behind(connection) for module in summaries.registered()
-    }
+    lag = _lag(connection)
     try:
         received, per_day = _arrivals(connection, day, oldest)
     except sqlite3.OperationalError as error:
@@ -162,17 +163,54 @@ def _measure(connection, day):
     )
 
 
+def _lag(connection):
+    return {
+        module.SUMMARY.name: module.SUMMARY.behind(connection) for module in summaries.registered()
+    }
+
+
+def _refresh_lag(storage, game_id, day, now, row):
+    """Measure today's summary lag again once it is LAG_SECONDS old (two index seeks each)."""
+    lag = json.loads(row["summary_lag"])
+    checked = datetime.fromisoformat(lag.pop("_at", None) or row["measured_at"])
+    if (now - checked).total_seconds() < LAG_SECONDS:
+        return False
+    path = storage.game_path(game_id)
+    if _size(path) is None:
+        return False
+    until = time.monotonic() + READ_SECONDS
+    with closing(
+        sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=BUSY_SECONDS)
+    ) as connection:
+        connection.set_progress_handler(lambda: time.monotonic() >= until, 1000)
+        connection.execute("BEGIN")
+        lag = _lag(connection)
+        _facts, rate = _fact_rate(connection)
+    lag["_at"] = timestamp(now)
+    with storage.connect(storage.root / "registry.sqlite3", timeout=BUSY_SECONDS) as connection:
+        return bool(
+            connection.execute(
+                """UPDATE db_health SET summary_lag=?, facts_per_minute=?
+                   WHERE game_id=? AND date=?""",
+                (json.dumps(lag), rate, game_id, day.isoformat()),
+            ).rowcount
+        )
+
+
 def step(storage, game_id, now):
-    """Record the first sample of the UTC day, yielding the turn on lock contention."""
+    """Record the first sample of the UTC day (later turns refresh its summary lag), yielding
+    the turn on lock contention."""
     now = now.astimezone(UTC)
     day = now.date()
     registry = storage.root / "registry.sqlite3"
     try:
         with storage.connect(registry, timeout=BUSY_SECONDS) as connection:
-            if connection.execute(
-                "SELECT 1 FROM db_health WHERE game_id=? AND date=?", (game_id, day.isoformat())
-            ).fetchone():
-                return False
+            row = connection.execute(
+                "SELECT measured_at, summary_lag FROM db_health WHERE game_id=? AND date=?",
+                (game_id, day.isoformat()),
+            ).fetchone()
+        if row is not None:
+            return _refresh_lag(storage, game_id, day, now, row)
         path = storage.game_path(game_id)
         file_bytes, wal_bytes = _sizes(path)
         if file_bytes is None:
@@ -297,19 +335,24 @@ def describe(storage, now=None):
                 warnings.append({"kind": "wal", "game_id": game_id, "bytes": wal_bytes})
             if snapshot is not None:
                 rate = snapshot["facts_per_minute"]
+                measured = json.loads(snapshot["summary_lag"])
+                snapshot["lag_measured_at"] = measured.pop("_at", None) or snapshot["measured_at"]
                 lag = {
                     name: {
                         "facts": facts,
                         "minutes": facts / rate if rate else None,
                         "enabled": name in enabled_summaries,
                     }
-                    for name, facts in json.loads(snapshot["summary_lag"]).items()
+                    for name, facts in measured.items()
                 }
                 snapshot["summary_lag"] = lag
                 for name, item in lag.items():
                     minutes = item["minutes"]
                     if (
                         item["enabled"]
+                        # Below this backlog the worker leaves a summary to the readers' live
+                        # tail on purpose (small games), so it is not a warning.
+                        and item["facts"] > summaries.CATCH_UP_ROWS
                         and minutes is not None
                         and minutes > settings.warn_lag_minutes
                     ):

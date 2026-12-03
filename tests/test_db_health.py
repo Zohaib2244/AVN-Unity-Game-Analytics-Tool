@@ -128,6 +128,7 @@ def test_confirmed_full_checkpoint_is_visible_before_next_sample(tmp_path, monke
 
 def test_thresholds_growth_and_live_read_without_game_connections(tmp_path, monkeypatch):
     storage = make_storage(tmp_path, warn_wal_mb=1, warn_disk_percent=15, warn_lag_minutes=30)
+    monkeypatch.setattr(summaries, "CATCH_UP_ROWS", 0)  # a tiny game stands in for a big backlog
     game = _game(storage)
     _ingest(storage, game, 10, NOW - timedelta(minutes=60), monkeypatch)
     _ingest(storage, game, 10, NOW, monkeypatch)
@@ -176,6 +177,48 @@ def test_thresholds_growth_and_live_read_without_game_connections(tmp_path, monk
     )
     result = db_health.describe(storage, NOW)
     assert {warning["kind"] for warning in result["warnings"]} == {"disk", "wal"}
+
+
+def test_small_backlog_is_not_a_lag_warning(tmp_path, monkeypatch):
+    # The worker leaves backlogs up to CATCH_UP_ROWS to the readers' live tail, so a small game
+    # whose summaries were never built is normal, however slowly its events arrive.
+    storage = make_storage(tmp_path, warn_lag_minutes=30)
+    game = _game(storage)
+    _ingest(storage, game, 10, NOW - timedelta(minutes=600), monkeypatch)
+    _ingest(storage, game, 10, NOW, monkeypatch)
+    assert db_health.step(storage, game, NOW)
+    result = db_health.describe(storage, NOW)
+    assert all(item["facts"] > 0 for item in result["games"][0]["snapshot"]["summary_lag"].values())
+    assert result["warnings"] == []
+
+
+def test_summary_lag_is_measured_again_during_the_day(tmp_path, monkeypatch):
+    # A release builds its summaries in its first hours: the day's first sample must not keep
+    # reporting that backlog until tomorrow.
+    storage = make_storage(tmp_path, warn_lag_minutes=30)
+    monkeypatch.setattr(summaries, "CATCH_UP_ROWS", 0)
+    game = _game(storage)
+    _ingest(storage, game, 10, NOW - timedelta(minutes=60), monkeypatch)
+    _ingest(storage, game, 10, NOW, monkeypatch)
+    assert db_health.step(storage, game, NOW)
+    assert db_health.describe(storage, NOW)["warnings"]
+
+    with storage.connect(storage.game_path(game)) as connection:
+        connection.isolation_level = None
+        for module in summaries.registered():
+            module.SUMMARY.refresh(connection)
+    soon = NOW + timedelta(seconds=db_health.LAG_SECONDS - 1)
+    assert not db_health.step(storage, game, soon)
+    assert db_health.describe(storage, soon)["warnings"]
+
+    later = NOW + timedelta(seconds=db_health.LAG_SECONDS)
+    assert db_health.step(storage, game, later)
+    result = db_health.describe(storage, later)
+    snapshot = result["games"][0]["snapshot"]
+    assert result["warnings"] == []
+    assert {item["facts"] for item in snapshot["summary_lag"].values()} == {0}
+    assert snapshot["lag_measured_at"] == timestamp(later)
+    assert snapshot["measured_at"] == timestamp(NOW)  # sizes and tallies stay the day's sample
 
 
 def test_worker_job_age_tracks_job_changes_and_heartbeats(tmp_path):

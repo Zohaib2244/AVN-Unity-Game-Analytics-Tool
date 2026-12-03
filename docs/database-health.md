@@ -26,7 +26,12 @@ The admin site refreshes open views every 30 seconds.
 - Summary warning minutes are estimated from the lag in facts IDs divided by the recent facts
   arrival rate. Two indexed facts near the end of the ID range supply the rate. When both have
   the same receipt time or the rate is unavailable, the table still displays the facts backlog.
-  Disabled summaries are excluded from warnings.
+  Disabled summaries are excluded from warnings, and so is a backlog of up to the worker's
+  catch-up threshold (`summaries.CATCH_UP_ROWS`): below it the worker leaves the summary to the
+  readers' live tail on purpose, which is normal for small games. The lag and rate are measured
+  again every `LAG_SECONDS` (10 minutes) during the day, so the backlog a new release builds in its
+  first hours clears from the warnings as it is built (`lag_measured_at`); the other figures stay
+  the day's first sample.
 - The API returns successful full checkpoints recorded by owner storage maintenance when available.
   The worker checkpoint guard can publish the same timestamp with `db_health.record_checkpoint`.
   SQLite background checkpoints and raw storage retention have no telemetry source in this
