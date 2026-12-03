@@ -303,9 +303,16 @@ def catch_up(connection, set_job, seconds=TURN_SECONDS):
         return time.monotonic() >= deadline
 
     modules = registered()
+    # While the next facts layout is being built, the swap will invalidate every cursor
+    # (analytics.py drops their triggers and sets a new installed_at), so a long build now is
+    # thrown away and only slows the migration and the reads waiting for it. Summaries close
+    # to current keep their short tail.
+    building_next = analytics._exists(connection, analytics.NEXT)
     for offset in range(len(modules)):
         index = (_turn + offset) % len(modules)
         module = modules[index]
+        if building_next and module.SUMMARY.behind(connection) > REFRESH_ROWS:
+            continue
         set_job(module.SUMMARY.job or module.SUMMARY.name)
         try:
             worked = module.catch_up(connection, stop=stop)

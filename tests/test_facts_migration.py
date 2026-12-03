@@ -589,3 +589,30 @@ def test_hot_reads_use_the_integer_time_indexes(tmp_path):
         )
         assert "analytics_facts_v2_player" in plan and "TEMP B-TREE" not in plan
         assert "SCAN analytics_facts" not in plan
+
+
+def test_long_summary_builds_wait_for_the_next_layout(older, monkeypatch):
+    # The swap invalidates every summary cursor, so building one far behind while the next
+    # layout is copied is thrown away and only slows the migration down.
+    from avn_analytics import summaries
+
+    storage, game_id = older
+    storage.initialize()
+    monkeypatch.setattr(summaries, "REFRESH_ROWS", 10)
+    called = []
+    for module in summaries.registered():
+        monkeypatch.setattr(
+            module, "catch_up", lambda *args, name=module.SUMMARY.name, **kw: called.append(name)
+        )
+    with _connect(storage, game_id) as connection:
+        connection.isolation_level = None
+        assert analytics._exists(connection, analytics.NEXT)
+        far = {m.SUMMARY.name for m in summaries.registered() if m.SUMMARY.behind(connection) > 10}
+        assert far  # at least one summary needs a long build
+        summaries.catch_up(connection, lambda job: None)
+        assert not far & set(called)
+        while analytics._exists(connection, analytics.NEXT):
+            analytics.step(connection)
+        # Swapped in: every summary gets its turn again, on the new table.
+        summaries.catch_up(connection, lambda job: None)
+        assert set(called) == {m.SUMMARY.name for m in summaries.registered()}
