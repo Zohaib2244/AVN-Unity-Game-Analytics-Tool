@@ -15,6 +15,10 @@ describe('cleanDisplay', () => {
     expect(Object.keys(shown.columns)).not.toContain('nope');
     expect(shown).toMatchObject({ style: 'bar', counts: 'always', dropFlag: 60, quitFlag: 0 });
   });
+  it('lets the drop flag go down to 1%', () => {
+    expect(cleanDisplay({ dropFlag: 1 }).dropFlag).toBe(1);
+    expect(cleanDisplay({ dropFlag: 0 }).dropFlag).toBe(1);
+  });
 });
 
 describe('heatOf', () => {
