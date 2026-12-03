@@ -1402,6 +1402,7 @@ def player_functions(connection):
     average, total_length = _session_length_aggregates()
     connection.create_aggregate("average_session_length", 7, average)
     connection.create_aggregate("total_session_length", 7, total_length)
+    rules.value_functions(connection)
 
 
 PLAYER_TABLE_KEYS = {
@@ -1714,7 +1715,9 @@ def players(
         columns, column_args = [], []
         for position, metric in enumerate(metrics):
             try:
-                expr, expr_args = rules.metric_sql(metric, document)
+                expr, expr_args = rules.metric_sql(
+                    metric, document, source.time, source.integer_times
+                )
             except ValueError as error:
                 raise HTTPException(400, str(error)) from error
             columns.append(f", {expr} AS m{position}")
@@ -1819,6 +1822,24 @@ def players(
                 GROUP BY player {having}"""
             )
 
+        # A value column holds numbers, text or both; one with any text is shown and sorted as
+        # text on every row (v0..v2), so "10" never sorts between "1" and "2" on one page and
+        # between numbers on the next.
+        valued = [n for n, metric in enumerate(metrics) if metric.get("agg") in rules.VALUE_AGGS]
+
+        def listed():
+            if not valued:
+                return grouped()
+            shown = ", ".join(
+                f"CASE WHEN max(typeof(m{n}) = 'text') OVER () THEN CAST(m{n} AS TEXT) "
+                f"ELSE m{n} END AS v{n}"
+                for n in valued
+            )
+            return f"SELECT *, {shown} FROM ({grouped()})"
+
+        if order_by.startswith("m") and order_by[1:].isdigit() and int(order_by[1:]) in valued:
+            order_by = f"v{order_by[1:]}"
+
         # Sorting by an aggregate that is not a result column: carry it out as one, so the
         # pooled read below can order the groups again.
         pooled = (
@@ -1841,6 +1862,8 @@ def players(
             key = {"level": "sort_value", "country": "country"}.get(sort, order_by)
             if sort == "version":
                 key = "version_key(app_version)"
+            if key.startswith("v") and key[1:].isdigit():
+                key = f"m{key[1:]}"  # made text below, over every partition's rows
             everyone = parallel_levels.grouped_rows(
                 storage,
                 storage.game_path(game_id),
@@ -1853,6 +1876,13 @@ def players(
                 "player_functions",
             )
             total = len(everyone)
+            for n in valued:
+                if any(isinstance(row[f"m{n}"], str) for row in everyone):
+                    for row in everyone:
+                        row[f"m{n}"] = rules.sql_text(row[f"m{n}"])
+                    if order_by == f"v{n}":
+                        for row in everyone:
+                            row["sort_key"] = row[f"m{n}"]
             everyone = parallel_levels.order_like_sqlite(
                 everyone,
                 "sort_key",
@@ -1871,7 +1901,7 @@ def players(
                 (*args, *total_args),
             ).fetchone()[0]
             rows = connection.execute(
-                grouped()
+                listed()
                 + f" ORDER BY {order_by} IS NULL, {order_by} {direction}, last_seen DESC, player"
                 " LIMIT ? OFFSET ?",
                 (*column_args, *args, *having_args, limit, 0 if page_ids is not None else offset),
@@ -1897,12 +1927,12 @@ def _player_listing(connection, source, condition, args, rows, total, anonymous_
         for key in ("avg_session_seconds", "total_play_seconds"):
             if item[key] is not None:
                 item[key] = round(item[key], 1)
-        item["metrics"] = [
-            round(item.pop(f"m{n}"), 2)
-            if isinstance(item.get(f"m{n}"), float)
-            else item.pop(f"m{n}")
-            for n in range(len(metrics))
-        ]
+        for n, metric in enumerate(metrics):
+            value = item.pop(f"v{n}", None) if f"v{n}" in item else item.get(f"m{n}")
+            if isinstance(value, float) and metric.get("agg") not in rules.VALUE_AGGS:
+                value = round(value, 2)  # a value column shows the value as sent
+            item[f"m{n}"] = value
+        item["metrics"] = [item.pop(f"m{n}") for n in range(len(metrics))]
         result.append(item)
     return {
         "total": total,

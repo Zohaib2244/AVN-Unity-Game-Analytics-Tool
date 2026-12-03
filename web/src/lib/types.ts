@@ -181,11 +181,14 @@ export type CatalogParam = { key: string; count: number; values: string[] };
 export type CatalogEvent = { name: string; count: number; params: CatalogParam[] };
 export type Catalog = { events: CatalogEvent[] };
 
-export type MetricAgg = 'count' | 'max' | 'min' | 'sum' | 'first' | 'last';
+/** What a Players column works out per player; value_* show a parameter's value on their latest / first / most common matching event (models.py MetricAgg). */
+export type MetricAgg = 'count' | 'max' | 'min' | 'sum' | 'first' | 'last' | 'value_last' | 'value_first' | 'value_common';
+/** One more parameter test on a rule's event, ANDed with its first one (models.py RuleTest). */
+export type RuleTest = { param: string; op: string; value: string };
 /** "An event, optionally with a parameter test", plus whatever a page adds (`does`, `min_times`, `agg`, `of`…). */
 export type EventRule = {
   event: string; param: string; op: string; value: string;
-  does?: 'did' | 'didnt'; min_times?: number; agg?: MetricAgg; of?: string; label?: string;
+  does?: 'did' | 'didnt'; min_times?: number; agg?: MetricAgg; of?: string; label?: string; tests?: RuleTest[];
 };
 export type PlayerCondition = EventRule & { does: 'did' | 'didnt'; min_times: number };
 export type PlayerMetric = EventRule & { agg: MetricAgg };

@@ -1,11 +1,20 @@
 // The pure parts of the Players page: what a rule says, what a metric column is called and shows, which
 // rules are complete enough to send, and the order the server returns players in (mirrored here so the
 // list on screen always agrees with its sort header, even while a newer answer is loading).
+import { OP_WORDS, valuelessOp } from '@/lib/conditions';
 import { operatorLabel } from '@/lib/filters';
 import { analysisDate, number, type Timezone } from '@/lib/format';
-import type { EventRule, PlayerMetric, PlayerRow, PlayerRulesBody } from '@/lib/types';
+import type { EventRule, MetricAgg, PlayerMetric, PlayerRow, PlayerRulesBody, RuleTest } from '@/lib/types';
 
-export const AGG_LABELS: Record<NonNullable<EventRule['agg']>, string> = { count: 'How many times', max: 'Highest value', min: 'Lowest value', sum: 'Total of', first: 'First time', last: 'Last time' };
+/** What an added column can show, in the order the column editor offers it; "Its value" covers the three value_* kinds. */
+export const SHOW_CHOICES: Array<[MetricAgg, string]> = [['count', 'How many times'], ['max', 'Highest'], ['min', 'Lowest'], ['sum', 'Total'], ['first', 'First time'], ['last', 'Last time'], ['value_last', 'Its value']];
+/** Which of a parameter's values a value column shows. */
+export const VALUE_CHOICES: Array<[MetricAgg, string]> = [['value_last', 'Latest'], ['value_first', 'First'], ['value_common', 'Most common']];
+export const isValueAgg = (agg: string | undefined): boolean => agg === 'value_last' || agg === 'value_first' || agg === 'value_common';
+/** Kinds that need the parameter they compare, total or show (`of`). */
+export const needsOf = (agg: string | undefined): boolean => agg === 'max' || agg === 'min' || agg === 'sum' || isValueAgg(agg);
+/** The most a Players view adds (PlayerRules.metrics in models.py). */
+export const MAX_METRICS = 3;
 export const BASE_SORTS: Array<[string, string]> = [['last_seen', 'Last active'], ['first_seen', 'First seen'], ['events', 'Events'], ['sessions', 'Sessions'], ['playtime', 'Total playtime'], ['version', 'App version'], ['session_length', 'Average session'], ['level', 'Level'], ['country', 'Country'], ['player', 'Player'], ['campaign', 'Campaign'], ['earned', 'Earned'], ['paid_back', 'Paid back']];
 
 /** The columns the table can show: which ones are on until the person changes it. Campaign, Earned and Paid back appear only when the game has such values. */
@@ -20,22 +29,55 @@ export const PAGE_SIZE = 50;
 /** "level_start · level ≥ 12" or just the event. */
 export const ruleSubject = (rule: EventRule): string => `${rule.event}${rule.param ? ` · ${rule.param}${rule.op === 'exists' ? '' : ` ${operatorLabel(rule.op)} ${rule.value}`}` : ''}`;
 
+/** Every parameter test of a rule: its own (param, op, value), then its further `tests`. */
+export const ruleTests = (rule: EventRule): RuleTest[] => [...(rule.param ? [{ param: rule.param, op: rule.op || 'eq', value: rule.value }] : []), ...(rule.tests || []).filter((test) => test.param)];
+
+/** What a column is about, in a word: the value its event is narrowed to ("rate_us"), else the event. */
+const columnSubject = (rule: EventRule): string => (rule.param && (rule.op || 'eq') === 'eq' && rule.value ? rule.value : rule.event);
+
+/** The column's heading: short, so it fits above its cells; the whole meaning is metricSentence (the heading's tooltip). */
 export function metricLabel(metric: EventRule): string {
   if (metric.label) return metric.label;
   const agg = metric.agg || 'count';
-  if (agg === 'max' || agg === 'min' || agg === 'sum') return `${{ max: 'Highest', min: 'Lowest', sum: 'Total' }[agg]} ${metric.of || metric.param || '?'} · ${metric.event}`;
-  return `${{ count: 'Times', first: 'First time', last: 'Last time' }[agg]}: ${ruleSubject(metric)}`;
+  const of = metric.of || metric.param || '?';
+  if (agg === 'max' || agg === 'min' || agg === 'sum') return `${{ max: 'Highest', min: 'Lowest', sum: 'Total' }[agg]} ${of} · ${metric.event}`;
+  if (isValueAgg(agg)) return `${{ value_last: '', value_first: 'First ', value_common: 'Most common ' }[agg as 'value_last']}${of} · ${columnSubject(metric)}`;
+  return `${{ count: 'Times', first: 'First time', last: 'Last time' }[agg as 'count']} · ${columnSubject(metric)}`;
 }
 
-export const metricValue = (metric: EventRule, value: number | string | null | undefined, timezone: Timezone = 'local'): string =>
-  value == null ? '—' : metric.agg === 'first' || metric.agg === 'last' ? analysisDate(String(value), timezone) : number(Number(value));
+/** The column in plain words: "ITEM from SCREEN_ANALYSIS where SCREEN equals rate_us (latest)". */
+export function metricSentence(metric: EventRule): string {
+  const tests = ruleTests(metric).map((test) => `${test.param} ${OP_WORDS[test.op] ?? test.op}${valuelessOp(test.op) ? '' : ` ${test.value}`}`);
+  const event = `${metric.event || '…'}${tests.length ? ` where ${tests.join(' and ')}` : ''}`;
+  const of = metric.of || metric.param || '…';
+  switch (metric.agg || 'count') {
+    case 'value_last': return `${of} from ${event} (latest)`;
+    case 'value_first': return `${of} from ${event} (first)`;
+    case 'value_common': return `${of} from ${event} (most common)`;
+    case 'max': return `Highest ${of} on ${event}`;
+    case 'min': return `Lowest ${of} on ${event}`;
+    case 'sum': return `Total ${of} on ${event}`;
+    case 'first': return `When they first did ${event}`;
+    case 'last': return `When they last did ${event}`;
+    default: return `How many times they did ${event}`;
+  }
+}
 
-/** The rules with an event, normalised (no parameter → no test; "any value" → no value), private `_` keys dropped. */
+/** A value column holds what the game sent: numbers as numbers, anything else as the text it is. */
+export const metricValue = (metric: EventRule, value: number | string | null | undefined, timezone: Timezone = 'local'): string =>
+  value == null || value === '' ? '—' : metric.agg === 'first' || metric.agg === 'last' ? analysisDate(String(value), timezone) : isValueAgg(metric.agg) && typeof value === 'string' ? value : number(Number(value));
+
+/** The rules with an event, normalised (no parameter → no test; "any value" → no value; further tests only with
+ * a parameter, and only after a first test), private `_` keys dropped. */
 export function usableRules<T extends EventRule>(list: T[]): T[] {
-  return list.filter((rule) => rule.event).map(({ event, param, op, value, ...rest }) => ({
-    event, param: param || '', op: param ? op || 'eq' : 'eq', value: param && op !== 'exists' ? value || '' : '',
-    ...Object.fromEntries(Object.entries(rest).filter(([key]) => !key.startsWith('_'))),
-  }) as T);
+  return list.filter((rule) => rule.event).map(({ event, param, op, value, tests, ...rest }) => {
+    const more = param ? (tests || []).filter((test) => test.param).map((test) => ({ param: test.param, op: test.op || 'eq', value: valuelessOp(test.op || 'eq') ? '' : test.value || '' })) : [];
+    return {
+      event, param: param || '', op: param ? op || 'eq' : 'eq', value: param && op !== 'exists' ? value || '' : '',
+      ...(more.length ? { tests: more } : {}),
+      ...Object.fromEntries(Object.entries(rest).filter(([key]) => !key.startsWith('_'))),
+    } as T;
+  });
 }
 
 /** What the server is asked: every usable condition and metric with their defaults filled in. */
@@ -49,8 +91,16 @@ export const sortOptions = (metrics: PlayerMetric[]): Array<[string, string]> =>
 /** The sort the server knows; anything else (a column that was removed) falls back to last active. */
 export const validSort = (sort: string, metrics: PlayerMetric[]): string => (sortOptions(metrics).some(([key]) => key === sort) ? sort : 'last_seen');
 
+/** A column removed from `metrics` at `removed`: the sort follows the columns after it, and a sort on it goes back to last active. */
+export function sortAfterRemoval(sort: string, removed: number): string {
+  const match = /^metric(\d+)$/.exec(sort);
+  if (!match) return sort;
+  const position = Number(match[1]);
+  return position === removed ? 'last_seen' : position > removed ? `metric${position - 1}` : sort;
+}
+
 const metricIndex = (sort: string): number => Number(sort.replace('metric', ''));
-export const isTimeSort = (sort: string, metrics: PlayerMetric[]): boolean => ['last_seen', 'first_seen', 'version'].includes(sort) || /first|last/.test(metrics[metricIndex(sort)]?.agg || '');
+export const isTimeSort = (sort: string, metrics: PlayerMetric[]): boolean => ['last_seen', 'first_seen', 'version'].includes(sort) || ['first', 'last'].includes(metrics[metricIndex(sort)]?.agg || '');
 
 export function orderLabel(sort: string, order: 'asc' | 'desc', metrics: PlayerMetric[]): string {
   if (sort === 'session_length' || sort === 'playtime') return order === 'desc' ? 'Longest first' : 'Shortest first';

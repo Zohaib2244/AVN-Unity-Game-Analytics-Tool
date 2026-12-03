@@ -14,6 +14,7 @@ import { useId, type ReactElement, type ReactNode } from 'react';
 import { RULE_OPS, valuelessOp } from '@/lib/conditions';
 import type { Catalog, CatalogEvent, EventRule } from '@/lib/types';
 import { Ico } from '@/components/icons';
+import { Pick } from './Pick';
 
 export type RuleSetter<T> = (patch: Partial<T>) => void;
 export type RuleListProps<T extends EventRule> = {
@@ -27,31 +28,31 @@ export type RuleListProps<T extends EventRule> = {
   empty?: string;
 };
 
-/** The options of a select: the chosen value stays listed even when the catalog no longer has it. */
-export function ruleOptions(items: string[], chosen: string, blank?: string): ReactElement[] {
+/** Keep the chosen value listed even when the catalog no longer has it. */
+function ruleOptions(items: string[], chosen: string, blank?: string): Array<{ value: string; label: string }> {
   const list = items.includes(chosen) || !chosen ? items : [chosen, ...items];
   return [
-    ...(blank === undefined ? [] : [<option key="" value="">{blank}</option>]),
-    ...list.map((item) => <option key={item} value={item}>{item}</option>),
+    ...(blank === undefined ? [] : [{ value: '', label: blank }]),
+    ...list.map((item) => ({ value: item, label: item })),
   ];
 }
 
 export const paramKeys = (event: CatalogEvent | undefined): string[] => (event?.params || []).map((param) => param.key);
 
 /** The event, parameter, condition and value fields of one rule. */
-export function RuleFields<T extends EventRule>({ rule, catalog, set, listId, name = '', fixed = false }: { rule: T; catalog: Catalog; set: RuleSetter<T>; listId: string; /** A prefix for the fields' accessible names ("Step 2 "). */ name?: string; /** Keep all four fields in place (disabled when they do not apply), for rows laid out as a table. */ fixed?: boolean }): ReactElement {
+export function RuleFields<T extends EventRule>({ rule, catalog, set, listId, name = '', fixed = false, paramOnly = false, paramBlank }: { rule: T; catalog: Catalog; set: RuleSetter<T>; listId: string; /** A prefix for the fields' accessible names ("Step 2 "). */ name?: string; /** Keep all four fields in place (disabled when they do not apply), for rows laid out as a table. */ fixed?: boolean; /** Only the parameter test: the event is chosen elsewhere (the column editor's first step). */ paramOnly?: boolean; /** The parameter field's empty choice. */ paramBlank?: string }): ReactElement {
   const event = catalog.events.find((item) => item.name === rule.event);
   const values = event?.params.find((param) => param.key === rule.param)?.values || [];
   const needsValue = !!rule.param && !valuelessOp(rule.op || 'eq');
   const noEvents = !catalog.events.length && !rule.event;
   return (
     <>
-      <select className="rule-event" data-field="event" aria-label={name ? `${name}event` : 'Event'} value={rule.event} onChange={(e) => set({ event: e.target.value, param: '', op: 'eq', value: '', ...('of' in rule ? { of: '' } : {}) } as Partial<T>)}>
-        {noEvents ? <option value="">No events in these days</option> : ruleOptions(catalog.events.map((item) => item.name), rule.event, rule.event ? undefined : 'Pick an event…')}
-      </select>
-      <select className="rule-param" data-field="param" aria-label={name ? `${name}parameter` : 'Only when this parameter…'} value={rule.param} onChange={(e) => set(e.target.value ? { param: e.target.value, op: 'exists', value: '' } as Partial<T> : { param: '', op: 'eq', value: '' } as Partial<T>)}>
-        {ruleOptions(paramKeys(event), rule.param, fixed ? 'Any parameters' : '+ only when a parameter…')}
-      </select>
+      {paramOnly ? null : <Pick className="rule-event" field="event" label={name ? `${name}event` : 'Event'} value={rule.event} searchLabel="Search events" disabled={noEvents}
+        options={ruleOptions(catalog.events.map((item) => item.name), rule.event, rule.event ? undefined : noEvents ? 'No events in these days' : 'Pick an event…')}
+        onChange={(event) => { if (event) set({ event, param: '', op: 'eq', value: '', ...('of' in rule ? { of: '' } : {}) } as Partial<T>); }} />}
+      <Pick className="rule-param" field="param" label={name ? `${name}parameter` : 'Only when this parameter…'} value={rule.param} searchLabel="Search parameters" disabled={!event?.params.length && !rule.param}
+        options={ruleOptions(paramKeys(event), rule.param, paramBlank ?? (fixed ? 'Any parameters' : '+ only when a parameter…'))}
+        onChange={(param) => set(param ? { param, op: 'exists', value: '' } as Partial<T> : { param: '', op: 'eq', value: '' } as Partial<T>)} />
       {rule.param || fixed ? (
         <select className="rule-op" data-field="op" aria-label={name ? `${name}condition` : 'Condition'} disabled={!rule.param} value={rule.op || 'eq'} onChange={(e) => set((valuelessOp(e.target.value) ? { op: e.target.value, value: '' } : { op: e.target.value }) as Partial<T>)}>
           {RULE_OPS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}

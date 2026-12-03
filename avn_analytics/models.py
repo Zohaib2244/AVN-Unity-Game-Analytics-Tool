@@ -721,16 +721,35 @@ class PlayerCondition(StrictModel):
     min_times: Annotated[int, Field(ge=1, le=100000)] = 1
 
 
+class RuleTest(StrictModel):
+    """One more parameter test on a rule's event, ANDed with its first (param, op, value)."""
+
+    param: Annotated[str, Field(min_length=1, max_length=80, pattern=r'^[^"\\]*$')]
+    op: RuleOp = "eq"
+    value: Annotated[str, Field(max_length=200)] = ""
+
+
+# What a Players column works out per player (rules.metric_sql): how many times, the highest /
+# lowest / total of a parameter, when they first / last did it, or the value of a parameter on
+# their latest, first or most common matching event (`of` names the parameter shown).
+MetricAgg = Literal[
+    "count", "max", "min", "sum", "first", "last", "value_last", "value_first", "value_common"
+]
+VALUE_AGGS = ("value_last", "value_first", "value_common")
+
+
 class PlayerMetric(StrictModel):
     """An extra column per player, also usable as the sort key: how many times they did an event,
-    the highest/lowest/total of one of its parameters, or when they first/last did it."""
+    the highest/lowest/total of one of its parameters, when they first/last did it, or the value
+    a parameter had on their latest / first / most common matching event."""
 
     event: Name
     param: ParamName = ""
     op: RuleOp = "eq"
     value: Annotated[str, Field(max_length=200)] = ""
-    agg: Literal["count", "max", "min", "sum", "first", "last"] = "count"
-    of: ParamName = ""  # the parameter to total/compare; defaults to `param`
+    tests: list[RuleTest] = Field(default_factory=list, max_length=4)  # more tests, all must hold
+    agg: MetricAgg = "count"
+    of: ParamName = ""  # the parameter to total/compare/show; defaults to `param`
     label: Annotated[str, Field(max_length=80)] = ""
 
 

@@ -118,6 +118,27 @@ PLAYER_QUESTIONS = [
         {"sort": "metric0", "conditions": rules["conditions"], "metrics": rules["metrics"]}
         for rules in PLAYER_RULES
     ),
+    # value columns: numbers, then text, sorted both ways (the pool orders them after merging)
+    *(
+        {
+            "sort": f"metric{position}",
+            "order": order,
+            "metrics": [
+                {"event": "level_start", "agg": "value_last", "of": "level"},
+                {"event": "APP_ANALYSIS", "agg": "value_common", "of": "STATE"},
+                {
+                    "event": "LEVEL_EVENT",
+                    "param": "ACTION",
+                    "op": "eq",
+                    "value": "Win",
+                    "agg": "value_first",
+                    "of": "LEVEL_NUMBER",
+                },
+            ],
+        }
+        for position in range(3)
+        for order in ("asc", "desc")
+    ),
 ]
 
 

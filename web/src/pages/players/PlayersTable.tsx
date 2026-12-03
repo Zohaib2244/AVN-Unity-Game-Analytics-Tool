@@ -3,13 +3,13 @@
 // that opens in the drawer on click or Enter.
 import { useMemo, useRef, type KeyboardEvent, type MouseEvent, type ReactElement } from 'react';
 import { Link } from '@tanstack/react-router';
-import { createColumnHelper, flexRender, getCoreRowModel, useReactTable, type RowData } from '@tanstack/react-table';
+import { createColumnHelper, flexRender, getCoreRowModel, useReactTable, type RowData, type VisibilityState } from '@tanstack/react-table';
 import { TEST_ENVIRONMENTS } from '@/lib/filters';
 import { analysisDate, countryName, duration, number, platformLabel, type Timezone } from '@/lib/format';
 import { CopyButton } from '@/components/CopyButton';
 import { gamePath } from '@/lib/games';
 import type { Game, PlayerMetric, PlayerRow } from '@/lib/types';
-import { metricLabel, metricValue, playerComparator } from './rules';
+import { isValueAgg, metricLabel, metricSentence, metricValue, playerComparator } from './rules';
 
 declare module '@tanstack/react-table' {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -23,8 +23,8 @@ const startOfId = (id: string): string => (id.length > 10 ? `${id.slice(0, 8)}�
 const recent = (value: string, timezone: Timezone): string => new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', ...(timezone === 'utc' ? { timeZone: 'UTC' } : {}) });
 const plainClick = (event: MouseEvent): boolean => event.button === 0 && !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey);
 
-export function PlayersTable({ game, rows, metrics, sort, order, timezone, shown, onSort, onOpen }: {
-  game: Game; rows: PlayerRow[]; metrics: PlayerMetric[]; sort: string; order: 'asc' | 'desc'; timezone: Timezone; shown: ReadonlySet<string>;
+export function PlayersTable({ game, rows, metrics, sort, order, timezone, visibleColumns, onSort, onOpen }: {
+  game: Game; rows: PlayerRow[]; metrics: PlayerMetric[]; sort: string; order: 'asc' | 'desc'; timezone: Timezone; visibleColumns: string[];
   onSort: (key: string) => void; onOpen: (player: string, index: number) => void;
 }): ReactElement {
   const data = useMemo(() => [...rows].sort(playerComparator(sort, order)), [rows, sort, order]);
@@ -34,6 +34,8 @@ export function PlayersTable({ game, rows, metrics, sort, order, timezone, shown
   open.current = onOpen;
   const varies = useMemo(() => ({ id: new Set(rows.map((row) => !!row.has_user_id)).size > 1, platform: new Set(rows.map((row) => row.platform || '')).size > 1, version: new Set(rows.map((row) => row.app_version || '')).size > 1 }), [rows]);
   const shows = useMemo(() => ({ campaign: rows.some((row) => row.value?.campaign), earned: rows.some((row) => (row.value?.earned ?? 0) > 0), paidBack: rows.some((row) => row.value?.paid_back != null) }), [rows]);
+  // A value column with any text on this page reads as text (left-aligned); otherwise its figures line up on the right.
+  const textual = useMemo(() => metrics.map((metric, position) => isValueAgg(metric.agg) && rows.some((row) => typeof row.metrics[position] === 'string')), [metrics, rows]);
   const columns = useMemo(() => [
     column.accessor('player', { id: 'player', header: () => <span title="A player is their user_id when the game sends one, otherwise the device’s install ID">Player</span>, meta: { sortable: true }, cell: ({ row }) => (
       <>
@@ -60,10 +62,12 @@ export function PlayersTable({ game, rows, metrics, sort, order, timezone, shown
     column.accessor('first_seen', { id: 'first_seen', header: 'First seen', meta: { className: 'small muted after-num', sortable: true }, cell: ({ getValue }) => <span title={analysisDate(getValue(), timezone)}>{recent(getValue(), timezone)}</span> }),
     column.accessor('app_version', { id: 'version', header: 'App version', meta: { className: 'small', sortable: true }, cell: ({ getValue }) => getValue() || '—' }),
     column.accessor('avg_session_seconds', { id: 'session_length', header: 'Avg session', meta: { className: 'num', sortable: true }, cell: ({ getValue }) => (getValue() != null ? duration(getValue()) : '—') }),
-    ...metrics.map((metric, position) => column.display({ id: `metric${position}`, header: metricLabel(metric), meta: { className: 'num custom-col', sortable: true }, cell: ({ row }) => metricValue(metric, row.original.metrics[position], timezone) })),
+    ...metrics.map((metric, position) => column.display({ id: `metric${position}`, header: () => <span title={metricSentence(metric)}>{metricLabel(metric)}</span>, meta: { className: textual[position] ? 'small custom-col' : 'num custom-col', sortable: true }, cell: ({ row }) => metricValue(metric, row.original.metrics[position], timezone) })),
     column.accessor('country', { id: 'country', header: 'Country', meta: { className: 'small', sortable: true }, cell: ({ getValue }) => (getValue() ? <abbr className="cc" title={countryName(getValue())}>{getValue()}</abbr> : '—') }),
-  ].filter((item) => item.id === 'player' || String(item.id).startsWith('metric') || shown.has(String(item.id))), [game, metrics, timezone, varies, shows, shown]);
-  const table = useReactTable({ data, columns, getCoreRowModel: getCoreRowModel(), manualSorting: true, state: { sorting: [{ id: sort, desc: order === 'desc' }] } });
+  ], [game, metrics, textual, timezone, varies, shows]);
+  const columnOrder = ['player', ...visibleColumns];
+  const columnVisibility: VisibilityState = Object.fromEntries(columns.map(({ id }) => [id, columnOrder.includes(id!)]));
+  const table = useReactTable({ data, columns, getCoreRowModel: getCoreRowModel(), manualSorting: true, state: { columnOrder, columnVisibility, sorting: [{ id: sort, desc: order === 'desc' }] } });
   const onRowKey = (event: KeyboardEvent<HTMLTableRowElement>, player: string, index: number) => { if (event.key === 'Enter' && event.target === event.currentTarget) { event.preventDefault(); onOpen(player, index); } };
   return (
     <div className="table-wrap players-table">

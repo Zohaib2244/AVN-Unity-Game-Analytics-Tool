@@ -32,6 +32,9 @@ AGGS = {
     "sum": "the total",
     "first": "when they first did it",
     "last": "when they last did it",
+    "value_last": "the value on their latest one",
+    "value_first": "the value on their first one",
+    "value_common": "their most common value",
 }
 WHY = {
     "type": "string",
@@ -169,7 +172,7 @@ def explain(conditions=(), metrics=(), highlight=None):
         lines.append(f"Players who {verb} {_rule_words(rule)}{times}")
     for metric in metrics:
         of = metric.get("of") or metric.get("param")
-        target = f" of {of}" if of and metric["agg"] in ("max", "min", "sum") else ""
+        target = f" of {of}" if of and metric["agg"] not in ("count", "first", "last") else ""
         lines.append(f"Column: {AGGS[metric['agg']]}{target} on {_rule_words(metric)}")
     if highlight:
         lines.append(f"Highlights events where {_test_words(highlight)}")

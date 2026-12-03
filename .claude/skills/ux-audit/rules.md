@@ -186,6 +186,13 @@ behaviour, missing search) · **S3** polish (stray lines, uneven heights).
   of parameter tests (AND), using the shared `RuleFields`. A custom column can count "ads
   where FORMAT = Interstitial and REWARDED = true". **look**: try two parameter tests in
   every condition editor.
+- **R9.2 Every route into a step gives the same valid draft.** Opening an editor at a step,
+  using Next or Back, and jumping there from the step list apply the same defaults and
+  validation. **auto**: change the event on a saved value column, enter Show by each route,
+  and check that the summary, selected parameter and Save state agree.
+- **R9.3 Undo preserves later edits.** Undo reverses the named action against the current
+  state. Restoring a removed item puts it back at its former position. **auto**: remove one
+  column, rename another and undo the removal. Check both positions and the new name.
 
 ## R10 Data the game doesn't send, and data that says nothing
 

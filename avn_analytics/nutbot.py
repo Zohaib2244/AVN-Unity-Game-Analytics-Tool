@@ -22,6 +22,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import get_args
 
 from fastapi import HTTPException
 
@@ -32,6 +33,7 @@ from .models import (
     Filters,
     FunnelDefinition,
     FunnelQuery,
+    MetricAgg,
 )
 from .nutbot_acp import AcpHarness, Turn, hidden_model, scrub
 from .nutbot_acquisition import ACQUISITION_TOOLS, AcquisitionTools
@@ -258,11 +260,15 @@ TOOLS = [
                         "value": {"type": "string"},
                         "agg": {
                             "type": "string",
-                            "enum": ["count", "max", "min", "sum", "first", "last"],
+                            "enum": list(get_args(MetricAgg)),
+                            "description": "value_last / value_first / value_common show the "
+                            "`of` parameter's value on the player's latest / first / most common "
+                            "matching event.",
                         },
                         "of": {
                             "type": "string",
-                            "description": "Parameter to compare or total (max/min/sum); defaults to param.",
+                            "description": "Parameter to compare, total or show (max/min/sum, "
+                            "value_*); defaults to param.",
                         },
                     },
                     "required": ["event"],
