@@ -24,4 +24,15 @@ describe('LevelAnswer: levels harder than nearby', () => {
     render(<LevelAnswer levels={[]} minimum={20} excludeReturners={false} onJump={() => undefined} />);
     expect(screen.queryByRole('button', { name: /far more than nearby/ })).toBeNull();
   });
+  it('names the biggest drop as a chip, with no sentence', () => {
+    const onJump = vi.fn();
+    const level = (number: number, started: number, next?: object) => ({ level: number, started, completed: started, players: started, transition: next } as never);
+    render(<LevelAnswer levels={[level(11, 701, { available: true, next_level: 12, total_drop: 300, drop_percent: 42.8 }), level(12, 401)]} minimum={20} excludeReturners onJump={onJump} />);
+    expect(screen.queryByText(/loses the most players/)).toBeNull();
+    const chip = screen.getByRole('button', { name: /Biggest drop/ });
+    expect(chip.textContent).toContain('Level 11');
+    expect(chip.textContent).toContain('300 · 42.8%');
+    fireEvent.click(chip);
+    expect(onJump).toHaveBeenCalledWith(11);
+  });
 });
