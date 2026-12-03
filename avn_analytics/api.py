@@ -41,6 +41,8 @@ from . import (
     device_specs,
     dictionary_import,
     events,
+    experiment_ai,
+    experiments_api,
     group_library,
     highlights,
     history,
@@ -54,6 +56,7 @@ from . import (
     player_chips,
     player_groups,
     player_summary,
+    remote_config,
     retention,
     sdk_package,
     segment_performance,
@@ -64,6 +67,7 @@ from . import (
 )
 from .auth import AccessVerifier, Accounts, Principal
 from .config import Settings
+from .experiment_models import ConfigRequest
 from .exports import build_export, period_bounds
 from .mcp_keys import McpKeys
 from .mcp_server import McpServer
@@ -120,6 +124,7 @@ from .website import add_website
 from .website import overview as website_overview
 
 logger = logging.getLogger(__name__)
+PLANNER_POLL_SECONDS = 60
 
 
 class _NutBotResponse(StreamingResponse):
@@ -227,6 +232,53 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             except Exception:
                 logger.exception("Usage log step failed")
 
+    async def planner_loop(stop):
+        """Runs queued test-planner tasks one at a time (experiment_ai.next_task keeps each
+        game within its daily cap). Only on when AVN_EXPERIMENT_AGENT is set."""
+        while not stop.is_set():
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=PLANNER_POLL_SECONDS)
+                break
+            except TimeoutError:
+                pass
+            try:
+                await run_planner_task()
+            except Exception:
+                logger.exception("Planner run failed")
+
+    async def run_planner_task():
+        task = await asyncio.to_thread(experiment_ai.next_task, storage)
+        if task is None:
+            return
+        chat_id, error = None, ""
+        try:
+            game = storage.get_game(task["game_id"])
+            workspace_id = game.get("workspace_id")
+            principal = Principal(
+                email=experiment_ai.AGENT_PRINCIPAL,
+                name="NutBot planner",
+                is_admin=False,
+                source="local",
+                roles={workspace_id: "member"} if workspace_id else {},
+            )
+            prep = nutbot.prepare(
+                principal, game, workspace_id, {"message": experiment_ai.task_prompt(task)}
+            )
+            chat_id = prep["chat"]["id"]
+            async for event in nutbot.stream(prep):
+                if event.get("type") == "error":
+                    error = str(event.get("message") or "")
+        except HTTPException as exception:
+            error = str(exception.detail)
+        await asyncio.to_thread(
+            experiment_ai.finish_task,
+            storage,
+            task["id"],
+            "failed" if error else "done",
+            chat_id,
+            error,
+        )
+
     @asynccontextmanager
     async def lifespan(app):
         storage.initialize()
@@ -241,11 +293,14 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             # Signal the loop and await any in-flight write before the shutdown flush.
             stop = asyncio.Event()
             flusher = asyncio.create_task(usage_loop(stop))
+            planner = asyncio.create_task(planner_loop(stop)) if settings.experiment_agent else None
             try:
                 yield
             finally:
                 stop.set()
                 await flusher
+                if planner is not None:
+                    await planner
                 await asyncio.to_thread(storage.usage.drain)
         else:
             yield
@@ -370,6 +425,33 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         def authorize(request: Request, x_api_key: Annotated[str | None, Header()] = None):
             request.state.game_id = storage.authorize_ingest(x_api_key)
             return request.state.game_id
+
+        config_cache = remote_config.SnapshotCache()
+        config_limiter = remote_config.PlayerLimiter()
+
+        @app.post("/v1/config")
+        def remote_config_answer(
+            body: ConfigRequest,
+            x_api_key: Annotated[str | None, Header()] = None,
+            cf_ipcountry: Annotated[str | None, Header()] = None,
+            if_none_match: Annotated[str | None, Header()] = None,
+        ):
+            if not settings.remote_config:
+                raise HTTPException(404, "Remote config is turned off on this server")
+            game_id = storage.authorize_ingest(x_api_key, metered=False)
+            request = body.model_dump()
+            if not config_limiter.allow(game_id, remote_config.player_of(request)):
+                raise HTTPException(429, "Too many config requests", headers={"Retry-After": "60"})
+            answer = remote_config.answer(
+                storage, config_cache, game_id, request, normalize_country(cf_ipcountry)
+            )
+            tag = remote_config.etag(answer)
+            known = (body.have or {}).get("etag")
+            if tag in (if_none_match, known):
+                return Response(status_code=304, headers={"ETag": tag})
+            return JSONResponse(
+                {**answer, "etag": tag}, headers={"ETag": tag, "Cache-Control": "no-store"}
+            )
 
         @app.post("/v1/events")
         def ingest(
@@ -2021,6 +2103,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             accounts.audit(principal, action, None, f"control revision {control['revision']}")
         return materialize.describe(storage)
 
+    experiments_api.add_routes(admin_api, storage, accounts, Current, Manager)
     app.include_router(admin_api)
     return app
 

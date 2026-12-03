@@ -46,6 +46,12 @@ from .nutbot_base import (
     _tool,
 )
 from .nutbot_chats import Chats, chat_title
+from .nutbot_experiments import (
+    EXPERIMENT_LABELS,
+    EXPERIMENT_TOOLS,
+    EXPERIMENT_WRITES,
+    ExperimentTools,
+)
 from .nutbot_extras import EXTRA_LABELS, EXTRA_TOOLS, ExtraTools
 from .nutbot_groups import GROUP_TOOLS, GroupTools
 from .nutbot_limits import Limits
@@ -105,6 +111,7 @@ TOOL_LABELS = {
     **SYSTEM_LABELS,
     **PLAYER_LABELS,
     **EXTRA_LABELS,
+    **EXPERIMENT_LABELS,
 }
 
 
@@ -295,6 +302,7 @@ TOOLS = [
     *GROUP_TOOLS,
     *PROPOSAL_TOOLS,
     *REPORT_TOOLS,
+    *EXPERIMENT_TOOLS,
     _tool(
         "save_funnel",
         "Save a funnel to the game so the team can reopen it. Changes data: tell the user what will be saved, wait for a yes, then call with confirmed=true. Needs a team lead or admin.",
@@ -364,6 +372,7 @@ WRITING_TOOLS = frozenset(
     for tool in TOOLS
     if tool["name"].startswith("propose_")
     or tool["name"] in ("save_funnel", "set_event_label", "show_in_dashboard")
+    or tool["name"] in EXPERIMENT_WRITES
 )
 # Said once in the description of every tool that is bounded (see bounded.py). A tool that is only
 # sometimes bounded says when.
@@ -428,6 +437,7 @@ class NutBot(
     ProposalTools,
     GroupTools,
     ReportTools,
+    ExperimentTools,
 ):
     def __init__(self, settings, storage, accounts):
         self.settings = settings
@@ -765,6 +775,7 @@ How you work
 - Use the tool that already answers: how many players did something and when, get_event_activity (find_players is for listing players); ads, fail reasons, power-ups on a level and whether players left after them, get_level_features; retention, get_retention; session length and why players left the app, get_sessions; countries, platforms or versions against each other, compare_segments in one call; what ads earn, get_ad_revenue; whether ads load and show, get_ad_health; how often ads are asked for, shown or held back and why, get_ad_serving; where players came from (media source, campaign, creative), get_acquisition; what each source's players earn, get_ltv. Tools whose schema lists `segment` take one (install source or any event parameter); the others would ignore it. Other tools: get_game_setup says what the game sends, get_data_health whether data arrives, get_stability crashes and memory kills, get_where_it_breaks which country or device group crashes or fails ads far more than the rest, get_who_stays which first-day behaviour goes with coming back or paying, get_churn_risk players gone quiet longer than usual, get_economy coins and power-ups, get_onboarding tutorials, get_store purchases, get_level_attempts one level's tries, get_level_designs, compare_versions two builds, count_events anything else.
 - When the person tells you what changed in a version, take that as given and compare that build with the one before; what moved after a change is an association, not proof it caused it.
 - Before you say you can't tell why players left a level, call get_level_detail for it: it shows what the players who left did last. If a tool result says it was cut, call again with a narrower range (for example from_level/to_level) instead of reporting levels as missing.
+- Remote Config and A/B tests (get_config, list_audiences, list_experiments, plan_experiment, get_learnings, estimate_change ...): you may save drafts (request_variable, save_audience, draft_experiment, record_learning) but you never change what players get. Anything that would (starting a test, shipping a variant, a config value) goes through propose_change and waits for a lead. Before proposing a test, call plan_experiment and say how many days it needs; don't propose one the traffic can't finish. Read get_learnings first and never re-propose something rejected. An estimate_change result is an estimate: always give its explanation and range, never present it as a result.
 - Offer a report (propose_report) only when the person asks or a skill tells you to. It is saved only when they press Save on its card, so never say it was saved. When a message begins with a skill's instructions, follow them.
 - Order of work: call the data tools you need; then WRITE YOUR ANSWER (the findings with their numbers, and what to try next) as normal text; only after that, if something is worth opening (a funnel, a player story, the levels table), call show_in_dashboard as the very last step to add a shortcut button. The button never replaces the written answer, and a reply that is only "I added a button" is wrong.
 

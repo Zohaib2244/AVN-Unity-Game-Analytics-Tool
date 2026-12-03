@@ -48,6 +48,8 @@ def expand(message, skills=None):
     default = (
         "the levels that lose the most players"
         if "level" in skill["name"]
+        else "the game's goals"
+        if skill["name"] == "plan-tests"
         else "what the page is showing"
     )
     text = skill["body"].replace("{args_or_default}", args or default)

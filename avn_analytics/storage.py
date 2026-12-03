@@ -15,10 +15,12 @@ from . import (
     avn_events_standard,
     db_health,
     event_stats,
+    experiment_ai,
     insights,
     longreads,
     materialize,
     readbudget,
+    remote_config,
     retention,
     summaries,
 )
@@ -171,6 +173,7 @@ class Storage:
             materialize.install_control(connection, self.settings.analytics_worker_default_enabled)
             db_health.install(connection)
             retention.install_registry(connection)
+            experiment_ai.install_registry(connection)
             game_ids = [row["id"] for row in connection.execute("SELECT id FROM games")]
         for game_id in game_ids:
             if self.game_path(game_id).exists():
@@ -284,6 +287,7 @@ class Storage:
                 ORDER BY client_ts
             """)
         retention.install_game(connection)
+        remote_config.install(connection)
         issue = analytics.install(connection)
         summaries.install(connection)
         return issue
@@ -589,14 +593,17 @@ class Storage:
             if result.rowcount == 0:
                 raise HTTPException(404, "Key not found")
 
-    def authorize_ingest(self, raw_key):
+    def authorize_ingest(self, raw_key, *, metered=True):
+        """The game a key belongs to. metered=False (config requests, which are limited per
+        player instead) leaves the key's per-minute event budget alone and writes nothing."""
         if not raw_key or len(raw_key) > 128:
             raise HTTPException(401, "Invalid API key")
         digest = hashlib.sha256(raw_key.encode()).hexdigest()
         current_time = time.time()
         window = int(current_time // 60)
         with self.connect(self.root / "registry.sqlite3") as connection:
-            connection.execute("BEGIN IMMEDIATE")
+            if metered:
+                connection.execute("BEGIN IMMEDIATE")
             key = connection.execute(
                 "SELECT api_keys.*, games.archived_at FROM api_keys "
                 "JOIN games ON games.id=api_keys.game_id WHERE key_hash=?",
@@ -607,6 +614,8 @@ class Storage:
             if key["archived_at"] is not None:
                 # The Unity SDK keeps events queued on 403 and retries later, so nothing is lost.
                 raise HTTPException(403, "Game is archived; collection is paused")
+            if not metered:
+                return key["game_id"]
             count = key["requests"] if key["window"] == window else 0
             if count >= self.settings.requests_per_minute:
                 raise HTTPException(

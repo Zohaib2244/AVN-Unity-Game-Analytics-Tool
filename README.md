@@ -625,6 +625,8 @@ Environment variables (see `.env.example`):
 | `AVN_PUBLIC_MCP_URL` | none | Public address of this service, shown with each MCP key (for example `https://analytics.example.com`) |
 | `AVN_MCP_CALLS_PER_MINUTE` | `60` | Calls one MCP key may make per minute |
 | `AVN_MCP_CONCURRENT_QUERIES` | `1` | Simultaneous external MCP game queries per admin process, shared across keys. Excess queries get a busy response |
+| `AVN_REMOTE_CONFIG` | `false` | Serve Remote Config to games (`POST /v1/config`) and let the worker record test enrolments, audiences and results (see [docs/experiments/PLAN.md](docs/experiments/PLAN.md)) |
+| `AVN_EXPERIMENT_AGENT` | `false` | Let NutBot's test planner run by itself on triggers, for games whose AI setting is “propose”; it only proposes |
 | `AVN_COST_API_URL` | none | Campaign cost endpoint for the Acquisition page (see [Ads and Acquisition](#ads-and-acquisition)); empty leaves cost out |
 | `AVN_PUBLIC_INGEST_URL` | none | Public collection address shown on the Game settings page |
 | `AVN_ACCESS_TEAM_DOMAIN` / `AVN_ACCESS_AUDIENCE` | none | Cloudflare Access team domain and application audience tag; set both to turn on [team access](#team-access-and-workspaces) |

@@ -19,6 +19,7 @@ from fastapi import HTTPException
 
 from . import mcp_protocol, readbudget, usage
 from .nutbot import TOOLS, Run
+from .nutbot_experiments import EXPERIMENT_READ_ONLY
 from .nutbot_extras import EXTRA_READ_ONLY
 from .nutbot_playertools import PLAYER_READ_ONLY
 from .nutbot_systems import SYSTEM_READ_ONLY
@@ -56,6 +57,7 @@ READ_ONLY_TOOLS = (
     *SYSTEM_READ_ONLY,
     *PLAYER_READ_ONLY,
     *EXTRA_READ_ONLY,
+    *EXPERIMENT_READ_ONLY,
 )
 LOCAL_TOOLS = ("list_games",)
 

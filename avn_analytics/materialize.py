@@ -556,6 +556,8 @@ class Worker:
                 if retire_views_step(connection):
                     self.job = (game_id, "removing retired views")
                     return True
+            if self.storage.settings.remote_config and self._experiments_turn(game_id):
+                return True
             return False
         except sqlite3.OperationalError as error:
             if str(error) == "interrupted":
@@ -565,6 +567,23 @@ class Worker:
                     f"Worker read exceeded its snapshot budget ({self.job[1]})"
                 ) from error
             raise
+
+    def _experiments_turn(self, game_id):
+        """Enrolments, audiences, test results and safety checks (experiments.step, which paces
+        itself). A failure there is logged and never holds back this game's analytics."""
+        from . import experiments
+
+        try:
+            if experiments.step(self.storage, game_id, self.clock()):
+                self.job = (game_id, "experiments")
+                return True
+        except sqlite3.OperationalError as error:
+            if str(error) == "interrupted":
+                raise
+            logger.warning("Experiments for %s: %s", game_id, error)
+        except Exception as error:  # noqa: BLE001 - see the docstring
+            logger.warning("Experiments for %s: %s: %s", game_id, type(error).__name__, error)
+        return False
 
     def _retention_turn(self, game_id, revision):
         from . import archive_rebuild, readbudget, retention
