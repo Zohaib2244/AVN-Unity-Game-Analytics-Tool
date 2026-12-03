@@ -388,6 +388,10 @@ def test_mcp_handshake_and_tool_list(tools):
         "result"
     ]["tools"]
     assert [tool["name"] for tool in listed] == [tool["name"] for tool in TOOLS]
+    assert nutbot.mcp(run.token, {"jsonrpc": "2.0", "id": 3, "method": "resources/list"}) == (
+        200,
+        {"jsonrpc": "2.0", "id": 3, "result": {"resources": []}},
+    )
     assert nutbot.mcp("wrong", {"jsonrpc": "2.0", "id": 3, "method": "tools/list"})[0] == 401
 
 

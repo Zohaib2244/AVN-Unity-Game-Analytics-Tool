@@ -9,17 +9,22 @@ import { useLive } from './live';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-it('reads every listed game’s live state as background, from the first load on', async () => {
-  const marks = new Map<string, string | null>();
-  vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
-    marks.set(path, new Headers(init.headers).get(BACKGROUND_HEADER));
-    return new Response(JSON.stringify({ now: '2026-12-02T12:00:00Z', last_event_at: null }), { status: 200 });
-  });
+it('reads all listed games’ live states in one background request', async () => {
   const games = Array.from({ length: 5 }, (_, index) => ({ id: `game-${index}` }));
+  const data = Object.fromEntries(games.map(({ id }, index) => [id, {
+    now: '2026-12-02T12:00:00Z', last_event_at: null, events_24h: index,
+  }]));
+  const fetch = vi.fn(async (_path: string, _init: RequestInit) => new Response(JSON.stringify(data)));
+  vi.stubGlobal('fetch', fetch);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
-  renderHook(() => useLive(games), { wrapper });
-  await waitFor(() => expect(marks.size).toBe(games.length));
-  expect([...marks.values()]).toEqual(games.map(() => '1'));
+  const { result } = renderHook(() => useLive(games), { wrapper });
+  await waitFor(() => expect([...result.current.values()].map((live) => live.data)).toEqual(Object.values(data)));
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const [path, init] = fetch.mock.calls[0]!;
+  const url = new URL(path, 'https://example.test');
+  expect(url.pathname).toBe('/v1/health/live');
+  expect(url.searchParams.getAll('games')).toEqual(games.map(({ id }) => id));
+  expect(new Headers(init.headers).get(BACKGROUND_HEADER)).toBe('1');
   client.clear();
 });

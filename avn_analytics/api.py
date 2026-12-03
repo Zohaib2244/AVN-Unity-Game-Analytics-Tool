@@ -1110,6 +1110,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     def game_ingest_meter(game_id: UUID):
         return ingest_meter.ingest_meter(storage, str(game_id))
 
+    @admin_api.get("/v1/health/live")
+    def live_ingest_meters(principal: Current, games: Annotated[list[UUID], Query(max_length=100)]):
+        game_ids = dict.fromkeys(str(game_id) for game_id in games)
+        return {
+            game_id: ingest_meter.ingest_meter(storage, game_id)
+            for game_id in game_ids
+            if accounts.can_see_game(principal, game_id)
+        }
+
     @admin_api.get("/v1/games/{game_id}/export")
     def export(
         game_id: UUID,

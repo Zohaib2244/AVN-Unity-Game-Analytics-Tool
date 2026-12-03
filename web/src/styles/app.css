@@ -163,8 +163,13 @@ body:has(.dlg > .player-view) { overflow: hidden; }
 
 /* Game switcher: the sidebar game card is a button; the phone title and the popover list reuse its look. */
 .game-switch { font: inherit; color: var(--text); cursor: pointer; }
-.game-switch .ic, .game-switch svg:last-child { margin-left: auto; flex: 0 0 auto; color: var(--dim); }
+.game-switch .game-switch-arrow { margin-left: auto; flex: 0 0 auto; color: var(--dim); }
+.game-switch .g-ic img { width: 100%; height: 100%; border-radius: inherit; object-fit: cover; }
 .game-switch[aria-expanded="true"] { border-color: var(--line-strong); }
+@container app (max-width: 900px) {
+  .game-switch > :is(.gm, .game-switch-arrow) { display: none; }
+}
+.app.rail .game-switch > :is(.gm, .game-switch-arrow) { display: none; }
 .game-opt { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; }
 .game-opt .g-ic { width: 28px; height: 28px; }
 .game-opt .g-ic img { width: 100%; height: 100%; border-radius: 7px; object-fit: cover; }
@@ -183,9 +188,18 @@ body:has(.dlg > .player-view) { overflow: hidden; }
 }
 @media (max-width: 420px) { .m-switch .mark { display: none; } }
 
+.filter-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
+@container app (621px <= width <= 1050px) {
+  .filter-bar:has(> .filter-actions), .filter-actions { gap: 6px; }
+  .filter-bar:has(> .filter-actions) .range-compact { gap: 4px; }
+  .filter-bar:has(> .filter-actions) :is(.range-compact .select, .range-compact .range-input, .filter-actions > .btn) { padding-inline: 8px; }
+  .filter-bar:has(> .filter-actions) .build-switch .seg button { padding-inline: 7px; }
+}
+
 /* Phone: the filter row wraps instead of scrolling sideways, so the build switch (latest, previous, all) is always in reach; row density is a setting, not a filter, and goes. */
 @media (max-width: 620px) {
   .filter-bar { flex-wrap: wrap; overflow: visible; margin-inline: 0; padding: 0; }
+  .filter-actions { gap: 6px; }
   .filter-bar .build-switch { flex: 0 1 auto; max-width: 100%; }
   .filter-bar .density-switch { display: none; }
 }
@@ -1600,6 +1614,24 @@ html:has(.money-failure-sheet .drawer) { overflow: hidden; }
   .col-chips { order: 0; flex: 0 1 auto; }
 }
 body .col-edit-pop, body .players-columns-pop { overflow: hidden; }
+/* Keep the column picker and Undo in separate parts of the viewport. */
+body:has(.col-edit-pop, .players-columns-pop) {
+  --column-toast-height: 120px;
+  --column-toast-gap: calc(var(--column-toast-height) + max(16px, env(safe-area-inset-bottom, 0px)) + 8px);
+}
+body:has(.col-edit-pop, .players-columns-pop) .toasts { max-height: var(--column-toast-height); overflow-y: auto; overscroll-behavior: contain; }
+@media (min-width: 621px) {
+  body:where(:has(.toasts .toast)) .pop:is(.col-edit-pop, .players-columns-pop) {
+    max-height: min(60dvh, calc(100dvh - var(--y, 0px) - var(--column-toast-gap)));
+  }
+}
+@media (max-width: 620px) {
+  body:has(.col-edit-pop, .players-columns-pop) .toasts {
+    top: calc(60px + env(safe-area-inset-top, 0px));
+    bottom: auto;
+    max-height: min(var(--column-toast-height), calc(40dvh - 68px - env(safe-area-inset-top, 0px)));
+  }
+}
 .col-editor { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 12px; padding: 12px; }
 .col-editor > .option-list-wrap .option-list, .col-field .option-list { height: auto; max-height: calc(var(--rows) * var(--row)); overscroll-behavior: contain; }
 .rule-picker .option-list { overscroll-behavior: contain; }

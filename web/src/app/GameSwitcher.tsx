@@ -28,7 +28,7 @@ export function GameSwitcher({ open, onClose, anchor, games, current, onPick, on
           const mark = withIcon(group.variants);
           return (
             <button key={group.primary.id} type="button" role="option" aria-selected={here} className={`opt game-opt${here ? ' on' : ''}`} onClick={() => { onClose(); if (!here) onPick(target); }}>
-              <span className="g-ic">{mark ? <img src={iconURL(mark)} alt="" width={26} height={26} /> : initials(group.name)}</span>
+              <span className="g-ic" aria-hidden="true">{mark ? <img src={iconURL(mark)} alt="" width={26} height={26} /> : initials(group.name)}</span>
               <span className="ot">{group.name}<small>{group.variants.map((item) => platformLabel(item.platform)).join(' · ')}{group.archived ? ' · paused' : ''}</small></span>
               {here ? <span className="tick"><Ico name="check" size={15} /></span> : null}
             </button>

@@ -368,7 +368,7 @@ def test_every_recorded_route_has_a_name_on_the_usage_page(system):
 
 
 def test_loading_games_adds_no_page_reads_to_any_game(system):
-    """Rules R7.2: the Games page reads every game's live state and icon, and the account, on
+    """Rules R7.2: the Games page reads the live states, every game's icon, and the account on
     every load. None of it is use, even from a client that doesn't mark it."""
     app, client, first = system
     ids = [first]
@@ -381,11 +381,11 @@ def test_loading_games_adds_no_page_reads_to_any_game(system):
         connection.execute("DELETE FROM usage_log")
     for _ in range(2):  # two visits to Games
         assert client.get("/v1/me").status_code == 200
+        assert client.get("/v1/health/live", params={"games": ids}).status_code == 200
         for game_id in ids:
-            assert client.get(f"/v1/games/{game_id}/health/live").status_code == 200
             assert client.get(f"/v1/games/{game_id}/icon").status_code in (200, 404)
     log.drain()
     report = client.get("/v1/usage?days=7").json()
     assert [item for item in report["by_game"] if item["game_id"] in ids] == []
     assert report["totals"]["count"] == 0
-    assert report["totals"]["background"] == 2 * (1 + 2 * len(ids))
+    assert report["totals"]["background"] == 2 * (2 + len(ids))

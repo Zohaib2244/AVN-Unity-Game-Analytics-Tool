@@ -121,7 +121,10 @@ export function StatusPage(): ReactElement {
         <div className="srv-top">
           <MiniPC />
           <div className="srv-state">
-            <span className="row-wrap"><Heartbeat live={live} tick={top?.data?.last_event_at ?? undefined} count={overview.today ?? 0} label={top ? STATE_WORD[top.state] : 'Loading…'} /></span>
+            <span className="row-wrap">
+              <span aria-hidden="true"><Heartbeat live={live} tick={top?.data?.last_event_at ?? undefined} /></span>
+              <span role="status">{top ? STATE_WORD[top.state] : 'Loading…'}</span>
+            </span>
             <span className="muted">{top?.age != null ? `Last event ${ago(top.age)}` : top ? 'No events yet' : 'Checking…'}</span>
           </div>
         </div>

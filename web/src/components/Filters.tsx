@@ -91,6 +91,7 @@ export function FilterBar({ game, state, onChange, context, children, playerGrou
   if (context?.anonymous_events) parts.push(`${number(context.anonymous_events)} event${context.anonymous_events === 1 ? '' : 's'} without a player ID`);
   if (context?.excluded_events) parts.push(`${number(context.excluded_events)} event${context.excluded_events === 1 ? '' : 's'} outside active filters`);
   const offer = !!(context?.excluded_events && hidden);
+  const filtersButton = <button ref={button} type="button" className="btn filters-open" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((o) => !o)}><Ico name="funnel" size={14} /> Filters {counted ? <span className="count">{counted}</span> : null}</button>;
   return (
     <>
       <div className="filter-bar">
@@ -103,9 +104,13 @@ export function FilterBar({ game, state, onChange, context, children, playerGrou
             { value: 'all', label: 'All builds' },
           ]} />
         </div>
-        {playerGroups ? <PlayerGroupPicker game={game} value={state.playerGroup} onChange={(playerGroup) => set({ playerGroup })} /> : null}
-        {children}
-        <button ref={button} type="button" className="btn filters-open" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((o) => !o)}><Ico name="funnel" size={14} /> Filters {counted ? <span className="count">{counted}</span> : null}</button>
+        {playerGroups ? (
+          <div className="filter-actions">
+            <PlayerGroupPicker game={game} value={state.playerGroup} onChange={(playerGroup) => set({ playerGroup })} />
+            {children}
+            {filtersButton}
+          </div>
+        ) : <>{children}{filtersButton}</>}
       </div>
       <div className="filter-chips">
         {playerGroups && state.playerGroup ? <span className="filter-chip" title={groupSummary(state.playerGroup.chips)}><span className="filter-chip-open">{state.playerGroup.name}</span><button type="button" className="filter-chip-x" aria-label="Remove player group filter" onClick={() => { const before = state.playerGroup; set({ playerGroup: undefined }); toast('Removed player group filter', { label: 'Undo', run: () => set({ playerGroup: before }) }, 'info'); }}><Ico name="close" size={11} /></button></span> : null}

@@ -158,6 +158,34 @@ def test_handshake(world):
     )
 
 
+def test_optional_discovery_methods_succeed_without_usage_errors(world):
+    admin, games = world
+    key = make_key(admin, game_ids=[games["first"]["id"]])["secret"]
+    for method, field in (
+        ("resources/list", "resources"),
+        ("resources/templates/list", "resourceTemplates"),
+        ("prompts/list", "prompts"),
+    ):
+        probe = rpc(admin, key, method, ident=2)
+        assert probe.status_code == 200
+        assert probe.json() == {"jsonrpc": "2.0", "id": 2, "result": {field: []}}
+
+    unknown = rpc(admin, key, "unknown/list", ident=3)
+    assert unknown.status_code == 200
+    assert unknown.json() == {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "error": {"code": -32601, "message": "Method not found"},
+    }
+
+    admin.app.state.storage.usage.drain()
+    report = admin.get("/v1/usage", headers=AUTH).json()
+    mcp = next(item for item in report["by_surface"] if item["surface"] == "mcp")
+    assert mcp["count"] == 4
+    failures = [item["failures"] for item in report["failing"] if item["surface"] == "mcp"]
+    assert failures == [{"error": 1}]
+
+
 # ---- keys
 
 

@@ -65,6 +65,7 @@ export const routeNames: Record<string, string> = {
   '/v1/games/{game_id}/cost-settings': 'Game settings · Campaign costs',
   '/v1/games/{game_id}/versions': 'Version data',
   '/v1/games/{game_id}/health': 'Game health',
+  '/v1/health/live': 'Live state across games',
   '/v1/games/{game_id}/health/live': 'Live state',
   '/v1/games/{game_id}/events/live': 'Live events',
   '/v1/games/{game_id}/export': 'Exports · Game export',

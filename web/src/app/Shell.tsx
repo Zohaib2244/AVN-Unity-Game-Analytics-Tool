@@ -4,12 +4,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode } from 'react';
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
 import { IngestMeter } from './IngestMeter';
-import { AccountMenu, AppShell, BellButton, CommandPalette, IconButton, MoreSheet, NotificationList, Page, Popover, SearchButton, ShortcutsDialog, Sidebar, SidebarNav, SingleSelect, TabBar, TopBar, Workspace, type CommandItem, type IconName, type NavGroup } from '@avn/ui';
+import { AccountMenu, AppShell, BellButton, CommandPalette, IconButton, MoreSheet, Page, Popover, SearchButton, ShortcutsDialog, Sidebar, SidebarNav, SingleSelect, TabBar, TopBar, Workspace, type CommandItem, type IconName, type NavGroup } from '@avn/ui';
 import { freshness, refreshAll, requestActivity } from '@/api';
 import { GAME_SECTIONS, PLATFORM_ORDER, ROLE_LABELS, gameGroups, gamePath, iconURL, initials, sameGame, withIcon } from '@/lib/games';
 import { platformLabel, relativeTime } from '@/lib/format';
 import { copyText, useStored } from '@/lib/store';
-import { useNotify } from '@/components/feedback';
+import { NotificationHistory, TransientToast, useNotify } from '@/components/feedback';
 import { BrandMark } from '@/components/BrandMark';
 import { Ico } from '@/components/icons';
 import { useSession } from './session';
@@ -83,6 +83,7 @@ export function Shell({ children }: { children: ReactNode }): ReactElement {
   const [shortcuts, setShortcuts] = useState(false);
   const [sheet, setSheet] = useState(false);
   const [bell, setBell] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(0);
   const [switcher, setSwitcher] = useState(false);
   const [refreshMenu, setRefreshMenu] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -112,7 +113,10 @@ export function Shell({ children }: { children: ReactNode }): ReactElement {
     return () => { window.removeEventListener('offline', off); window.removeEventListener('online', on); };
   }, [refresh, toast]);
 
-  const copyLink = useCallback(async () => { toast((await copyText(location.href)) ? 'Link copied. It opens this same page.' : 'Copy failed: your browser blocked clipboard access.'); }, [toast]);
+  const copyLink = useCallback(async () => {
+    if (await copyText(location.href)) setCopiedLink((previous) => previous + 1);
+    else toast('Copy failed: your browser blocked clipboard access.');
+  }, [toast]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && sheet) {
@@ -218,7 +222,7 @@ export function Shell({ children }: { children: ReactNode }): ReactElement {
       ) : null}
       {game ? (
         <>
-          <button type="button" className="game game-switch" aria-haspopup="listbox" aria-expanded={switcher} title={`${game.name} · ${game.bundle_id}. Switch game`} onClick={(event) => openSwitcher(event.currentTarget)}><span className="g-ic">{mark ? <img src={iconURL(mark)} alt="" width={30} height={30} /> : initials(game.name)}</span><span className="gm"><b>{game.name}</b><small>{game.bundle_id}</small></span><Ico name="chevron" size={14} /></button>
+          <button type="button" className="game game-switch" aria-haspopup="listbox" aria-expanded={switcher} aria-label={`Switch game: ${game.name}`} title={`${game.name} · ${game.bundle_id}. Switch game`} onClick={(event) => openSwitcher(event.currentTarget)}><span className="g-ic" aria-hidden="true">{mark ? <img src={iconURL(mark)} alt="" width={30} height={30} /> : initials(game.name)}</span><span className="gm"><b>{game.name}</b><small>{game.bundle_id}</small></span><Ico name="chevron" className="game-switch-arrow" size={14} /></button>
           <div className={`platforms${variants.length + missing.length < 2 ? ' one' : ''}`} role="group" aria-label="Platform">
             {variants.map((item) => <Link key={item.id} to={gamePath(item, section)} className={item.id === game.id ? 'on' : ''} aria-current={item.id === game.id ? 'page' : undefined} title={item.bundle_id}>{platformLabel(item.platform)}{item.archived_at ? ' · paused' : ''}</Link>)}
             {missing.map((platform) => <Link key={platform} className="add" to="/games/new" search={{ name: game.name, bundle_id: game.bundle_id, platform }} title={`Register the ${platformLabel(platform)} version`}>+ {platformLabel(platform)}</Link>)}
@@ -265,7 +269,8 @@ export function Shell({ children }: { children: ReactNode }): ReactElement {
           <SingleSelect options={[{ value: '0', label: 'Off' }, { value: '1', label: 'Every minute' }, { value: '5', label: 'Every 5 minutes' }, { value: '15', label: 'Every 15 minutes' }]} value={String(auto)} onChange={(value) => { setRefreshMenu(false); setAutoRefresh(Number(value)); }} />
         </Popover>
         <GameSwitcher open={switcher} onClose={() => setSwitcher(false)} anchor={switchAnchor} games={overview.games} current={game} onPick={(next) => navigate({ to: gamePath(next, section) })} onAll={() => navigate({ to: '/' })} onRegister={canManageGames ? () => navigate({ to: '/games/new' }) : undefined} />
-        <Popover position="fixed" open={bell} onClose={() => setBell(false)} anchor={bellButton} width={360}><NotificationList onClose={() => setBell(false)} /></Popover>
+        <Popover position="fixed" open={bell} onClose={() => setBell(false)} anchor={bellButton} width={360}><NotificationHistory onClose={() => setBell(false)} /></Popover>
+        {copiedLink ? <TransientToast key={copiedLink} title="Link copied" kind="ok" onClose={() => setCopiedLink(0)} /> : null}
         <CommandPalette open={palette} onClose={() => setPalette(false)} items={commands} onAsk={nutbot.usable ? (text) => nutbot.ask(text) : undefined} />
         <ShortcutsDialog open={shortcuts} onClose={() => setShortcuts(false)} />
         <NutBotHost />

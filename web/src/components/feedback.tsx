@@ -5,7 +5,7 @@ import { Component, useCallback, useEffect, useRef, useState, type ReactElement,
 import type { UseQueryResult } from '@tanstack/react-query';
 import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
-import { Button, ConfirmDelete, Definition, DialogShell, Icon, TOAST_MS, useToast, type ToastKind } from '@avn/ui';
+import { Button, ConfirmDelete, Definition, DialogShell, Icon, NotificationList, TOAST_MS, useToast, type ToastKind } from '@avn/ui';
 import { archiveReadState, errorMessage, errorStatus, isAbort, read, readsDays, slowLoadMessage, usualWait } from '@/api';
 import { Ico } from './icons';
 import { useSheet } from './pageFrame';
@@ -139,11 +139,10 @@ export function useNotify() {
 }
 
 /**
- * A prompt shown as a toast but not kept in the notification history (the bell): an offer that means
- * nothing later, such as Continue where you left off. Drawn in the shared toast stack with its look;
- * it goes after the usual time (held while the pointer or focus is on it), on its action or on Dismiss.
+ * Short-lived feedback such as copying a link or offering to continue where you left off.
+ * Uses the shared toast stack. The timer pauses while the toast is hovered or focused.
  */
-export function TransientToast({ title, detail, action, onClose }: { title: string; detail?: string; action: ToastAction; onClose: () => void }): ReactElement | null {
+export function TransientToast({ title, detail, action, onClose, kind = 'info' }: { title: string; detail?: string; action?: ToastAction; onClose: () => void; kind?: 'info' | 'ok' }): ReactElement | null {
   const [host, setHost] = useState<Element | null>(null);
   const [held, setHeld] = useState(false);
   const close = useRef(onClose);
@@ -151,18 +150,29 @@ export function TransientToast({ title, detail, action, onClose }: { title: stri
   useEffect(() => { setHost(document.querySelector('.toasts')); }, []);
   useEffect(() => {
     if (held) return undefined;
-    const timer = setTimeout(() => close.current(), TOAST_MS.info);
+    const timer = setTimeout(() => close.current(), TOAST_MS[kind]);
     return () => clearTimeout(timer);
-  }, [held]);
+  }, [held, kind]);
   if (!host) return null;
   return createPortal(
-    <motion.div className="toast info transient-toast" role="status" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }}
+    <motion.div className={`toast ${kind} transient-toast`} role="status" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }}
       onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)} onFocus={() => setHeld(true)} onBlur={() => setHeld(false)}>
-      <span className="t-i"><Icon name="info" /></span>
-      <div className="t-b"><b>{title}</b>{detail ? <span className="m">{detail}</span> : null}<button type="button" className="t-a" onClick={() => { action.run(); close.current(); }}>{action.label}</button></div>
+      <span className="t-i"><Icon name={kind === 'ok' ? 'check' : 'info'} /></span>
+      <div className="t-b"><b>{title}</b>{detail ? <span className="m">{detail}</span> : null}{action ? <button type="button" className="t-a" onClick={() => { action.run(); close.current(); }}>{action.label}</button> : null}</div>
       <button type="button" className="t-x" aria-label="Dismiss" onClick={() => close.current()}><Icon name="x" /></button>
     </motion.div>,
     host,
+  );
+}
+
+export function NotificationHistory({ onClose }: { onClose: () => void }): ReactElement {
+  const { notifications } = useToast();
+  if (notifications.length) return <NotificationList onClose={onClose} />;
+  return (
+    <>
+      <div className="pop-head"><b>Notifications</b><Button size="sm" variant="ghost" onClick={onClose}>Close</Button></div>
+      <div className="cmdk-empty">No notifications</div>
+    </>
   );
 }
 

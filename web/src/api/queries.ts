@@ -50,7 +50,7 @@ export function backgroundRead(client: QueryClient, key: QueryKey): boolean {
 }
 
 /** The query function of a read; marks the polled repeats with BACKGROUND_HEADER. `always` marks every
- * fetch: reads made per list item (each game's live state) or on every page load (the account), which
+ * fetch: reads made automatically for live states or on every page load (the account), which
  * are never something the person chose to look at. */
 export function readFn<T>(path: string, body?: unknown, always = false) {
   return ({ client, queryKey, signal }: QueryFunctionContext): Promise<T> => {

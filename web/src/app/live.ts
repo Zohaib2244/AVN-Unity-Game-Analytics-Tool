@@ -1,10 +1,7 @@
-// What is arriving now, for every game of the workspace: the same light read the sidebar chip uses
-// (`health/live`), asked again every 30 seconds while the tab is open, and its "how long ago" counted on the
-// screen's own clock in between. One place, so a card, the status page and the sidebar always use the same words.
+// The workspace's live states in one read every 30 seconds, with event ages updated locally in between.
 import { useEffect, useState } from 'react';
-import { useQueries } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { readFn, readKey } from '@/api/queries';
-import { gameURL } from '@/lib/games';
 import type { Game, IngestMeterData } from '@/lib/types';
 import { meterState, type MeterState } from '@/app/IngestMeter';
 
@@ -15,17 +12,20 @@ export type Live = { state: MeterState; age: number | null; data: IngestMeterDat
 export function useLive(games: Array<Pick<Game, 'id'>>): Map<string, Live> {
   const [, tick] = useState(0);
   useEffect(() => { const timer = setInterval(() => tick((count) => count + 1), 5000); return () => clearInterval(timer); }, []);
-  const results = useQueries({
-    queries: games.map((game) => {
-      const path = `${gameURL(game)}/health/live`;
-      return { queryKey: readKey(path), queryFn: readFn<IngestMeterData>(path, undefined, true), refetchInterval: POLL_MS, staleTime: POLL_MS / 2 };
-    }),
+  const ids = games.map((game) => game.id).sort();
+  const params = new URLSearchParams(ids.map((id) => ['games', id]));
+  const path = `/v1/health/live?${params}`;
+  const result = useQuery({
+    queryKey: readKey(path),
+    queryFn: readFn<Record<string, IngestMeterData>>(path, undefined, true),
+    enabled: ids.length > 0,
+    refetchInterval: POLL_MS,
+    staleTime: POLL_MS / 2,
   });
   const live = new Map<string, Live>();
-  games.forEach((game, index) => {
-    const result = results[index];
-    const data = result?.data;
-    const age = data?.last_event_at ? (Date.parse(data.now) - Date.parse(data.last_event_at)) / 1000 + Math.max(0, (Date.now() - (result?.dataUpdatedAt ?? Date.now())) / 1000) : null;
+  games.forEach((game) => {
+    const data = result.data?.[game.id];
+    const age = data?.last_event_at ? (Date.parse(data.now) - Date.parse(data.last_event_at)) / 1000 + Math.max(0, (Date.now() - result.dataUpdatedAt) / 1000) : null;
     live.set(game.id, { state: data ? meterState(age) : 'empty', age, data });
   });
   return live;

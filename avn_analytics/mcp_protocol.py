@@ -13,12 +13,8 @@ def handle(payload, *, tools, call, name, version="1", instructions=""):
     """
     method, ident = payload.get("method"), payload.get("id")
 
-    def reply(result=None, error=None):
-        if error:
-            body = {"jsonrpc": "2.0", "id": ident, "error": {"code": -32000, "message": error}}
-        else:
-            body = {"jsonrpc": "2.0", "id": ident, "result": result}
-        return 200, body
+    def reply(result):
+        return 200, {"jsonrpc": "2.0", "id": ident, "result": result}
 
     if method == "initialize":
         asked = (payload.get("params") or {}).get("protocolVersion") or "2025-06-18"
@@ -30,14 +26,24 @@ def handle(payload, *, tools, call, name, version="1", instructions=""):
         if instructions:
             result["instructions"] = instructions
         return reply(result)
-    if (method or "").startswith("notifications/"):
+    if isinstance(method, str) and method.startswith("notifications/"):
         return 202, None
     if method == "ping":
         return reply({})
     if method == "tools/list":
         return reply({"tools": tools})
+    if method == "resources/list":
+        return reply({"resources": []})
+    if method == "resources/templates/list":
+        return reply({"resourceTemplates": []})
+    if method == "prompts/list":
+        return reply({"prompts": []})
     if method == "tools/call":
         params = payload.get("params") or {}
         text, error = call(params.get("name"), params.get("arguments") or {})
         return reply({"content": [{"type": "text", "text": text}], "isError": error})
-    return reply(error=f"Unknown method {method}")
+    return 200, {
+        "jsonrpc": "2.0",
+        "id": ident,
+        "error": {"code": -32601, "message": "Method not found"},
+    }

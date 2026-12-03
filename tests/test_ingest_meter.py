@@ -2,8 +2,9 @@
 
 from datetime import UTC, datetime, timedelta
 
+from test_backend import ADMIN_EMAIL, AUTH, GAME, event, register, send
 from test_backend import backend as backend
-from test_backend import event, register, send
+from test_backend import team as team
 
 from avn_analytics import ingest_meter
 
@@ -61,3 +62,49 @@ def test_older_events_are_not_now_but_still_the_last_event(backend):
     assert data["last_event_at"] is not None
     assert data["recent_events"] == 0 and data["players_now"] == 0
     assert data["events_24h"] == 1  # still inside the last 24 hours
+
+
+def test_batch_returns_the_per_game_answer_only_for_visible_games(team, monkeypatch):
+    client, as_user, _ = team
+    admin = as_user(ADMIN_EMAIL)
+    workspace = client.get("/v1/workspaces", headers=admin).json()[0]["id"]
+    ids = []
+    for index in range(3):
+        game = {**GAME, "bundle_id": f"com.avn.meter{index}", "workspace_id": workspace}
+        response = client.post("/v1/games", headers=admin, json=game)
+        assert response.status_code == 201
+        ids.append(response.json()["id"])
+    first, second, hidden = ids
+    member = {"email": "reader@example.test", "role": "member", "workspace_id": workspace}
+    assert (
+        client.post(
+            "/v1/team", headers=admin, json={**member, "game_ids": [first, second]}
+        ).status_code
+        == 201
+    )
+    reader = as_user(member["email"])
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 2, 12, tzinfo=tz)
+
+    monkeypatch.setattr(ingest_meter, "datetime", FixedClock)
+    expected = {}
+    for game_id in (first, second):
+        response = client.get(f"/v1/games/{game_id}/health/live", headers=reader)
+        assert response.status_code == 200
+        expected[game_id] = response.json()
+    assert client.get(f"/v1/games/{hidden}/health/live", headers=reader).status_code == 404
+    params = {"games": ids}
+    assert client.get("/v1/health/live", params=params).status_code == 401
+    batch = client.get("/v1/health/live", headers=reader, params=params)
+    assert batch.status_code == 200
+    assert batch.json() == expected
+
+
+def test_batch_rejects_more_than_100_game_ids(backend):
+    admin, _, _ = backend
+    game = register(admin)
+    answer = admin.get("/v1/health/live", headers=AUTH, params={"games": [game["id"]] * 101})
+    assert answer.status_code == 400

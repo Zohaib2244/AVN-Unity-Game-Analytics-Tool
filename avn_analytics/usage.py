@@ -61,6 +61,7 @@ BACKGROUND = "background"
 ALWAYS_BACKGROUND = frozenset(
     {
         "/v1/me",
+        "/v1/health/live",
         "/v1/games/{game_id}/health/live",
         "/v1/games/{game_id}/icon",
     }
