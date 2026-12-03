@@ -1,11 +1,11 @@
 // The ad widgets, one set for the Ads page (the whole game) and a player's summary (one player):
 // Ad states per format, Revenue with a "By" switch, revenue per day, and Failures and blocks, whose
 // rows open that failure's own page in place of the list. Same columns, same words, same behaviour on both.
-import { useMemo, useRef, useState, type ReactElement } from 'react';
+import { useMemo, useState, type ReactElement } from 'react';
 import { Link } from '@tanstack/react-router';
-import { Popover, SingleSelect } from '@avn/ui';
 import { useRead } from '@/api';
 import { Ico } from '@/components/icons';
+import { Pick } from '@/components/Pick';
 import { QueryRegion, Skeleton } from '@/components/feedback';
 import { DayBars } from '@/components/DayBars';
 import { Share } from '@/components/Share';
@@ -25,21 +25,6 @@ const NO_REASON = '(no reason sent)';
 
 export const adPath = (scope: AdScope, what: string, extra = ''): string =>
   `${gameURL(scope.game)}/insights/ads/${what}?${scope.query}${scope.player ? `&player=${encodeURIComponent(scope.player)}` : ''}${extra}`;
-
-/** A "Label: value" button that opens the shared single-choice list. */
-function Pick<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: Array<{ value: T; label: string }>; onChange: (value: T) => void }): ReactElement {
-  const [open, setOpen] = useState(false);
-  const button = useRef<HTMLButtonElement>(null);
-  const current = options.find((item) => item.value === value)?.label ?? value;
-  return (
-    <>
-      <button ref={button} type="button" className="select" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen((o) => !o)}><span>{label}: {current}</span><Ico name="chevron" size={12} /></button>
-      <Popover position="fixed" open={open} onClose={() => setOpen(false)} anchor={button} width={220}>
-        <SingleSelect options={options} value={value} onChange={(next) => { setOpen(false); onChange(next); }} />
-      </Popover>
-    </>
-  );
-}
 
 const MUTED = <span className="muted">—</span>;
 

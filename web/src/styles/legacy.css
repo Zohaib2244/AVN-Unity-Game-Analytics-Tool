@@ -165,7 +165,6 @@ code{background:var(--bg-nested);border:1px solid var(--border);border-radius:5p
 .pill{font-family:var(--font-label);font-size:var(--fs-micro);letter-spacing:.1em;text-transform:uppercase;padding:3px 8px;border-radius:5px;border:1.5px solid var(--border);color:var(--text-muted);display:inline-flex;align-items:center;gap:4px}
 .pill.good{border-color:var(--status-up);color:var(--status-up-text)}
 .pill.bad{border-color:var(--status-down);color:var(--status-down-text)}
-.game-select{max-width:320px}
 .row-title{display:flex;align-items:center;gap:12px}
 .row-title .game-avatar{width:32px;height:32px;font-size:var(--fs-md);border-radius:8px}
 .heading-actions .button{margin-top:0}
@@ -334,7 +333,6 @@ h1{font-size:1.6rem}
 .form-panel{padding:20px}
 .field-row{grid-template-columns:1fr;gap:0}
 .panel-header,.panel-body{padding:16px}
-.game-select{max-width:100%}
 .dictionary-entry dl{grid-template-columns:1fr}
 .dictionary-entry dd{margin-bottom:8px}
 .range-input,.range-body input.range-input{min-width:0;width:100%}

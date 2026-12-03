@@ -16,6 +16,8 @@ export const initials = (name: string): string => name.slice(0, 2).toUpperCase()
 export type GameGroup = {
   name: string; variants: Game[]; primary: Game; events: number; dau_today: number; dau_yesterday: number;
   last_event: string | null; archived: boolean; created_at: string; notes: string;
+  /** What the platform variants' files take on disk together. */
+  storage_bytes: number;
 };
 export function gameGroups(games: Game[]): GameGroup[] {
   const groups: Array<{ variants: Game[] }> = [];
@@ -36,6 +38,7 @@ export function gameGroups(games: Game[]): GameGroup[] {
       archived: !live.length,
       created_at: variants.map((item) => item.created_at).sort()[0]!,
       notes: variants.find((item) => item.notes)?.notes || '',
+      storage_bytes: variants.reduce((sum, item) => sum + (item.storage_bytes || 0), 0),
     };
   });
 }

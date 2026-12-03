@@ -13,18 +13,28 @@ import { displayDate, fileSize, number, platformLabel } from '@/lib/format';
 import { Empty, Heading, LoadError, Metric, useNotify } from '@/components/feedback';
 import { GameAvatar } from '@/components/GameAvatar';
 import { Ico } from '@/components/icons';
+import { Pick } from '@/components/Pick';
 import { gameName, useDatabaseHealth, warningLines, type WarningLine } from './status/model';
 
 export type HomeFilter = 'active' | 'archived' | 'all';
-export type HomeSort = 'recent' | 'name' | 'events' | 'newest';
+export type HomeSort = 'recent' | 'name' | 'events' | 'size' | 'newest';
 export type HomeListState = { query: string; filter: HomeFilter; sort: HomeSort };
 
 const SORTERS: Record<HomeSort, (a: GameGroup, b: GameGroup) => number> = {
   newest: (a, b) => b.created_at.localeCompare(a.created_at),
   name: (a, b) => a.name.localeCompare(b.name),
   events: (a, b) => b.events - a.events,
+  size: (a, b) => b.storage_bytes - a.storage_bytes,
   recent: (a, b) => (b.last_event || '').localeCompare(a.last_event || ''),
 };
+
+const SORT_OPTIONS: Array<{ value: HomeSort; label: string }> = [
+  { value: 'recent', label: 'Latest activity' },
+  { value: 'name', label: 'Name A–Z' },
+  { value: 'events', label: 'Most events' },
+  { value: 'size', label: 'Largest on disk' },
+  { value: 'newest', label: 'Newest first' },
+];
 
 /** The groups the list shows for a search, an Active / Archived / All filter and a sort (pure). */
 export function homeList(all: GameGroup[], state: HomeListState): GameGroup[] {
@@ -103,7 +113,7 @@ export function HomePage(): ReactElement {
           <div className="range-modes" role="group" aria-label="Show">{filters.map(([key, label]) => <button key={key} type="button" aria-pressed={state.filter === key} onClick={() => setState({ ...state, filter: key })}>{label}</button>)}</div>
           {/* Without a first answer the warning chips can't show; say so rather than show nothing. A later failure keeps the last answer. */}
           {me.is_admin && health.isError && !health.data ? <span className="muted games-health-unknown" role="status" title={errorMessage(health.error)}>Database health unknown</span> : null}
-          <div className="game-select"><label htmlFor="game-sort">Sort</label><select id="game-sort" value={state.sort} onChange={(event) => setState({ ...state, sort: event.target.value as HomeSort })}><option value="recent">Latest activity</option><option value="name">Name A–Z</option><option value="events">Most events</option><option value="newest">Newest first</option></select></div>
+          <Pick<HomeSort> label="Sort" value={state.sort} options={SORT_OPTIONS} onChange={(sort) => setState({ ...state, sort })} />
         </div>
       ) : null}
       <div id="game-results">

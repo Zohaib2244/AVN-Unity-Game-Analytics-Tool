@@ -1108,8 +1108,6 @@ body .pop > .pop-scroll, body .pop .display-pop-body { min-height: 0; }
 
 /* Games: the sort sits on the toolbar's line, label beside its select. */
 .games-toolbar { align-items: center; }
-.games-toolbar .game-select { display: flex; align-items: center; gap: 8px; }
-.games-toolbar .game-select label { margin: 0; }
 
 /* Raw events: one toolbar line (Highlights, Display, navigation); the rule editor opens on its own line below it. */
 .param-bar { align-items: center; }
@@ -1159,7 +1157,7 @@ body .pop > .pop-scroll, body .pop .display-pop-body { min-height: 0; }
 .player-id { display: inline-flex; align-items: center; gap: 4px; }
 .player-id .btn, .player-id button { opacity: .45; transition: opacity .15s; }
 .player-row:hover .player-id button, .player-row:focus-within .player-id button, .player-id button:focus-visible, .player-id button.copy-done { opacity: 1; }
-.filter-bar .segmented, .panel-header .search, .toolbar .search, .players-head .fresh, .toolbar .game-select select { height: 34px; min-height: 34px; box-sizing: border-box; }
+.filter-bar .segmented, .panel-header .search, .toolbar .search, .players-head .fresh { height: 34px; min-height: 34px; box-sizing: border-box; }
 .panel-header .search input, .toolbar .search input { height: 100%; min-height: 0; padding-block: 0; }
 /* Levels: every heat cell has the same parts in the same places; the count slot keeps its width when empty. */
 .heat-cell .heat-n { min-width: 34px; text-align: right; }

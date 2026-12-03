@@ -5,9 +5,9 @@ import { homeList, initialHomeFilter } from './Home';
 
 const game = (over: Partial<Game>): Game => ({ id: over.bundle_id || 'g', name: 'Game', bundle_id: 'com.x', platform: 'android', created_at: '2024-01-01T00:00:00Z', ...over });
 const all = gameGroups([
-  game({ name: 'Alpha', bundle_id: 'com.a', events: 10, last_event: '2024-03-01T00:00:00Z', created_at: '2024-01-01T00:00:00Z', notes: 'Store link pending' }),
-  game({ name: 'Beta', bundle_id: 'com.b', events: 300, last_event: '2024-02-01T00:00:00Z', created_at: '2024-02-01T00:00:00Z' }),
-  game({ name: 'Charlie', bundle_id: 'com.c', events: 50, last_event: null, created_at: '2024-03-01T00:00:00Z', archived_at: '2024-03-02T00:00:00Z' }),
+  game({ name: 'Alpha', bundle_id: 'com.a', events: 10, storage_bytes: 900, last_event: '2024-03-01T00:00:00Z', created_at: '2024-01-01T00:00:00Z', notes: 'Store link pending' }),
+  game({ name: 'Beta', bundle_id: 'com.b', events: 300, storage_bytes: 100, last_event: '2024-02-01T00:00:00Z', created_at: '2024-02-01T00:00:00Z' }),
+  game({ name: 'Charlie', bundle_id: 'com.c', events: 50, storage_bytes: 400, last_event: null, created_at: '2024-03-01T00:00:00Z', archived_at: '2024-03-02T00:00:00Z' }),
 ]);
 const names = (groups: ReturnType<typeof homeList>) => groups.map((group) => group.name);
 
@@ -28,6 +28,7 @@ describe('homeList', () => {
     expect(names(homeList(all, { query: '', filter: 'all', sort: 'recent' }))).toEqual(['Alpha', 'Beta', 'Charlie']);
     expect(names(homeList(all, { query: '', filter: 'all', sort: 'events' }))).toEqual(['Beta', 'Charlie', 'Alpha']);
     expect(names(homeList(all, { query: '', filter: 'all', sort: 'newest' }))).toEqual(['Charlie', 'Beta', 'Alpha']);
+    expect(names(homeList(all, { query: '', filter: 'all', sort: 'size' }))).toEqual(['Alpha', 'Charlie', 'Beta']);
   });
 
   it('opens on All when every game is archived', () => {
