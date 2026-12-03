@@ -409,6 +409,8 @@ def members(storage, game_id, chips):
                     rolled = replace(insights_rolled(source), table="chip_activity")
                     tests = []
                     bindings = [*args, first, last]
+                    from .history import require_lifetime
+
                     for item in found:
                         can_roll = item.get("aggregate") in (
                             "count",
@@ -417,6 +419,8 @@ def members(storage, game_id, chips):
                             "first_seen",
                             "last_seen",
                         ) and not (item.get("tests") or item.get("rule"))
+                        if not can_roll and not segments.summarised([item], source):
+                            require_lifetime(connection)
                         test, values = segments.clause(
                             item, rolled if can_roll else source, rolled=can_roll
                         )
@@ -430,6 +434,9 @@ def members(storage, game_id, chips):
                         bindings,
                     )
                     return frozenset(row[0] for row in rows)
+                from .history import require_lifetime
+
+                require_lifetime(connection)
                 sql, args = where(first, last, {"segments": found}, source=source)
                 rows = connection.execute(
                     f"SELECT DISTINCT {source.player} FROM {source.table} "
@@ -558,6 +565,9 @@ def player_values(storage, game_id, players):
     with storage.connect(storage.game_path(game_id)) as connection:
         rows = _kept_player_values(storage, connection, players, marks)
         if rows is None:
+            from .history import require_lifetime
+
+            require_lifetime(connection)
             source = read_source(storage, connection)
             table, player, param = source.table, source.player, source.param
             rows = connection.execute(

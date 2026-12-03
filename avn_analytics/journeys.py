@@ -221,10 +221,16 @@ SNAPSHOT_EVENTS = {"device": "DEVICE_ANALYSIS"}
 
 def player_story(storage, game_id, player, start, end, show_hidden=False):
     """One player's events as chapters (sessions) of readable lines, plus a few totals."""
+    from . import event_archive, insights
+
     storage.get_game(game_id)
     labeler = stories.Labeler(_definitions(storage, game_id))
     with storage.connect(storage.game_path(game_id)) as connection:
+        staged, archive_note = event_archive.stage(storage, connection, game_id, player=player)
         source = read_source(storage, connection)
+        if staged:
+            source = insights.facts_source(connection)
+            event_archive.expose_facts(connection)
         condition, args = where(start, end, source=source)
         table, value = source.table, source.envelope
         rows = connection.execute(
@@ -292,6 +298,7 @@ def player_story(storage, game_id, player, start, end, show_hidden=False):
     reached = max((s["last_level"] for s in levels), default=None)
     return {
         "player": player,
+        **({"archive_note": archive_note} if archive_note else {}),
         "events": len(shown),
         "sessions": len(chapters),
         "first_seen": shown[0]["client_ts"] if shown else None,
@@ -338,6 +345,9 @@ def _player_flows(storage, game_id, start, end, query):
         storage.connect(storage.game_path(game_id)) as connection,
         summaries.reading(connection, lambda: read_source(storage, connection)) as source,
     ):
+        from . import history
+
+        start = history.clip(connection, start, end, query.get("filters"))
         condition, args = where(start, end, query.get("filters"), source=source)
         usage.mark("facts" if source.facts else "raw")
         total = connection.execute(

@@ -822,12 +822,22 @@ Analysis guide
             ):
                 raise ToolError("You can't look at that game.")
             usage.note(game_id=str(game_id))
-            result = bounded.answer(
-                self.settings,
-                name,
-                arguments,
-                run.defaults,
-                lambda chosen: handler(run, str(game_id), chosen),
+            from . import history
+
+            bounds = (
+                history.for_game(self.storage, str(game_id))
+                if bounded.freeform(name, arguments)
+                else None
+            )
+            result = history.answer(
+                lambda: bounded.answer(
+                    self.settings,
+                    name,
+                    arguments,
+                    run.defaults,
+                    lambda chosen: handler(run, str(game_id), chosen),
+                    history_bounds=bounds,
+                )
             )
             writes = name in WRITING_TOOLS
             if not writes:

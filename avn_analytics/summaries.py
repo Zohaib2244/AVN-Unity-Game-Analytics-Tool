@@ -95,6 +95,7 @@ class Summary:
             stale=0,
             facts_installed_at=facts.get("installed_at"),
             facts_ready_at=facts.get("ready_at"),
+            archive_replay=0,
         )
 
     def _create(self, connection, facts):
@@ -106,7 +107,7 @@ class Summary:
         for statement in analytics._statements(self.ddl):
             connection.execute(statement)
         for action, trigger in zip(("DELETE", "UPDATE"), self.triggers, strict=True):
-            connection.execute(f"""CREATE TRIGGER {trigger} AFTER {action} ON {analytics.TABLE}
+            connection.execute(f"""CREATE TRIGGER {trigger} AFTER {action} ON main.{analytics.TABLE}
                 BEGIN
                     INSERT INTO {self.meta_table} (key, value) VALUES ('stale', '1')
                     ON CONFLICT(key) DO UPDATE SET value='1';
@@ -120,6 +121,8 @@ class Summary:
         analytics._begin(connection)
         meta = self._meta(connection)
         if not meta and not any(analytics._exists(connection, table) for table in self.tables):
+            if analytics.archived_fact_id(connection):
+                return  # A new summary needs the archived history just as a rebuild does.
             self._create(connection, analytics.read_meta(connection))
         elif "facts_ready_at" not in meta and self._has_schema(connection, meta):
             facts = analytics.read_meta(connection)
@@ -162,16 +165,23 @@ class Summary:
                 return through
 
     def _refresh_chunk(self, connection, limit):
+        from .archive_rebuild import overlay
+
         facts = analytics.read_meta(connection)
         if facts.get("ready") != "1":
             return None, 0
         meta = self._meta(connection)
         has_schema = self._has_schema(connection, meta)
+        replay = overlay(connection)
+        if meta.get("archive_replay") == "1" and not replay:
+            analytics._require_full_history(connection)
         if has_schema and self._usable(meta, facts):
             through = int(meta.get("through") or 0)
             if "facts_ready_at" not in meta:
                 self._set(connection, facts_ready_at=facts.get("ready_at"))
         else:
+            if not replay:
+                analytics._require_full_history(connection)
             if not limit:
                 return None, 0
             if meta and meta.get("stale") != "1":
@@ -184,20 +194,28 @@ class Summary:
             else:
                 self._create(connection, facts)
             through = 0
+            if replay:
+                self._set(connection, archive_replay=1)
         upper = min(_newest(connection), through + limit)
         if upper <= through:
             return through, 0
         self.add(connection, through, upper)
         if self.redo is not None:
             self.redo(connection, through, upper)
-        self._set(connection, through=upper)
+        self._set(
+            connection,
+            through=upper,
+            archive_replay=int(replay and upper < analytics.archived_fact_id(connection)),
+        )
         return upper, upper - through
 
     def current(self, connection):
         """The usable cursor, or None. Call inside the snapshot that reads the rows."""
         meta = self._meta(connection)
-        if not self._has_schema(connection, meta) or not self._usable(
-            meta, analytics.read_meta(connection)
+        if (
+            meta.get("archive_replay") == "1"
+            or not self._has_schema(connection, meta)
+            or not self._usable(meta, analytics.read_meta(connection))
         ):
             return None
         return int(meta.get("through") or 0)
@@ -214,7 +232,7 @@ class Summary:
             with storage.connect(storage.game_path(game_id)) as connection:
                 connection.isolation_level = None
                 self.refresh(connection)
-        except sqlite3.OperationalError as error:
+        except (sqlite3.OperationalError, analytics.RestoreRequired) as error:
             log.info("%s not refreshed for %s: %s", self.job or self.name, game_id, error)
 
     def behind(self, connection):
@@ -224,8 +242,13 @@ class Summary:
 
     def catch_up(self, connection, max_rows=WORKER_ROWS, *, threshold=CATCH_UP_ROWS, stop=None):
         """Take a worker turn for a backlog above the threshold."""
-        if not analytics.facts_ready(connection) or self.behind(connection) <= threshold:
+        if not analytics.facts_ready(connection):
             return False
+        with self.read(connection) as through:
+            if through is None:
+                analytics._require_full_history(connection)
+            if _newest(connection) - (through or 0) <= threshold:
+                return False
         self.refresh(connection, max_rows=max_rows, stop=stop)
         return True
 
@@ -251,7 +274,7 @@ def _clear_table(connection, table, limit):
 
 
 def _newest(connection):
-    return connection.execute(f"SELECT coalesce(max(id), 0) FROM {analytics.TABLE}").fetchone()[0]
+    return connection.execute(f"SELECT {analytics.fact_id_floor()}").fetchone()[0]
 
 
 @contextmanager
@@ -290,7 +313,7 @@ TURN_SECONDS = 5.0  # a worker turn on summaries; every chunk inside it is its o
 _turn = 0  # which summary goes first next time, so one long rebuild can't starve the others
 
 
-def catch_up(connection, set_job, seconds=TURN_SECONDS):
+def catch_up(connection, set_job, seconds=TURN_SECONDS, *, report_problem=None):
     """Give one backlogged summary this game's worker turn, taking summaries in turn.
 
     A summary whose catch-up raises is logged and skipped so the others still get turns; an
@@ -316,6 +339,11 @@ def catch_up(connection, set_job, seconds=TURN_SECONDS):
         set_job(module.SUMMARY.job or module.SUMMARY.name)
         try:
             worked = module.catch_up(connection, stop=stop)
+        except analytics.RestoreRequired as error:
+            if report_problem:
+                report_problem(module.SUMMARY.name, str(error))
+            log.debug("Summary %s is waiting for archived facts", module.SUMMARY.name)
+            worked = False
         except sqlite3.OperationalError as error:
             if str(error) == "interrupted":
                 raise

@@ -34,7 +34,7 @@ const joinClass = (...names: Array<string | false | null | undefined>): string =
 const quickLabel = (item: { name: string }, key: string, value: unknown): string => (key === 'STATE' ? `${eventLabel(item.name)} · ${String(value)}` : `${eventLabel(item.name)} · ${key} ${chipValue(value)}`);
 
 /** The events of the range for one player, page by page; the same snapshot throughout, so counts stay steady. */
-type Journey = { events: JourneyEvent[]; complete: boolean; failure: string; states: Record<string, SessionSummary> };
+type Journey = { events: JourneyEvent[]; complete: boolean; failure: string; states: Record<string, SessionSummary>; archiveNote?: string };
 function useJourney(base: string, player: string, range: DayRange, tzOffset: number, attempt: number): Journey {
   const [state, setState] = useState<Journey>({ events: [], complete: false, failure: '', states: {} });
   useEffect(() => {
@@ -42,6 +42,7 @@ function useJourney(base: string, player: string, range: DayRange, tzOffset: num
     const events: JourneyEvent[] = [];
     let states: Record<string, SessionSummary> = {};
     let snapshot: number | string | null = null;
+    let archiveNote: string | undefined;
     let more = true;
     let shownAt = 0;
     setState({ events: [], complete: false, failure: '', states: {} });
@@ -50,14 +51,23 @@ function useJourney(base: string, player: string, range: DayRange, tzOffset: num
         while (more && !cancelled) {
           const params = new URLSearchParams({ start: range.from, end: range.to, player, offset: String(events.length), tz_offset: String(tzOffset) });
           if (snapshot != null) params.set('snapshot', String(snapshot));
+          if (archiveNote) params.set('recent_only', 'true');
           const page = await read<JourneyPage>(`${base}/insights/journey?${params}`);
           if (cancelled) return;
           snapshot = page.snapshot;
+          if (!archiveNote && page.archive_note) {
+            archiveNote = page.archive_note;
+            if (events.length) {
+              events.length = 0;
+              states = {};
+              continue;
+            }
+          }
           for (const event of page.events) events.push(event);
           states = page.sessions ?? states;
           more = page.truncated && page.events.length > 0;
           // A long timeline is shown a few times a second, not on every page: each show rebuilds the sessions.
-          if (!more || Date.now() - shownAt > 600) { shownAt = Date.now(); setState({ events: events.slice(), complete: !more, failure: '', states }); }
+          if (!more || Date.now() - shownAt > 600) { shownAt = Date.now(); setState({ events: events.slice(), complete: !more, failure: '', states, archiveNote }); }
         }
       } catch (error) {
         if (!cancelled && !isAbort(error)) setState((previous) => ({ ...previous, events: events.slice(), failure: `${errorMessage(error, 'The timeline could not load.')} · ${number(events.length)} events loaded; counts are incomplete. Reopen Raw events to retry.` }));
@@ -75,7 +85,7 @@ export function RawTimeline({ game, player, range, timezone, view, onView }: Raw
   const base = gameURL(game);
   const [attempt, setAttempt] = useState(0);
   const journey = useJourney(base, player, range, timezoneOffset({ timezone }), attempt);
-  const { events, complete, failure, states } = journey;
+  const { events, complete, failure, states, archiveNote } = journey;
   const sessions = useMemo(() => timelineSessions(events), [events]);
   const items = useMemo(() => sessions.flatMap((session) => session.items), [sessions]);
   const catalog = useMemo(() => buildCatalog(events), [events]);
@@ -558,6 +568,7 @@ export function RawTimeline({ game, player, range, timezone, view, onView }: Raw
             </div>
           </div>
           {failure && !analysis ? <p className="help panel-body error" role="alert">{failure}</p> : null}
+          {archiveNote ? <p className="help panel-body" role="status">{archiveNote}</p> : null}
           {analysis ? (
             <EventAnalysis events={items} session={shownSession} complete={complete} failure={failure} timezone={timezone} onJump={jumpFromAnalysis} onHighlight={highlightFromAnalysis} onRetry={() => setAttempt((count) => count + 1)} />
           ) : (

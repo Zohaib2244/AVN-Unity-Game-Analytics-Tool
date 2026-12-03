@@ -167,6 +167,10 @@ counts and sums, see below). `summaries.py` owns their lifecycle.
    before replaying facts. Use the optional `reset(connection, limit)` for extra cleanup beyond
    the listed tables. It returns the number of rows removed, at most `limit`, and returns zero
    when finished. Existing event and activity totals adopt the new metadata in place.
+   [Raw retention](database-health.md#raw-event-retention) preserves a usable cursor only
+   after verifying that the summary already counted every archived fact. The worker rebuilds
+   summaries in bounded turns using verified archive parts staged in SQLite. A facts layout
+   migration for an archived game waits for an offline full-history restore.
 4. Use `with SUMMARY.read(connection) as through:` to read both the kept rows and facts with
    `id > through` in one snapshot. If eligibility itself depends on database state, use
    `summaries.reading(connection, cursor)` with a callback that checks eligibility and returns

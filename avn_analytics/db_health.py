@@ -9,7 +9,7 @@ from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from . import analytics, materialize, summaries
+from . import analytics, materialize, retention, summaries
 from .models import timestamp
 
 HISTORY_DAYS = 7
@@ -140,7 +140,18 @@ def _measure(connection, day):
     facts, rate = _fact_rate(connection)
     lag = _lag(connection)
     try:
-        received, per_day = _arrivals(connection, day, oldest)
+        # The accepted tally still covers days whose raw events have been archived.
+        if analytics.archived_fact_id(connection):
+            archived_oldest = connection.execute(
+                "SELECT min(min_server) FROM retention_parts WHERE deleted>0"
+            ).fetchone()[0]
+            if archived_oldest:
+                oldest_for_tally = min(oldest or archived_oldest, archived_oldest)
+            else:
+                oldest_for_tally = oldest
+        else:
+            oldest_for_tally = oldest
+        received, per_day = _arrivals(connection, day, oldest_for_tally)
     except sqlite3.OperationalError as error:
         # The number of tally groups depends on what clients send. Keep the index-only
         # measurements if the tally alone spent this turn's budget.
@@ -258,7 +269,7 @@ def _growth(history):
     # One observation per UTC day. A first sample just before midnight should still
     # count as a day, rather than projecting a few minutes of change across 24 hours.
     days = (date.fromisoformat(last["date"]) - date.fromisoformat(first["date"])).days
-    return (last["bytes"] - first["bytes"]) / days
+    return (last.get("used_bytes", last["bytes"]) - first.get("used_bytes", first["bytes"])) / days
 
 
 def _memory():
@@ -310,10 +321,18 @@ def describe(storage, now=None):
     if disk.free * 100 < disk.total * settings.warn_disk_percent:
         warnings.append({"kind": "disk", "free_percent": 100 * disk.free / disk.total})
     games = []
+    archive_problem = retention.directory_problem(storage)
     with storage.connect(storage.root / "registry.sqlite3") as connection:
         control = materialize.read_control(connection)
         status = connection.execute("SELECT * FROM analytics_worker_status WHERE id=1").fetchone()
         checkpoints = dict(connection.execute("SELECT game_id, at FROM db_health_checkpoint"))
+        archive_status = {
+            row["game_id"]: row for row in connection.execute("SELECT * FROM retention_status")
+        }
+        overrides = dict(connection.execute("SELECT game_id, days FROM retention_settings"))
+        problems = {}
+        for row in connection.execute("SELECT * FROM retention_problems ORDER BY kind"):
+            problems.setdefault(row["game_id"], {})[row["kind"]] = row["reason"]
         for game in registered:
             game_id = game["id"]
             rows = connection.execute(
@@ -321,12 +340,23 @@ def describe(storage, now=None):
                 (game_id, day.isoformat(), HISTORY_DAYS + 1),
             ).fetchall()
             file_bytes, wal_bytes = _sizes(storage.game_path(game_id))
+            kept_days = retention.days(settings, overrides.get(game_id))
+            archived = archive_status.get(game_id)
             snapshot = dict(rows[0]) if rows else None
             history = [
                 {
                     "date": row["date"],
                     "measured_at": row["measured_at"],
                     "bytes": row["file_bytes"] + row["wal_bytes"],
+                    **(
+                        {
+                            "used_bytes": max(
+                                0, row["file_bytes"] + row["wal_bytes"] - row["free_bytes"]
+                            )
+                        }
+                        if archived and archived["rows_deleted"]
+                        else {}
+                    ),
                 }
                 for row in reversed(rows)
                 if row["date"] >= cutoff
@@ -371,6 +401,20 @@ def describe(storage, now=None):
                     "growth_bytes_per_day": _growth(history) if file_bytes is not None else None,
                     "table_sizes": None,
                     "last_full_checkpoint_at": checkpoints.get(game_id),
+                    "retention": {
+                        "days": kept_days,
+                        "last_month": archived["last_month"] if archived else None,
+                        "rows_deleted": archived["rows_deleted"] if archived else 0,
+                        **({"problems": problems[game_id]} if game_id in problems else {}),
+                        **(
+                            {"history_from": archived["history_from"]}
+                            if archived and archived["history_from"]
+                            else {}
+                        ),
+                        "reason": (archive_problem or (archived["reason"] if archived else None))
+                        if kept_days
+                        else None,
+                    },
                 }
             )
     games.sort(
@@ -391,6 +435,8 @@ def describe(storage, now=None):
         "memory": _memory(),
         "load": _load(),
         "worker": _worker(control, status, now),
+        "archive_directory_missing": archive_problem is not None,
+        "archive_directory_reason": archive_problem,
         "games": games,
         "warnings": warnings,
     }

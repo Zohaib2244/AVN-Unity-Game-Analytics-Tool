@@ -269,7 +269,7 @@ def rollup_ready(connection, source, start, end, filters=None, offset_minutes=0)
 
 
 def _facts_variant(layout, irregular):
-    if layout == analytics.SCHEMA_VERSION and not irregular:
+    if layout == 2 and not irregular:
         return FACTS
     return FACTS_TEXT
 
@@ -395,7 +395,10 @@ def scope_events(
                 usage.mark("summary")
                 _scope_rollup(connection, start, end, filters, only, table, through, pinned_source)
                 return table
+    from . import history
+
     usage.mark("facts" if source.facts else "raw")
+    start = history.clip(connection, start, end, filters)
     condition, args = where(start, end, filters, source=source)
     if only is not None:
         condition, args = f"name=? AND {condition}", [only, *args]
@@ -816,6 +819,10 @@ def retention(storage, game_id, start, end, filters, timezone_offset_minutes=0):
         if found is not None:
             starts, anonymous_events = found
         else:
+            from . import history
+
+            if error := history.unavailable(connection):
+                return error.answer
             # Every session start of all time: from the facts when they are ready (plain columns,
             # no JSON to read per event), else from the raw events. Same rows either way.
             all_condition, all_args = where(
@@ -926,6 +933,9 @@ def catalog(storage, game_id, start, end, filters=None):
     storage.get_game(game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
         source = read_source(storage, connection)
+        from . import history
+
+        start = history.clip(connection, start, end, filters)
         condition, args = where(start, end, filters, source=source)
         if source.facts:  # the parameters are kept beside the facts, without the rest of the event
             each_param = "analytics_facts, json_each(analytics_facts.params) AS p"
@@ -987,6 +997,10 @@ def discovery(storage, game_id):
                 for name, item in totals.items()
             }
         else:
+            from . import history
+
+            # Raw events alone hold only live history once some are archived.
+            history.require_lifetime(connection)
             observed = {
                 row["name"]: {
                     "name": row["name"],
@@ -1134,6 +1148,9 @@ def funnel(storage, game_id, start, end, query):
         storage.connect(storage.game_path(game_id)) as connection,
         summaries.reading(connection, lambda: read_source(storage, connection)) as source,
     ):
+        from . import history
+
+        start = history.clip(connection, start, end, query.get("filters"))
         condition, args = where(start, end, query.get("filters"), source=source)
         segment_sql = source.dimensions[breakdown] if breakdown else "NULL"
         step_events = f"{condition} AND {source.identified} AND name IN ({marks})"
@@ -1424,6 +1441,9 @@ def player_table(storage, game_id, start, end, filters=None, check=None):
                         connection, start, end, filters, through, seen, check
                     )
                     return {"rows": rows, "total": len(rows), "anonymous_events": anonymous_events}
+        from . import history
+
+        start = history.clip(connection, start, end, filters)
         condition, args = where(start, end, filters, source=source)
         table, player = source.table, source.player
         anonymous_events = connection.execute(
@@ -1548,15 +1568,16 @@ def _player_rollup(connection, start, end, filters, through, facts, check=None):
             [(session_id,) for session_id in {session_id for _player, session_id in live}],
         )
         condition, args = where(start, end, filters, source=facts)
-        order = activity.session_order(facts.time)
-        replayed = connection.execute(
-            f"""{activity.SESSION_FACTS}
-                WHERE session_id IN (SELECT session_id FROM temp.player_live_sessions)
-                  AND player IS NOT NULL AND {condition} {order}""",
+        replayed = activity.session_facts(
+            connection,
+            "session_id IN (SELECT session_id FROM temp.player_live_sessions)"
+            f" AND player IS NOT NULL AND {condition}",
             args,
+            facts.time,
+            session_ids="SELECT session_id FROM temp.player_live_sessions",
         )
         states = activity.session_states(
-            row for row in readbudget.ticked(replayed) if (row[0], row[1]) in live
+            tuple(row)[:7] for row in readbudget.ticked(replayed) if (row[0], row[1]) in live
         )
         for (player, _session_id), state in readbudget.ticked(states.items()):
             lengths.setdefault(player, []).append(
@@ -1681,6 +1702,11 @@ def players(
                 f"max(CASE WHEN {level} IN ('integer', 'real') "
                 f"THEN json_extract({source.params}, '$.LEVEL_NUMBER') END)"
             )
+        from . import history
+
+        can_roll = rolled and rollup_ready(connection, source, start, end, filters)
+        if not can_roll:
+            start = history.clip(connection, start, end, filters)
         condition, args = where(start, end, filters, source=source)
         if only_player is not None:
             condition += f" AND {source.player} = ?"
@@ -1760,7 +1786,7 @@ def players(
             and (sort in PLAYER_TABLE_KEYS or sort == "version")
         )
         listing = None
-        if whole_table and rolled and rollup_ready(connection, source, start, end, filters):
+        if whole_table and can_roll:
             # The whole table from the kept activity rows (player_table), sorted and paged here.
             listing = player_table(storage, game_id, start, end, filters)
         if listing is not None:
@@ -1911,15 +1937,27 @@ def _player_sessions(connection, source, condition, args, player):
     return {key: state.summary(now) for key, state in readbudget.ticked(states.items())}
 
 
-def journey(storage, game_id, player, start, end, offset=0, snapshot=None):
+def journey(storage, game_id, player, start, end, offset=0, snapshot=None, *, recent_only=False):
     """Every event of one player in the range, in game-time order (filters don't apply).
 
     level is the level number of level start/complete/fail/restart events, else None.
     """
+    from . import event_archive
+
     storage.get_game(game_id)
     labeler = stories.Labeler(storage.get_dictionary(game_id))
     with storage.connect(storage.game_path(game_id)) as connection:
+        staged, archive_note = False, None
+        if recent_only:
+            connection.execute("BEGIN")
+        else:
+            staged, archive_note = event_archive.stage(
+                storage, connection, game_id, start, end, player=player
+            )
         source = read_source(storage, connection)
+        if staged:
+            source = facts_source(connection)
+            event_archive.expose_facts(connection)
         condition, args = where(start, end, source=source)
         # snapshot pins the events the first page saw, so later pages don't shift as new ones
         # arrive. Raw events count by row number, facts by their id plus FACTS_SNAPSHOT.
@@ -1927,9 +1965,7 @@ def journey(storage, game_id, player, start, end, offset=0, snapshot=None):
             if snapshot is None or snapshot < FACTS_SNAPSHOT:
                 snapshot = (
                     FACTS_SNAPSHOT
-                    + connection.execute(
-                        "SELECT coalesce(max(id), 0) FROM analytics_facts"
-                    ).fetchone()[0]
+                    + connection.execute(f"SELECT {analytics.fact_id_floor()}").fetchone()[0]
                 )
             rows = connection.execute(
                 f"""SELECT event_id, name, client_ts, server_ts, session_id, params, app_version,
@@ -1992,6 +2028,8 @@ def journey(storage, game_id, player, start, end, offset=0, snapshot=None):
     }
     if offset == 0:
         result["sessions"] = sessions
+    if archive_note:
+        result["archive_note"] = archive_note
     return result
 
 

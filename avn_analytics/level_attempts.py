@@ -62,6 +62,9 @@ def _absent(note):
 def _build(connection, source, start, end, filters, level=None):
     """Create the temporary `attempts` table (one row per started attempt). Returns None when it
     was built, else the sentence to give instead."""
+    from . import history
+
+    start = history.clip(connection, start, end, filters)
     condition, args = insights.where(start, end, filters, source=source)
     param, table = source.param, source.table
     started = f"name=? AND {param('STATE')}='Started' AND {condition}"

@@ -16,7 +16,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from statistics import median
 
-from . import insights, player_lifetime, player_reads
+from . import event_stats, history, insights, player_lifetime, player_reads
 
 FIRST_OPEN = "first_open"
 ATTRIBUTION = "ATTRIBUTION_ANALYSIS"
@@ -46,11 +46,16 @@ def _load(storage, game_id, start, end, filters):
         if not connection.execute(
             f"SELECT 1 FROM {table} WHERE name=? LIMIT 1", (ATTRIBUTION,)
         ).fetchone():
-            return {
-                "available": False,
-                "note": "The game sends no attribution (ATTRIBUTION_ANALYSIS): "
-                "install sources unknown.",
-            }
+            incomplete = history.unavailable(connection)
+            totals = event_stats.name_totals(connection) if incomplete else {}
+            if totals is None:
+                return incomplete.answer
+            if ATTRIBUTION not in totals:
+                return {
+                    "available": False,
+                    "note": "The game sends no attribution (ATTRIBUTION_ANALYSIS): "
+                    "install sources unknown.",
+                }
         # The kept player rows (player_lifetime.py) build both tables without reading the install
         # records or any cohort player's history; None means the facts must.
         built = (
@@ -67,6 +72,8 @@ def _load(storage, game_id, start, end, filters):
                 "(with these filters).",
             }
         if built is None:
+            if error := history.unavailable(connection):
+                return error.answer
             condition, args = insights.where(start, end, filters, source=source)
             connection.execute("DROP TABLE IF EXISTS temp.cohort")
             connection.execute(

@@ -21,7 +21,7 @@ import json
 import time
 import zlib
 from contextlib import contextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from fastapi import HTTPException
 
@@ -182,7 +182,7 @@ def _hint(days):
     )
 
 
-def answer(settings, name, args, defaults, call):
+def answer(settings, name, args, defaults, call, *, history_bounds=None):
     """Run `call(arguments)` for a tier 3 tool; returns its result or an unavailable answer.
 
     `call` is the tool handler with the arguments it should use. HTTP errors that are not about
@@ -193,6 +193,37 @@ def answer(settings, name, args, defaults, call):
     days = 1
     if freeform(name, args):
         args, cut, days = clamp_range(args, defaults, settings.freeform_max_days)
+        if history_bounds:
+            history_from, safe = history_bounds
+            if name in ("compare_cohorts", "compare_player_groups") or args.get("scope") in (
+                "first_session",
+                "first_seen",
+            ):
+                return unavailable(
+                    "This comparison needs lifetime events that have moved to the archive.",
+                    "Use an analysis backed by retained summaries.",
+                    history_from=history_from,
+                )
+            moment = datetime.fromisoformat(safe)
+            first = moment.date() + timedelta(days=bool(moment.time().isoformat() != "00:00:00"))
+            start = _day(args.get("start"), date.fromisoformat(defaults["start"]))
+            end = _day(args.get("end"), date.fromisoformat(defaults["end"]))
+            if first > end:
+                return unavailable(
+                    "This range is outside the live event window.",
+                    "Choose more recent days.",
+                    history_from=history_from,
+                )
+            if first > start:
+                cut = {
+                    "asked": (cut or {}).get(
+                        "asked", {"start": start.isoformat(), "end": end.isoformat()}
+                    ),
+                    "used": {"start": first.isoformat(), "end": end.isoformat()},
+                    "why": "Earlier events are in the archive.",
+                }
+                args = {**args, "start": first.isoformat()}
+                days = (end - first).days + 1
     else:
         _, _, days = clamp_range(args, defaults, 366)
     try:
@@ -215,6 +246,8 @@ def answer(settings, name, args, defaults, call):
         )
     if cut and isinstance(result, dict):
         result = {**result, "range_cut": cut}
+        if history_bounds and cut["why"] == "Earlier events are in the archive.":
+            result["history_from"] = history_bounds[0]
     return result
 
 

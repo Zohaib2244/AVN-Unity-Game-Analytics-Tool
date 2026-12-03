@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactElement, type ReactNode } from '
 import { Tag } from '@avn/ui';
 import { Empty, QueryRegion, Skeleton } from '@/components/feedback';
 import { Sparkline } from '@/components/Sparkline';
-import { displayDate, duration, platformLabel, shortDay } from '@/lib/format';
+import { displayDate, duration, number, platformLabel, shortDay } from '@/lib/format';
 import {
   checkedDay, databaseBytes, dataDays, decimal, gameName, growthText, untilFull,
   useDatabaseHealth, warningLines, type Database, type DatabaseHealth,
@@ -26,6 +26,9 @@ function ServerReadings({ data, names }: { data: DatabaseHealth; names: Map<stri
       <div><dt>Disk free</dt><dd><b>{databaseBytes(disk.free_bytes)}</b> of {databaseBytes(disk.total_bytes)}</dd>
         <dd className="muted">{untilFull(days)}</dd>
       </div>
+      {data.games.some(({ retention }) => retention && (retention.days || retention.rows_deleted)) ? (
+        <div><dt>Archive directory</dt><dd>{data.archive_directory_reason ?? (data.archive_directory_missing ? 'Missing' : 'Configured')}</dd></div>
+      ) : null}
       <div><dt>Memory available</dt><dd>{memory ? <><b>{databaseBytes(memory.available_bytes)}</b> of {databaseBytes(memory.total_bytes)}</> : 'Unavailable'}</dd></div>
       <div><dt>Load (1 / 5 / 15 min)</dt><dd>{load ? <b>{load.map(decimal).join(' / ')}</b> : 'Unavailable'}</dd></div>
       <div><dt>Analytics worker</dt><dd>{WORKER_STATE[worker.state]}</dd>
@@ -61,6 +64,11 @@ const COLUMNS: Column[] = [
       return <span title={label}><Sparkline values={game.history.map((point) => point.bytes)} label={label} /></span>;
     },
   },
+  { label: 'Retention', definition: 'Days of raw events kept in SQLite, by receive time', show: (game) => Boolean(game.retention?.days),
+    value: (game) => game.retention?.reason ? <span title={game.retention.reason} aria-label={`Paused. ${game.retention.reason}`}>Paused</span> : game.retention?.days ? `${number(game.retention.days)} days` : 'Off',
+  },
+  { label: 'Archive month', definition: 'Latest UTC receive month archived', show: (game) => Boolean(game.retention?.last_month), value: (game) => game.retention?.last_month ?? '—' },
+  { label: 'Rows deleted', definition: 'Events removed from SQLite after archive verification', show: (game) => Boolean(game.retention?.rows_deleted), value: (game) => number(game.retention?.rows_deleted ?? 0) },
 ];
 
 function DatabasesTable({ data, checked }: { data: DatabaseHealth; checked: string | null }): ReactElement {
@@ -126,6 +134,11 @@ export function Databases({ highlight = [] }: { highlight?: string[] }): ReactEl
         {(data) => {
           const names = new Map(data.games.map((game) => [game.id, gameName(game)]));
           const lines = warningLines(data.warnings, names);
+          for (const game of data.games) {
+            for (const [kind, reason] of Object.entries(game.retention?.problems ?? {})) {
+              lines.push({ key: `${game.id}-${kind}`, gameId: game.id, text: `${gameName(game)} · ${reason}` });
+            }
+          }
           return (
             <>
               {query.isError ? <p className="database-stale muted" role="status">Last checked {displayDate(data.now)}</p> : null}

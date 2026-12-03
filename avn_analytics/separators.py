@@ -182,6 +182,9 @@ def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=
     storage.get_game(game_id)
     player_lifetime.refreshed(storage, game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
+        from . import history
+
+        history.require_lifetime(connection)
         source = insights.read_source(storage, connection)
         table, player, param = source.table, source.player, source.param
         # The kept player rows (player_lifetime.py) give the cohort, who came back or paid and the

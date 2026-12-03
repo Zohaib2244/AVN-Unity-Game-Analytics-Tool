@@ -355,20 +355,26 @@ def scoped(storage, connection, source, start, end, filters, names, table="day_e
     """
     if not (SUMMARY.enabled(storage.settings) and source.facts and source.integer_times):
         return None
+    from . import history
+
+    bounds = history.boundaries(connection)
     days = whole_days(start, end)
     if days is None:
         return None
     first, last, low, high = days
     plain = {key: value for key, value in (filters or {}).items() if key != "segments"}
-    extra, extra_args = [], []
-    for condition in (filters or {}).get("segments") or []:
-        sql, values = segments.clause(condition, insights.FACTS)
-        extra.append(sql)
-        extra_args += values
     marks = ", ".join("?" * len(names)) if names is not None else ""
     with summaries.reading(connection, lambda: _through(connection), keep_temp=True) as through:
         if through is None:
             return None
+        selection = (filters or {}).get("segments") or []
+        segment_source = insights.pinned(connection, source) if bounds else insights.FACTS
+        history.segment_guard(bounds, selection, segment_source)
+        extra, extra_args = [], []
+        for condition in selection:
+            sql, values = segments.clause(condition, segment_source)
+            extra.append(sql)
+            extra_args += values
         connection.execute(f"DROP TABLE IF EXISTS temp.{table}")
         connection.execute("DROP TABLE IF EXISTS temp.event_days_kept")
         restored = ", ".join(
@@ -439,6 +445,11 @@ def scoped(storage, connection, source, start, end, filters, names, table="day_e
         ):
             if lower >= upper:
                 continue
+            if not newer and bounds:
+                clipped = history.clip(
+                    connection, analytics.text_of_us(lower), analytics.text_of_us(upper), plain
+                )
+                lower = analytics.bound_us(clipped)
             condition, args = insights.where(
                 lower, upper, plain, source=facts, span="client_us >= ? AND client_us < ?"
             )

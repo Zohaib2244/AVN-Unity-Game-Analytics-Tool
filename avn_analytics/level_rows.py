@@ -229,6 +229,61 @@ BLOCK_COLUMNS = (
 )
 
 
+def _archived_inputs(connection, block):
+    """The archive marker chooses only absent facts from a kept block."""
+    items = _unzip(block["events"])
+    marks = ",".join("?" * len(items))
+    live = {
+        tuple(row)
+        for row in connection.execute(
+            f"SELECT event_id, server_us FROM main.analytics_facts WHERE event_id IN ({marks})",
+            [item[2] for item in items],
+        )
+    }
+    envelope = {key: block[key] for key in ENVELOPE}
+    for client, server, key, name, params, seq in items:
+        if (key, server) not in live:
+            yield {
+                **envelope,
+                "client_us": client,
+                "server_us": server,
+                "event_id": key,
+                "name": name,
+                "params": params,
+                "seq": seq,
+            }
+
+
+def _archived_suffix(connection, player, hour, first):
+    from .archive_rebuild import overlay
+
+    if not analytics.archived_fact_id(connection) or overlay(connection):
+        return []
+    rows = []
+    for block in connection.execute(
+        """SELECT * FROM level_attempts
+           WHERE player=? AND hour=? AND (start_us, event_id)>=(?, ?)
+           ORDER BY start_us, event_id""",
+        (player, hour, *first),
+    ):
+        for row in _archived_inputs(connection, block):
+            params = json.loads(row["params"] or "{}")
+            row.update(
+                {
+                    column: params.get(key)
+                    for column, key in (
+                        ("level_number", "LEVEL_NUMBER"),
+                        ("level_name", "LEVEL_NAME"),
+                        ("state", "STATE"),
+                        ("attempt_id", "ATTEMPT_ID"),
+                        ("attempt", "ATTEMPT"),
+                    )
+                }
+            )
+            rows.append(row)
+    return rows
+
+
 def _add(connection, low, high):
     from . import journeys, stories
 
@@ -260,6 +315,7 @@ def _add(connection, low, high):
                 (player, hour, *earliest),
             ).fetchone()
             first = tuple(anchor) if anchor else (max(hour, _MIN_TIME), "")
+            archived = _archived_suffix(connection, player, hour, first)
             connection.execute(
                 """DELETE FROM level_attempts
                    WHERE player=? AND hour=? AND (start_us, event_id)>=(?, ?)""",
@@ -278,6 +334,8 @@ def _add(connection, low, high):
                       AND id<=? ORDER BY client_us, event_id""",
                 (player, *first, hour + HOUR_US, high),
             )
+            if archived:
+                rows = merge(archived, rows, key=lambda row: (row["client_us"], row["event_id"]))
             connection.executemany(
                 f"""INSERT INTO level_attempts ({BLOCK_COLUMNS})
                     VALUES ({", ".join("?" * len(BLOCK_COLUMNS.split(",")))})""",
@@ -428,7 +486,17 @@ def _read_cursor(storage, connection):
     # The bounds and block order use layout 2's regular integer times.
     source = insights.read_source(storage, connection)
     through = SUMMARY.current(connection) if source == insights.FACTS else None
-    if through and summaries._newest(connection) - through > MAX_BEHIND:
+    archived = analytics.archived_fact_id(connection)
+    if archived and through is None:
+        from . import history
+
+        boundary = history.boundaries(connection)
+        raise history.Unavailable(
+            boundary[0] if boundary else None,
+            "Levels are catching up with archived events.",
+            state="catching_up",
+        )
+    if through and not archived and summaries._newest(connection) - through > MAX_BEHIND:
         # Every player with a newer fact is replayed whole: past this, read the original way.
         through = None
     return source, through
@@ -565,6 +633,56 @@ def _kept_group(blocks, lower, upper, scope, decoded, reader):
     return events, earlier, observed
 
 
+def _tail_histories(
+    connection, tail, start, end, filters, history, history_args, chosen, chosen_args
+):
+    from . import journeys
+
+    live = journeys.player_rows(connection, tail, start, end, filters, check=readbudget.check)
+    if not tail or not analytics.archived_fact_id(connection):
+        yield from live
+        return
+    lower, upper = analytics.bound_us(start), analytics.bound_us(end)
+    blocks = connection.execute(
+        f"""SELECT *, ({chosen}) AS selected FROM level_attempts
+            WHERE player IN (SELECT player FROM temp.level_tail) AND start_us<? AND ({history})
+            ORDER BY player, start_us, event_id""",
+        (*chosen_args, upper, *history_args),
+    )
+
+    def archived():
+        for player, grouped in groupby(
+            readbudget.ticked(blocks), key=lambda block: block["player"]
+        ):
+            yield (
+                player,
+                [
+                    {
+                        **row,
+                        "player": player,
+                        "client_ts": row["client_us"],
+                        "server_ts": row["server_us"],
+                        "selected": block["selected"] and row["client_us"] >= lower,
+                    }
+                    for block in grouped
+                    for row in _archived_inputs(connection, block)
+                    if row["client_us"] < upper
+                ],
+            )
+
+    histories = merge(live, archived(), key=lambda pair: pair[0])
+    for player, groups in groupby(histories, key=lambda pair: pair[0]):
+        yield (
+            player,
+            list(
+                merge(
+                    *(rows for _, rows in groups),
+                    key=lambda row: (row["client_ts"], row["event_id"]),
+                )
+            ),
+        )
+
+
 def _kept_players(
     connection, through, start, end, filters, scope, reader, *, decoded, decoded_as, starts=None
 ):
@@ -649,8 +767,8 @@ def _kept_players(
     )
     live = (
         (player, events, False, (), False, None)
-        for player, events in journeys.player_rows(
-            connection, tail, start, end, filters, check=readbudget.check
+        for player, events in _tail_histories(
+            connection, tail, start, end, filters, history, history_args, chosen, chosen_args
         )
     )
     for player, events, earlier, observed, player_decoded, part in merge(
@@ -720,6 +838,21 @@ def dashboard(storage, game_id, start, end, filters, scope, definitions, *, leve
                     WHERE player IS NULL AND {condition}""",
                 args,
             ).fetchone()[0]
+            if analytics.archived_fact_id(connection):
+                from . import activity
+
+                anonymous = sum(
+                    1
+                    for _ in readbudget.ticked(
+                        activity.session_facts(
+                            connection,
+                            f"player IS NULL AND {condition}",
+                            args,
+                            source.time,
+                            bounds=(start, end),
+                        )
+                    )
+                )
             reader = journeys._Reader(stories.Labeler(definitions), defer_details=True)
             # The kept interpretations hold when every row was made with this dictionary.
             # Otherwise (an edit not yet re-interpreted) read the retained raw inputs.

@@ -85,8 +85,17 @@ def profile(storage, game_id, player, start, end):
         raise ValueError("Give the player id.")
     storage.get_game(game_id)
     marks = ",".join("?" * len(PROFILE_EVENTS))
+    from . import event_archive, history
+
     with storage.connect(storage.game_path(game_id)) as connection:
+        staged, archive_note = event_archive.stage(storage, connection, game_id, player=player)
+        if archive_note:
+            boundary = history.boundaries(connection)
+            raise history.Unavailable(boundary[0] if boundary else None, archive_note)
         source = insights.read_source(storage, connection)
+        if staged:
+            source = insights.facts_source(connection)
+            event_archive.expose_facts(connection)
         if not connection.execute(
             f"SELECT 1 FROM {source.table} WHERE {source.player}=? LIMIT 1", (player,)
         ).fetchone():
@@ -240,6 +249,8 @@ def raw_events(
     limit=50,
 ):
     """A page of the player's events in the order they happened."""
+    from . import event_archive
+
     player = str(player or "")
     if not player:
         raise ValueError("Give the player id.")
@@ -247,7 +258,13 @@ def raw_events(
     limit = max(1, min(int(limit or 50), MAX_EVENTS))
     storage.get_game(game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
+        staged, archive_note = event_archive.stage(
+            storage, connection, game_id, start, end, player=player
+        )
         source = insights.read_source(storage, connection)
+        if staged:
+            source = insights.facts_source(connection)
+            event_archive.expose_facts(connection)
         conditions = [f"{source.player}=?", source.between()]
         args = [player, source.bound(start), source.bound(end)]
         if event:
@@ -298,7 +315,9 @@ def raw_events(
         ),
         "events": events,
         **(
-            {}
+            {"note": archive_note}
+            if archive_note
+            else {}
             if total
             else {
                 "note": "No events match for this player in this range. Check the player id, the "

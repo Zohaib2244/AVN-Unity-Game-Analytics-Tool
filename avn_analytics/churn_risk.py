@@ -126,6 +126,9 @@ def _scan(storage, game_id):
                     return _classify(
                         last, ((pid, day + player_lifetime.ORDINAL_EPOCH) for pid, day in rows)
                     )
+            from . import history
+
+            history.require_lifetime(connection)
             source = insights.read_source(storage, connection)
             condition, args = insights.where("0001-01-01", "9999-12-31", EXCLUDED, source=source)
             last = connection.execute(

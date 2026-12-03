@@ -3,10 +3,12 @@
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  historyState?: 'catching_up' | 'unavailable';
+  constructor(message: string, status: number, historyState?: ApiError['historyState']) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.historyState = historyState;
   }
 }
 
@@ -75,8 +77,16 @@ export async function request<T = unknown>(path: string, options: RequestOptions
     }
     if (response.status === 204) return null as T;
     if (readOnly) rememberSlow(path, (typeof performance !== 'undefined' ? performance.now() : Date.now()) - began);
-    try { return (await response.json()) as T; }
+    let data: unknown;
+    try { data = await response.json(); }
     catch { throw new ApiError(timeout.aborted ? timeoutMessage : 'The server returned an unreadable response. Reload or try again.', timeout.aborted ? 408 : response.status); }
+    if (data && typeof data === 'object' && 'history_from' in data) {
+      const history = data as { available?: boolean; reason?: string; state?: string };
+      if (history.available === false && history.reason) {
+        throw new ApiError(history.reason, 409, history.state === 'catching_up' ? 'catching_up' : 'unavailable');
+      }
+    }
+    return data as T;
   } finally { changeActivity(-1); }
 }
 
@@ -108,3 +118,4 @@ export function slowLoadMessage(seconds: number, usual: number | null = null, ra
 export const isAbort = (error: unknown): boolean => (error as Error | null)?.name === 'AbortError';
 export const errorMessage = (error: unknown, fallback = 'Something went wrong. Please try again.'): string => (error instanceof Error && error.message) || fallback;
 export const errorStatus = (error: unknown): number => (error instanceof ApiError ? error.status : -1);
+export const archiveReadState = (error: unknown): ApiError['historyState'] => error instanceof ApiError ? error.historyState : undefined;

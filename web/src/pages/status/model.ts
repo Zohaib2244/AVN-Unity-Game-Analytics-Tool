@@ -24,6 +24,10 @@ export type Database = {
   history: Array<{ date: string; bytes: number }>;
   growth_bytes_per_day: number | null;
   table_sizes: Record<string, number> | null;
+  retention?: {
+    days: number; last_month: string | null; rows_deleted: number; reason: string | null;
+    history_from?: string; problems?: Record<string, string>;
+  };
 };
 
 export type HealthWarning =
@@ -43,6 +47,8 @@ export type DatabaseHealth = {
     job_age_seconds: number | null;
   };
   games: Database[];
+  archive_directory_missing?: boolean;
+  archive_directory_reason?: string | null;
   warnings: HealthWarning[];
 };
 

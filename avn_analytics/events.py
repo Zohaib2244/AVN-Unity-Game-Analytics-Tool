@@ -108,6 +108,9 @@ def overview(storage, game_id, start, end, filters, timezone_offset_minutes=0):
                 for name, item in totals.items()
             }
         else:
+            from . import history
+
+            history.require_lifetime(connection)
             ever = {
                 row["name"]: dict(row)
                 for row in connection.execute(

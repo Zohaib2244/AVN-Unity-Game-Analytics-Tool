@@ -15,6 +15,17 @@ describe('request', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
+  it('passes a live-range notice through and exposes archive catch-up as a read state', async () => {
+    replies = [
+      response(200, { history_from: '2026-02-01', history_note: 'Live data only.', levels: [] }),
+      response(200, { available: false, history_from: '2026-02-01', state: 'catching_up', reason: 'Levels are catching up.' }),
+    ];
+    expect(await request('/insights/levels')).toMatchObject({ history_note: 'Live data only.' });
+    await expect(request('/insights/levels')).rejects.toMatchObject({
+      historyState: 'catching_up', message: 'Levels are catching up.',
+    });
+  });
+
   it('retries a read once on 502/503/504 and never replays a write', async () => {
     replies = [response(503), response(200, { players: 3 })];
     expect(await request('/insights/players')).toEqual({ players: 3 });

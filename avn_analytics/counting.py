@@ -207,6 +207,9 @@ def count_events(
         if not _kept_hits(
             storage, connection, source, start, end, filters, event, tests, groups, metric
         ):
+            from . import history
+
+            start = history.clip(connection, start, end, filters)
             condition, args = insights.where(start, end, filters, source=source)
             document = rules.PARAMS if source.facts else rules.PAYLOAD
             clauses = [f"name=? AND {condition}"]

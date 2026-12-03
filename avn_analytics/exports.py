@@ -6,11 +6,11 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pyarrow as pa
-import pyarrow.parquet as pq
 from fastapi import HTTPException
 
 from . import insights, usage
 from .models import timestamp
+from .parquet_io import parquet_writer, write_parquet_batch
 from .storage import full_event
 
 SKILL = Path(__file__).parent / "skill" / "SKILL.md"
@@ -41,6 +41,7 @@ def analysis_guide(manifest, name_counts, undocumented):
         f"- Window chosen by: `{manifest['basis']}`",
         f"- Events: {manifest['event_count']}",
         "",
+        *([manifest["archive_note"], ""] if manifest.get("archive_note") else []),
         "| Event | Count |",
         "| --- | --- |",
     ]
@@ -99,14 +100,10 @@ def write_parquet(connection, query, args, path):
         + [("params_json", pa.string())]
     )
 
-    def flush(writer, batch):
-        arrays = [pa.array(batch[field.name], type=field.type) for field in schema]
-        writer.write_table(pa.Table.from_arrays(arrays, schema=schema))
-
     def empty():
         return {field.name: [] for field in schema}
 
-    with pq.ParquetWriter(path, schema, compression="zstd") as writer:
+    with parquet_writer(path, schema) as writer:
         batch = empty()
         for row in connection.execute(query, args):
             event = full_event(row)
@@ -122,10 +119,10 @@ def write_parquet(connection, query, args, path):
                 )
             batch["params_json"].append(json.dumps(event["params"], ensure_ascii=True))
             if len(batch["event_id"]) >= PARQUET_BATCH:
-                flush(writer, batch)
+                write_parquet_batch(writer, schema, batch)
                 batch = empty()
         if batch["event_id"]:
-            flush(writer, batch)
+            write_parquet_batch(writer, schema, batch)
     return list(columns)
 
 
@@ -152,6 +149,8 @@ def period_bounds(period: str, selected_date: date, end_date: date | None = None
 
 
 def build_export(storage, game_id, period, selected_date, basis, end_date=None, filters=None):
+    from . import event_archive
+
     game = storage.get_game(game_id)
     start, end = period_bounds(period, selected_date, end_date)
     if basis not in ("server_ts", "client_ts"):
@@ -169,7 +168,11 @@ def build_export(storage, game_id, period, selected_date, basis, end_date=None, 
     dictionary_truncated = False
     try:
         with storage.connect(storage.game_path(game_id)) as connection:
-            connection.execute("BEGIN")
+            staged, archive_note = event_archive.stage(
+                storage, connection, game_id, start, end, basis=basis
+            )
+            if staged:
+                event_archive.expose_events(connection)
             definitions = {
                 row["name"]: json.loads(row["definition"])
                 for row in connection.execute("SELECT * FROM dictionary ORDER BY name")
@@ -256,6 +259,8 @@ def build_export(storage, game_id, period, selected_date, basis, end_date=None, 
                     "parquet_param_columns": parquet_columns,
                     "ordering": [basis, "event_id"],
                 }
+                if archive_note:
+                    manifest["archive_note"] = archive_note
                 archive.writestr("manifest.json", json.dumps(manifest, indent=2))
                 lines = [
                     "# AVN event data dictionary",

@@ -43,6 +43,7 @@ from . import (
     events,
     group_library,
     highlights,
+    history,
     ingest_meter,
     insights,
     journeys,
@@ -53,6 +54,7 @@ from . import (
     player_chips,
     player_groups,
     player_summary,
+    retention,
     sdk_package,
     segment_performance,
     segments,
@@ -96,6 +98,7 @@ from .models import (
     NutBotReportCreate,
     PlayerGroupsQuery,
     PlayerRules,
+    RetentionOverride,
     SavedFunnel,
     SavedHighlight,
     SavedPlayerGroup,
@@ -196,7 +199,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     def cached(game_id, kind, parts, compute):
         """The slow dashboard reads, kept for AVN_READ_CACHE_SECONDS (see readcache.py)."""
-        return storage.reads.get(storage, str(game_id), (kind, parts), compute)
+        return storage.reads.get(
+            storage, str(game_id), (kind, parts), lambda: history.answer(compute)
+        )
 
     verifier = (
         AccessVerifier(settings.access_team_domain, settings.access_audience, access_keys)
@@ -295,6 +300,10 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     if admin:
         app.add_middleware(usage.UsageMiddleware, usage=storage.usage)
     app.add_middleware(BodyLimit, max_bytes=settings.max_body_bytes)
+
+    @app.exception_handler(history.Unavailable)
+    async def history_unavailable(request, error):
+        return JSONResponse(error.answer)
 
     @app.exception_handler(StarletteHTTPException)
     async def usage_http_error(request, exception):
@@ -795,6 +804,22 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         result = storage.update_game(str(game_id), update)
         accounts.audit(principal, "game.update", str(game_id), changes)
         return result
+
+    @admin_api.get("/v1/games/{game_id}/raw-retention")
+    def raw_retention(game_id: UUID, principal: TeamAdmin):
+        storage.get_game(str(game_id))
+        return {
+            "days": retention.override(storage, str(game_id)),
+            "default_days": settings.raw_retention_days,
+        }
+
+    @admin_api.put("/v1/games/{game_id}/raw-retention")
+    def set_raw_retention(game_id: UUID, body: RetentionOverride, principal: TeamAdmin):
+        storage.get_game(str(game_id))
+        retention.set_override(storage, str(game_id), body.days)
+        detail = "server default" if body.days is None else f"{body.days} days"
+        accounts.audit(principal, "game.raw_retention", str(game_id), detail)
+        return {"days": body.days, "default_days": settings.raw_retention_days}
 
     @admin_api.delete("/v1/games/{game_id}")
     def delete_game(
@@ -1812,15 +1837,20 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         tz_offset: TimezoneOffset = 0,
         offset: Annotated[int, Query(ge=0)] = 0,
         snapshot: Annotated[int, Query(ge=0, le=2**63 - 1)] | None = None,
+        recent_only: bool = False,
     ):
-        return insights.journey(
+        result = insights.journey(
             storage,
             str(game_id),
             player,
             *day_range(start, end, tz_offset),
             offset=offset,
             snapshot=snapshot,
+            recent_only=recent_only,
         )
+        if result["snapshot"] >= insights.FACTS_SNAPSHOT:
+            result["snapshot"] = str(result["snapshot"])
+        return result
 
     @admin_api.get("/v1/games/{game_id}/insights/group-library")
     def list_player_group_library(

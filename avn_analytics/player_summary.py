@@ -8,7 +8,7 @@ from collections import Counter
 from datetime import date
 from statistics import median
 
-from .insights import read_source
+from .insights import facts_source, read_source
 
 # The standard's events this page reads; everything else is only counted for session lengths.
 READ_EVENTS = (
@@ -405,8 +405,17 @@ def summarize(events, spans):
 def player_summary(storage, game_id, player):
     storage.get_game(game_id)
     marks = ",".join("?" for _ in READ_EVENTS)
+    from . import event_archive, history
+
     with storage.connect(storage.game_path(game_id)) as connection:
+        staged, archive_note = event_archive.stage(storage, connection, game_id, player=player)
+        if archive_note:
+            boundary = history.boundaries(connection)
+            raise history.Unavailable(boundary[0] if boundary else None, archive_note)
         source = read_source(storage, connection)
+        if staged:
+            source = facts_source(connection)
+            event_archive.expose_facts(connection)
         table = source.table
         spans = [
             (row["first"], row["last"])

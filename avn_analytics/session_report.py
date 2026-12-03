@@ -15,6 +15,7 @@ from .insights import (
     EXCLUDE_FIELDS,
     FILTER_FIELDS,
     LEGACY,
+    facts_source,
     read_source,
     rolled,
     rollup_through,
@@ -135,16 +136,27 @@ def _read(connection, source, start, end, filters, through=None, *, details=True
         ordering = f"ORDER BY {source.time}, id"
         if not details:
             extra = "AND covered_id IS NULL"
-    rows = connection.execute(
-        f"""SELECT {source.session} AS session_id, {source.player} AS player, name, client_ts,
-                   server_ts, {source.param("seq")} AS seq,
-                   CASE WHEN name IN ({WATCHED_SQL}) THEN {source.params} END AS params,
-                   {dimensions["app_version"]} AS app_version,
-                   {dimensions["platform"]} AS platform
-            FROM {source.table} {join} WHERE {condition} AND {source.identified}
-            {extra} {ordering}""",
-        args,
-    )
+    if analytics.archived_fact_id(connection):
+        rows = activity.session_facts(
+            connection,
+            f"{condition} AND {source.identified}",
+            args,
+            source.time,
+            details=True,
+            bounds=(first, last),
+            order="ORDER BY ordered_time, id",
+        )
+    else:
+        rows = connection.execute(
+            f"""SELECT {source.session} AS session_id, {source.player} AS player, name, client_ts,
+                       server_ts, {source.param("seq")} AS seq,
+                       CASE WHEN name IN ({WATCHED_SQL}) THEN {source.params} END AS params,
+                       {dimensions["app_version"]} AS app_version,
+                       {dimensions["platform"]} AS platform
+                FROM {source.table} {join} WHERE {condition} AND {source.identified}
+                {extra} {ordering}""",
+            args,
+        )
     for row in readbudget.ticked(rows):
         name, client_ts, server_ts = row["name"], row["client_ts"], row["server_ts"]
         if row["session_id"] is None:
@@ -162,6 +174,19 @@ def _read(connection, source, start, end, filters, through=None, *, details=True
             if params.get("STATE") == "Launch" and params.get("PREV_EXIT") == "Background":
                 launches.append(params)
     return sessions, launches, kept
+
+
+def _archive_source(connection, source, filters):
+    """An archived game reads sessions from the facts (plus the kept replay rows), and refuses
+    segments its retained history can't answer."""
+    if not analytics.archived_fact_id(connection):
+        return source
+    if not source.facts:
+        source = facts_source(connection)
+    from .history import boundaries, segment_guard
+
+    segment_guard(boundaries(connection), (filters or {}).get("segments"), source)
+    return source
 
 
 def _through(connection, source, start, end, filters, settings):
@@ -193,6 +218,7 @@ def _playtime(rows):
 
 def playtime(connection, source, start, end, filters, settings):
     """The Sessions totals without loading detail events for entirely covered sessions."""
+    source = _archive_source(connection, source, filters)
     through = _through(connection, source, start, end, filters, settings)
     sessions, _, kept = _read(connection, source, start, end, filters, through, details=False)
 
@@ -207,6 +233,9 @@ def playtime(connection, source, start, end, filters, settings):
                 )
             )
         for key in _chosen_ids(sessions, start, end):
+            # An archived game replays every session, kept ones too: those were counted above.
+            if key in kept:
+                continue
             session = sessions[key]
             yield session.player, round(session.state.seconds, 1)
 
@@ -298,17 +327,30 @@ def _delivery(connection, source, start, end, filters, tally):
     delays = defaultdict(list)
     events = Counter()
     only_ends = "AND name='session_end'" if tally is not None else ""
-    rows = connection.execute(
-        f"""SELECT {delivery} AS delivery, name, {source.time} AS client_time,
-                   {source.server_time} AS server_time
-            FROM {source.table} WHERE {condition} {only_ends}""",
-        args,
-    )
+    archived = analytics.archived_fact_id(connection)
+    if archived:
+        rows = activity.session_facts(
+            connection,
+            f"{condition} {only_ends}",
+            args,
+            source.time,
+            bounds=(start, end),
+            deliveries=True,
+        )
+    else:
+        rows = connection.execute(
+            f"""SELECT {delivery} AS delivery, name, {source.time} AS client_time,
+                       {source.server_time} AS server_time
+                FROM {source.table} WHERE {condition} {only_ends}""",
+            args,
+        )
     for row in readbudget.ticked(rows):
         if row["delivery"]:
             if row["name"] == "session_end":
                 delays[row["delivery"]].append(
-                    seconds_between(row["client_time"], row["server_time"])
+                    seconds_between(row["client_ts"], row["server_ts"])
+                    if archived
+                    else seconds_between(row["client_time"], row["server_time"])
                 )
             if tally is None:
                 events[row["delivery"]] += 1
@@ -365,6 +407,7 @@ def report(storage, game_id, start, end, filters, timezone_offset_minutes=0):
         storage.connect(storage.game_path(game_id)) as connection,
         summaries.reading(connection, lambda: read_source(storage, connection)) as source,
     ):
+        source = _archive_source(connection, source, filters)
         through = _through(connection, source, start, end, filters, storage.settings)
         sessions, launches, kept = _read(connection, source, start, end, filters, through)
         usage.mark("summary" if kept else "facts" if source.facts else "raw")

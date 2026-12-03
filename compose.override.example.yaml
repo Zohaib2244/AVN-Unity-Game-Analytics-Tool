@@ -14,9 +14,23 @@ services:
     # Optional NutBot: mount the host's agent CLIs read-only (see README > NutBot)
     volumes:
       - /home/<user>/.local/share/claude/versions:/opt/nutbot/claude:ro
+      # Optional raw-event archive. Create .avn-archive on the mounted filesystem.
+      # - type: bind
+      #   source: ${AVN_HOST_ARCHIVE_DIR}
+      #   target: /archive
+      #   read_only: true
+      #   bind:
+      #     create_host_path: false
     environment:
       AVN_NUTBOT_CLAUDE_BIN: /opt/nutbot/claude/*
     mem_limit: 1g
+  # worker:
+  #   volumes:
+  #     - type: bind
+  #       source: ${AVN_HOST_ARCHIVE_DIR}
+  #       target: /archive
+  #       bind:
+  #         create_host_path: false
 
 networks:
   caddy:

@@ -47,6 +47,9 @@ def scoped(connection, source, start, end, filters, name, table, columns, extra=
     `expression AS column` select items. Every table also has client_ts, day, player and
     session_id. Returns how many events it holds.
     """
+    from . import history
+
+    start = history.clip(connection, start, end, filters)
     condition, args = insights.where(start, end, filters, source=source)
     chosen = "".join(
         f", {KINDS[kind].format(p=source.param(key))} AS {alias}"

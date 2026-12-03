@@ -41,6 +41,8 @@ class Settings:
     freeform_max_days: int = 90
     # Days of detailed usage rows (who read what, how fast); older days keep only totals.
     usage_days: int = 45
+    raw_retention_days: int = 0
+    archive_dir: str = ""
     # Keeping the write-ahead log small (walguard.py): the worker checkpoints each database
     # every this many seconds, or sooner when its -wal file is over this many MiB, and rests this
     # many milliseconds after each piece of work so readers can drain. A connection that stays
@@ -122,6 +124,8 @@ class Settings:
             raise ValueError("AVN_READ_CACHE_SECONDS must be between 0 and 3600")
         if not 1 <= self.usage_days <= 3650:
             raise ValueError("AVN_USAGE_DAYS must be between 1 and 3650")
+        if not 0 <= self.raw_retention_days <= 36500:
+            raise ValueError("AVN_RAW_RETENTION_DAYS must be between 0 and 36500")
         if not 1 <= self.scan_processes <= 64:
             raise ValueError("AVN_SCAN_PROCESSES must be between 1 and 64")
         if not 2 <= self.sqlite_cache_mb <= 4096 or not 0 <= self.sqlite_mmap_mb <= 65536:
@@ -187,6 +191,8 @@ class Settings:
             read_deadline_seconds=int(os.environ.get("AVN_READ_DEADLINE_SECONDS", "120")),
             freeform_max_days=int(_text("AVN_FREEFORM_MAX_DAYS", "90")),
             usage_days=int(_text("AVN_USAGE_DAYS", "45")),
+            raw_retention_days=int(_text("AVN_RAW_RETENTION_DAYS", "0")),
+            archive_dir=_text("AVN_ARCHIVE_DIR"),
             wal_checkpoint_seconds=int(_text("AVN_WAL_CHECKPOINT_SECONDS", "300")),
             wal_checkpoint_mb=int(_text("AVN_WAL_CHECKPOINT_MB", "256")),
             worker_rest_ms=int(_text("AVN_WORKER_REST_MS", "100")),

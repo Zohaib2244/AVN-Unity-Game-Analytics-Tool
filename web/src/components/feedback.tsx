@@ -6,7 +6,7 @@ import type { UseQueryResult } from '@tanstack/react-query';
 import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
 import { Button, ConfirmDelete, Definition, DialogShell, Icon, TOAST_MS, useToast, type ToastKind } from '@avn/ui';
-import { errorMessage, errorStatus, isAbort, read, readsDays, slowLoadMessage, usualWait } from '@/api';
+import { archiveReadState, errorMessage, errorStatus, isAbort, read, readsDays, slowLoadMessage, usualWait } from '@/api';
 import { Ico } from './icons';
 import { useSheet } from './pageFrame';
 import { IsoBlocks } from './flavour';
@@ -51,6 +51,12 @@ export function LoadError({ error, onRetry }: { error: unknown; onRetry?: () => 
   if (isAbort(error)) return null;
   const status = errorStatus(error);
   const message = errorMessage(error, 'Couldn’t load this data. Please try again.');
+  if (archiveReadState(error) === 'catching_up') {
+    return <div className="refresh-status"><Spinner label={message} />
+      {onRetry ? <button type="button" className="button" onClick={onRetry}>Check again</button> : null}
+    </div>;
+  }
+  if (archiveReadState(error) === 'unavailable') return <p role="status" className="help">{message}</p>;
   const reload = status === 401;
   return (
     <div className="load-error" role="alert">
@@ -78,10 +84,12 @@ export function QueryRegion<T>({ query, path, skeleton, children, note = true }:
     if (!slow) return <div className="query-region" aria-busy="true" />;
     return <div className="query-region" aria-busy="true">{note ? <LoadingNote path={path} began={began.current} /> : null}{skeleton ?? <Skeleton />}</div>;
   }
+  const history = query.data as { history_note?: string } | null;
   return (
     <div className="query-region" aria-busy={query.isFetching || undefined}>
       {query.isFetching ? <div className="refresh-status"><Spinner label="Updating… Showing previous results." /></div> : null}
       {query.isError ? <LoadError error={query.error} onRetry={() => query.refetch()} /> : null}
+      {history?.history_note ? <p role="status" className="help">{history.history_note}</p> : null}
       {children(query.data)}
     </div>
   );

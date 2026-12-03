@@ -590,6 +590,8 @@ Environment variables (see `.env.example`):
 | `AVN_REQUESTS_PER_MINUTE` | `120` | Per-key rate limit |
 | `AVN_READ_CACHE_SECONDS` | `60` | How long a slow dashboard answer (Overview, Players, Levels, Funnels and the filter menus) is reused, so coming back to a page is instant. New events appear once it has passed; a change to the event dictionary, an environment fix or the analysis thresholds shows at once. `0` turns it off |
 | `AVN_USAGE_DAYS` | `45` | UTC days of detailed usage for admins. Older days keep daily totals only |
+| `AVN_RAW_RETENTION_DAYS` | `0` (off) | Days to keep raw events in SQLite by server receive time. Global admins can override per game. Example `45` |
+| `AVN_ARCHIVE_DIR` | Empty | Directory containing the owner-created `.avn-archive` marker, writable by the worker and readable by admin. Required for retention |
 | `AVN_READ_DEADLINE_SECONDS` | `120` | Time limit for dashboard reads (including mapping status), external MCP reads and each NutBot tool call. Dashboard and external MCP reads stop on HTTP disconnect. NutBot tools stop when the answer ends. `0` disables the per-read deadline |
 | `AVN_FREEFORM_MAX_DAYS` | `90` | Most days a NutBot / MCP question that needs ordered raw events across many players (funnel, journeys, behaviour, free-form player conditions, cohort comparisons) reads. A longer range is cut to its last this many days and the answer says so; `1`-`366` |
 | `AVN_WAL_CHECKPOINT_SECONDS` | `300` | How often the worker attempts to checkpoint and truncate each game's write-ahead log (`-wal`) and the registry's log |

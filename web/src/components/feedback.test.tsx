@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
-import { DEFINITIONS, DefinedLabel, LoadError } from './feedback';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import type { UseQueryResult } from '@tanstack/react-query';
+import { DEFINITIONS, DefinedLabel, LoadError, QueryRegion } from './feedback';
 import { ApiError } from '@/api/client';
 
 describe('definitions', () => {
@@ -12,6 +13,33 @@ describe('definitions', () => {
     expect(screen.getByText('Players')).toHaveClass('def');
     expect(screen.getByText('Players')).toHaveAttribute('tabindex', '0');
     expect(screen.getByText('Something else').closest('.def')).toBeNull();
+  });
+});
+
+describe('Archive-limited answers', () => {
+  function query(data: Record<string, unknown>, refetch = vi.fn()) {
+    return { data, refetch } as unknown as UseQueryResult<Record<string, unknown>>;
+  }
+
+  it('keeps results visible beside a live-range notice', () => {
+    render(<QueryRegion query={query({ history_note: 'Live data only for part of this range.' })}>
+      {() => <div>Results</div>}
+    </QueryRegion>);
+    expect(screen.getByRole('status')).toHaveTextContent('Live data only for part of this range.');
+    expect(screen.getByText('Results')).toBeVisible();
+  });
+
+  it('shows a catch-up state and rechecks it without rendering incomplete results', () => {
+    const refetch = vi.fn();
+    const pending = {
+      ...query({}, refetch), data: undefined, isError: true,
+      error: new ApiError('Levels are catching up with archived events.', 409, 'catching_up'),
+    } as UseQueryResult<Record<string, unknown>>;
+    render(<QueryRegion query={pending}>{() => <div>Results</div>}</QueryRegion>);
+    expect(screen.getByRole('status')).toHaveTextContent('Levels are catching up');
+    expect(screen.queryByText('Results')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(refetch).toHaveBeenCalledOnce();
   });
 });
 

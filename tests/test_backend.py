@@ -4167,3 +4167,37 @@ def test_database_health_is_only_available_to_global_admins(team):
     assert result.status_code == 200
     assert result.headers["Cache-Control"] == "no-store"
     assert result.json()["games"] == []
+
+
+def test_only_global_admin_can_set_game_raw_retention(team):
+    client, as_user, _ = team
+    boss = as_user(ADMIN_EMAIL)
+    workspace = client.get("/v1/workspaces", headers=boss).json()[0]
+    game = client.post(
+        "/v1/games",
+        headers=boss,
+        json={"name": "Retention", "bundle_id": "com.example.retention", "platform": "android"},
+    ).json()
+    url = f"/v1/games/{game['id']}/raw-retention"
+    for role in ("lead", "member"):
+        email = f"{role}@example.com"
+        assert (
+            client.post(
+                "/v1/team",
+                headers=boss,
+                json={
+                    "email": email,
+                    "role": role,
+                    "workspace_id": workspace["id"],
+                },
+            ).status_code
+            == 201
+        )
+        if role == "member":
+            client.put(f"/v1/games/{game['id']}/access", headers=boss, json={"emails": [email]})
+        assert client.get(url, headers=as_user(email)).status_code == 403
+        assert client.put(url, headers=as_user(email), json={"days": 45}).status_code == 403
+    assert client.get(url, headers=boss).json() == {"days": None, "default_days": 0}
+    for days in (45, 0, None):
+        assert client.put(url, headers=boss, json={"days": days}).json()["days"] == days
+    assert client.put(url, headers=boss, json={"days": -1}).status_code == 400

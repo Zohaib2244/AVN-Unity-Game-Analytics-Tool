@@ -229,13 +229,17 @@ CREATE INDEX IF NOT EXISTS analytics_facts_v2_session ON {table}(session_id);
 """
 
 
-def layout_triggers(table, prefix=""):
+def layout_triggers(table, prefix="", *, preserve_ids=False):
     """The triggers that fill this facts table from new events and flag irregular times
     (meta `<prefix>irregular_times`)."""
     values = ", ".join(expression.format(row="new") for expression in EXTRACTED.values())
+    columns = COLUMNS
+    if preserve_ids:
+        columns = f"id, {columns}"
+        values = f"{fact_id_floor(table)}+1, {values}"
     return f"""
 CREATE TRIGGER IF NOT EXISTS {table}_from_events AFTER INSERT ON events BEGIN
-    INSERT OR IGNORE INTO {table} ({COLUMNS}) VALUES ({values});
+    INSERT OR IGNORE INTO {table} ({columns}) VALUES ({values});
 END;
 CREATE TRIGGER IF NOT EXISTS {table}_irregular AFTER INSERT ON {table}
 WHEN typeof(new.client_us) != 'integer' OR typeof(new.server_us) != 'integer' BEGIN
@@ -243,6 +247,29 @@ WHEN typeof(new.client_us) != 'integer' OR typeof(new.server_us) != 'integer' BE
     ON CONFLICT(key) DO UPDATE SET value='1';
 END;
 """
+
+
+def fact_id_floor(table=TABLE):
+    return (
+        f"max((SELECT coalesce(max(id),0) FROM main.{table}),"
+        " coalesce((SELECT CAST(value AS INTEGER) FROM analytics_meta"
+        " WHERE key='archived_fact_id'),0))"
+    )
+
+
+def archived_fact_id(connection):
+    if not _exists(connection, "analytics_meta"):
+        return 0
+    row = connection.execute(
+        "SELECT value FROM analytics_meta WHERE key='archived_fact_id'"
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+
+def preserve_fact_ids(connection):
+    """Adopt the archive-aware insert trigger before removing the first facts."""
+    connection.execute(f"DROP TRIGGER IF EXISTS {TABLE}_from_events")
+    connection.execute(_statements(layout_triggers(TABLE, preserve_ids=True))[0])
 
 
 SCHEMA = SHARED + layout_tables(TABLE) + layout_triggers(TABLE)
@@ -314,12 +341,15 @@ def install(connection):
     """
     _begin(connection)
     if not _exists(connection, "analytics_meta") or not _exists(connection, TABLE):
+        _require_full_history(connection)
         _create(connection)
         return
     meta = read_meta(connection)
     current = layout(meta)
     if current >= SCHEMA_VERSION:  # up to date (or a newer release's layout: leave it be)
         return
+    if archived_history(connection):
+        return "Facts layout migration requires a full-history restore"
     if _exists(connection, NEXT):
         if meta.get("next_layout") == str(SCHEMA_VERSION):
             return  # already migrating
@@ -404,16 +434,41 @@ def time_column(connection):
     """The facts column that orders client times: client_us in this layout, else client_ts
     (an older layout, or irregular times; see the module docstring)."""
     _, current, irregular = facts_state(connection)
-    return "client_us" if current == SCHEMA_VERSION and not irregular else "client_ts"
+    return "client_us" if current == 2 and not irregular else "client_ts"
 
 
 def _insert_from_events(connection, table, condition, args=()):
     values = ", ".join(expression.format(row="events") for expression in EXTRACTED.values())
+    if table == TABLE and archived_fact_id(connection):
+        return connection.execute(
+            f"INSERT OR IGNORE INTO {table} (id, {COLUMNS})"
+            f" SELECT {fact_id_floor(table)} + row_number() OVER (ORDER BY events.rowid),"
+            f" {values} FROM events WHERE {condition}",
+            args,
+        ).rowcount
     return connection.execute(
         f"INSERT OR IGNORE INTO {table} ({COLUMNS}) SELECT {values} FROM events"
         f" WHERE {condition} ORDER BY events.rowid",
         args,
     ).rowcount
+
+
+class RestoreRequired(RuntimeError):
+    pass
+
+
+def archived_history(connection):
+    return archived_fact_id(connection) or (
+        _exists(connection, "retention_events")
+        and connection.execute("SELECT 1 FROM retention_events LIMIT 1").fetchone()
+    )
+
+
+def _require_full_history(connection):
+    from . import retention
+
+    if archived_history(connection):
+        raise RestoreRequired(retention.RESTORE_REQUIRED)
 
 
 def _advance(connection, meta, table, prefix, backfill_rows, verify_rows):

@@ -14,10 +14,12 @@ from . import (
     analytics,
     avn_events_standard,
     db_health,
+    event_stats,
     insights,
     longreads,
     materialize,
     readbudget,
+    retention,
     summaries,
 )
 from .config import Settings
@@ -72,6 +74,7 @@ class Storage:
     def connect(self, path, *, timeout=5):
         connection = sqlite3.connect(path, timeout=timeout)
         connection.row_factory = sqlite3.Row
+        connection.create_function("avn_unpack_session", 1, retention.unpack, deterministic=True)
         budget = readbudget.watch(connection)
         watched = longreads.opened(path, self.settings.long_read_seconds)
         try:
@@ -167,11 +170,16 @@ class Storage:
                     connection.execute(f"ALTER TABLE games ADD COLUMN {column} INTEGER")
             materialize.install_control(connection, self.settings.analytics_worker_default_enabled)
             db_health.install(connection)
+            retention.install_registry(connection)
             game_ids = [row["id"] for row in connection.execute("SELECT id FROM games")]
         for game_id in game_ids:
             if self.game_path(game_id).exists():
                 with self.connect(self.game_path(game_id)) as database:
-                    self.upgrade_game_database(database)
+                    try:
+                        issue = self.upgrade_game_database(database)
+                    except analytics.RestoreRequired as error:
+                        issue = str(error)
+                retention.record_problem(self, game_id, "facts_layout", issue)
 
     def upgrade_game_database(self, connection):
         """Tables added after v1, created on demand so existing game databases keep working.
@@ -275,8 +283,10 @@ class Storage:
                   AND json_type(payload, '$.params.environment')='text'
                 ORDER BY client_ts
             """)
-        analytics.install(connection)
+        retention.install_game(connection)
+        issue = analytics.install(connection)
         summaries.install(connection)
+        return issue
 
     def game_path(self, game_id):
         return self.root / "games" / f"{game_id}.sqlite3"
@@ -424,14 +434,39 @@ class Storage:
         game = self.get_game(game_id)
         today = timestamp()[:10] + "T00:00:00.000000+00:00"
         with self.connect(self.game_path(game_id)) as connection:
-            stats = connection.execute(
-                """SELECT count(*) AS events, min(server_ts) AS first_event,
-                          max(server_ts) AS last_event,
-                          count(*) FILTER (WHERE server_ts>=?) AS today,
-                          count(DISTINCT name) AS event_names
-                   FROM events""",
-                (today,),
-            ).fetchone()
+            connection.execute("BEGIN")
+            archived = analytics.archived_fact_id(connection)
+            totals = event_stats.name_totals(connection) if archived else None
+            if totals is not None:
+                stats = {
+                    "events": sum(row["events"] for row in totals.values()),
+                    "first_event": min(row["first_server"] for row in totals.values()),
+                    "last_event": max(row["last_server"] for row in totals.values()),
+                    "event_names": len(totals),
+                    "today": connection.execute(
+                        "SELECT count(*) FROM events WHERE server_ts>=?", (today,)
+                    ).fetchone()[0],
+                }
+            else:
+                stats = dict(
+                    connection.execute(
+                        """SELECT count(*) AS events, min(server_ts) AS first_event,
+                              max(server_ts) AS last_event,
+                              count(*) FILTER (WHERE server_ts>=?) AS today,
+                              count(DISTINCT name) AS event_names
+                       FROM events""",
+                        (today,),
+                    ).fetchone()
+                )
+                if archived:
+                    first, last = connection.execute(
+                        "SELECT min(min_server), max(max_server)"
+                        " FROM retention_parts WHERE deleted>0"
+                    ).fetchone()
+                    stats["events"] += int(retention._stat(connection, "archive_rows_deleted") or 0)
+                    stats["first_event"] = min(t for t in (stats["first_event"], first) if t)
+                    stats["last_event"] = max(t for t in (stats["last_event"], last) if t)
+                    stats["event_names"] = None
             definitions = connection.execute("SELECT count(*) FROM dictionary").fetchone()[0]
         with self.connect(self.root / "registry.sqlite3") as connection:
             keys = connection.execute(
@@ -442,7 +477,7 @@ class Storage:
         size = sum(path.stat().st_size for path in self.game_files(game_id) if path.exists())
         return {
             **game,
-            **dict(stats),
+            **stats,
             "definitions": definitions,
             "keys_total": keys["total"],
             "keys_active": keys["active"],

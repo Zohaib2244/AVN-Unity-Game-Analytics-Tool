@@ -125,11 +125,85 @@ def session_states(rows):
     return states
 
 
-# What SessionState needs of a fact, in the order insights' session reads step them.
-SESSION_FACTS = f"""SELECT player, session_id, name, client_ts, server_ts,
-           json_extract(params, '$.seq'),
-           CASE WHEN name IN ({session_state.WATCHED_SQL}) THEN params END
-    FROM analytics_facts"""
+# The columns of retention_session_facts, also used in compressed blocks.
+REPLAY_COLUMNS = (
+    "id",
+    "event_id",
+    "player",
+    "session_id",
+    "client_ts",
+    "server_ts",
+    "client_us",
+    "name",
+    "seq",
+    "params",
+    "app_version",
+    "build",
+    "country",
+    "platform",
+    "environment",
+    "delivery",
+)
+
+
+def session_facts(
+    connection,
+    condition,
+    args,
+    time,
+    *,
+    details=False,
+    order=None,
+    bounds=None,
+    session_ids=None,
+    deliveries=False,
+):
+    """Replay live facts and both forms of the archived session projection."""
+    from .archive_rebuild import overlay
+
+    fields = (
+        "player, session_id, name, client_ts, server_ts, {seq},"
+        f" CASE WHEN name IN ({session_state.WATCHED_SQL}) THEN params END AS params"
+    )
+    if details:
+        fields += ", coalesce(app_version, 'unknown') AS app_version"
+        fields += ", coalesce(platform, 'unknown') AS platform"
+    if deliveries:
+        fields += ", {delivery} AS delivery"
+    fields += f", {time} AS ordered_time, event_id, id"
+    order = order or session_order("ordered_time")
+    live = fields.format(
+        seq="json_extract(params, '$.seq') AS seq",
+        delivery="(SELECT json_extract(payload, '$.delivery') FROM main.events"
+        " WHERE events.event_id=analytics_facts.event_id)",
+    )
+    if not analytics.archived_fact_id(connection) or overlay(connection):
+        return connection.execute(
+            f"SELECT {live} FROM analytics_facts WHERE {condition} {order}", args
+        )
+    unpacked = ", ".join(
+        f"json_extract(item.value, '$[{index}]') AS {column}"
+        for index, column in enumerate(REPLAY_COLUMNS)
+    )
+    packed_conditions, packed_args = [], []
+    if bounds is not None:
+        packed_conditions.append("p.max_client>=? AND p.min_client<?")
+        packed_args.extend(bounds)
+    if session_ids is not None:
+        packed_conditions.append(f"p.session_id IN ({session_ids})")
+    packed_filter = " AND ".join(packed_conditions) or "1"
+    archived = fields.format(seq="seq", delivery="delivery")
+    return connection.execute(
+        f"""WITH projected AS (
+            SELECT {", ".join(REPLAY_COLUMNS)} FROM retention_session_facts
+            UNION ALL SELECT {unpacked} FROM retention_packed_sessions AS p,
+              json_each(avn_unpack_session(p.data)) AS item WHERE {packed_filter}
+        )
+        SELECT {live} FROM analytics_facts WHERE {condition}
+        UNION ALL SELECT {archived} FROM projected AS analytics_facts WHERE {condition}
+        {order}""",
+        (*packed_args, *args, *args),
+    )
 
 
 def session_order(time="client_ts"):
@@ -153,14 +227,15 @@ def _sessions(connection, low_id, high_id):
     )
     counts = {}
     rows = []
-    order = session_order(analytics.time_column(connection))
-    for row in connection.execute(
-        f"""{SESSION_FACTS}
-            WHERE session_id IN (SELECT session_id FROM temp.activity_touched)
-              AND id <= ? AND player IS NOT NULL {order}""",
+    for row in session_facts(
+        connection,
+        "session_id IN (SELECT session_id FROM temp.activity_touched)"
+        " AND id <= ? AND player IS NOT NULL",
         (high_id,),
+        analytics.time_column(connection),
+        session_ids="SELECT session_id FROM temp.activity_touched",
     ):
-        rows.append(row)
+        rows.append(tuple(row)[:7])
         counts[(row[0], row[1])] = counts.get((row[0], row[1]), 0) + 1
     connection.executemany(
         """INSERT INTO activity_sessions (session_id, player, events, seconds, has_end,

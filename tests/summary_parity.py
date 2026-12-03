@@ -12,6 +12,7 @@ def assert_summary_parity(
     delete_facts,
     partial_rows,
     chunk_rows,
+    archive_facts=None,
 ):
     """Start with a fresh, ingested game and zero kept rows.
 
@@ -56,3 +57,10 @@ def assert_summary_parity(
     same("stale after deletion")
     assert refresh() == newest
     same("rebuilt after deletion")
+
+    if archive_facts is not None:
+        before = kept_answer()
+        archive_facts()
+        through, _ = state()
+        assert through == newest
+        assert kept_answer() == before, "archived facts already covered by kept rows"

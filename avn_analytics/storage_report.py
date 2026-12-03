@@ -145,8 +145,32 @@ def compact(path, *, on_checkpoint=None):
     return {"before_bytes": before, "after_bytes": path.stat().st_size}
 
 
+def enable_incremental_vacuum(path):
+    """Configure pointer maps once, with the game's services stopped and WAL drained."""
+    connection = _connect(path)
+    try:
+        if connection.execute("PRAGMA auto_vacuum").fetchone()[0] == 2:
+            return {"changed": False}
+        busy, _, _ = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if busy:
+            raise RuntimeError("Stop the game services before enabling incremental vacuum")
+        if connection.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
+            raise RuntimeError("Could not leave WAL mode; stop the game services first")
+        try:
+            connection.execute("PRAGMA auto_vacuum=INCREMENTAL")
+            connection.execute("VACUUM")
+            if connection.execute("PRAGMA auto_vacuum").fetchone()[0] != 2:
+                raise RuntimeError("SQLite did not enable incremental vacuum")
+        finally:
+            if connection.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+                raise RuntimeError("SQLite did not restore WAL mode after VACUUM")
+    finally:
+        connection.close()
+    return {"changed": True}
+
+
 def main(arguments=None):
-    from . import db_health
+    from . import db_health, retention
     from .config import Settings
     from .storage import Storage
 
@@ -155,8 +179,25 @@ def main(arguments=None):
     parser.add_argument(
         "--slim", action="store_true", help="older events: stop repeating ID, name and times"
     )
-    parser.add_argument("--compact", action="store_true", help="give back free pages (VACUUM)")
-    parser.add_argument("--yes", action="store_true", help="confirm --compact")
+    vacuum = parser.add_mutually_exclusive_group()
+    vacuum.add_argument("--compact", action="store_true", help="give back free pages (VACUUM)")
+    vacuum.add_argument(
+        "--enable-incremental-vacuum",
+        action="store_true",
+        help="with services stopped, lock and rewrite the whole database once (VACUUM)",
+    )
+    parser.add_argument(
+        "--discard-retention-plan",
+        action="store_true",
+        help="drop a pending retention plan only if it has deleted no events",
+    )
+    parser.add_argument(
+        "--seal-damaged-retention-plan",
+        action="store_true",
+        help="a pending plan whose part was damaged after deletions: record those events as"
+        " lost and plan the rest again",
+    )
+    parser.add_argument("--yes", action="store_true", help="confirm a database maintenance action")
     options = parser.parse_args(arguments)
     settings = Settings.from_env()
     root = settings.data_dir
@@ -170,9 +211,15 @@ def main(arguments=None):
     finally:
         connection.close()
     games = [game for game in games if options.game in (None, game[0])]
-    if options.compact or options.slim:
+    if (
+        options.compact
+        or options.slim
+        or options.enable_incremental_vacuum
+        or options.discard_retention_plan
+        or options.seal_damaged_retention_plan
+    ):
         if not options.game or not options.yes:
-            print("--slim/--compact need one --game and --yes (see the help)", file=sys.stderr)
+            print("Database maintenance needs one --game and --yes", file=sys.stderr)
             return 2
     storage = Storage(settings) if options.slim or options.compact else None
     for game_id, name, platform in games:
@@ -186,6 +233,14 @@ def main(arguments=None):
                 line["slimmed_events"] = slim(path, on_checkpoint=on_checkpoint)
             if options.compact:
                 line["compacted"] = compact(path, on_checkpoint=on_checkpoint)
+        if options.enable_incremental_vacuum:
+            line["incremental_vacuum"] = enable_incremental_vacuum(path)
+        if options.discard_retention_plan:
+            line["discarded_retention_plan"] = retention.discard_pending(Storage(settings), game_id)
+        if options.seal_damaged_retention_plan:
+            line["sealed_damaged_retention_plan"] = retention.seal_damaged_pending(
+                Storage(settings), game_id
+            )
         print(json.dumps(line))
     return 0 if games else 1
 

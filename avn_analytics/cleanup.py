@@ -1,7 +1,6 @@
 """Deleting the events an app version sent, for builds nobody needs any more.
 
-The one place raw events are removed on purpose; everything else in the app keeps them. The
-owner picks versions on Game settings → Data and types the bundle ID. Removal walks the events in
+The owner picks versions on Game settings → Data and types the bundle ID. Removal walks events in
 short rowid windows, each its own transaction, so collection keeps writing between them; every
 window removes an event and its facts together, so the facts audit (two counts) stays equal.
 
@@ -22,6 +21,13 @@ WINDOW = 20_000  # event rowids looked at per transaction
 VERSION = "json_extract(payload, '$.app_version')"
 _running = {}  # game id -> the versions being deleted, while a deletion runs
 _lock = threading.Lock()
+
+
+def _require_unarchived(connection):
+    if connection.execute("SELECT 1 FROM retention_parts LIMIT 1").fetchone():
+        from .retention import RESTORE_REQUIRED
+
+        raise HTTPException(409, RESTORE_REQUIRED)
 
 
 def versions(storage, game_id):
@@ -70,6 +76,8 @@ def start(storage, game_id, chosen, confirm, done=None):
     chosen = sorted({version for version in chosen if version})
     if not chosen:
         raise HTTPException(400, "Choose at least one version")
+    with storage.connect(storage.game_path(game_id)) as connection:
+        _require_unarchived(connection)
     with _lock:
         if game_id in _running:
             raise HTTPException(409, "Already deleting events for this game")
@@ -99,6 +107,7 @@ def delete(storage, game_id, chosen):
         for low in range(0, end, WINDOW):
             connection.execute("BEGIN IMMEDIATE")
             try:
+                _require_unarchived(connection)
                 ids = [
                     row[0]
                     for row in connection.execute(

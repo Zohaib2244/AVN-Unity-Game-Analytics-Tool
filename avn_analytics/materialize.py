@@ -266,6 +266,10 @@ class Worker:
         self._pending_at = 0.0
         self._audited = {}
         self._migrated = set()  # games whose last turn went to a layout migration
+        self._retention_limits = {}
+        self._retention_overrides = {}
+        self._retention_maintenance_at = {}
+        self._retention_first = set()
         self._backoff = {}  # game id -> (monotonic time to retry, delay)
         self._turn = 0
         self._wal = Guard(storage, on_truncated=self._truncated)
@@ -322,8 +326,11 @@ class Worker:
 
     def _between_turns(self, worked):
         """Give readers time to drain, then checkpoint with our own connections closed."""
-        if worked and self.storage.settings.worker_rest_ms:
-            self._stopping.wait(self.storage.settings.worker_rest_ms / 1000)
+        rest_ms = self.storage.settings.worker_rest_ms
+        if self.job[1] == "raw event retention":
+            rest_ms = max(50, rest_ms)
+        if worked and rest_ms:
+            self._stopping.wait(rest_ms / 1000)
         if self._stopping.is_set():
             return
         try:
@@ -447,6 +454,13 @@ class Worker:
         games = [game["id"] for game in self.storage.list_games()]
         if not games:
             return False
+        try:
+            with self._registry() as connection:
+                self._retention_overrides = dict(
+                    connection.execute("SELECT game_id, days FROM retention_settings")
+                )
+        except sqlite3.OperationalError:
+            self._retention_overrides = None
         if not self.should_stop(revision):
             # One separately bounded read per tick, even while a game's facts are rebuilding.
             health_game = games[self._db_health_turn % len(games)]
@@ -495,6 +509,8 @@ class Worker:
 
     def _work_on(self, game_id, revision):
         """Run one bounded piece of work on one game."""
+        from .retention import record_problem
+
         path = self.storage.game_path(game_id)
         try:
             # While a layout migration runs (analytics.py) and the current facts are ready,
@@ -511,15 +527,31 @@ class Worker:
                     return True
                 if self.should_stop(revision):
                     return False
+            retention_first = game_id in self._retention_first
+            self._retention_first.discard(game_id)
+            if retention_first and self._retention_turn(game_id, revision):
+                return True
             with self.storage.connect(path) as connection:
                 connection.isolation_level = None
                 connection.set_progress_handler(self._interrupt(revision), 10000)
-                if summaries.catch_up(connection, lambda job: setattr(self, "job", (game_id, job))):
+                problems = {}
+                if analytics.archived_fact_id(connection):
+                    problems["report_problem"] = lambda name, reason: record_problem(
+                        self.storage, game_id, name, reason
+                    )
+                if summaries.catch_up(
+                    connection,
+                    lambda job: setattr(self, "job", (game_id, job)),
+                    **problems,
+                ):
+                    self._retention_first.add(game_id)
                     return True
             if rest and self._facts_turn(game_id, path, revision, False):
                 return True
             if self.should_stop(revision):
                 return False
+            if not retention_first and self._retention_turn(game_id, revision):
+                return True
             with self.storage.connect(path) as connection:
                 if retire_views_step(connection):
                     self.job = (game_id, "removing retired views")
@@ -533,6 +565,36 @@ class Worker:
                     f"Worker read exceeded its snapshot budget ({self.job[1]})"
                 ) from error
             raise
+
+    def _retention_turn(self, game_id, revision):
+        from . import archive_rebuild, readbudget, retention
+
+        self.job = (game_id, "raw event retention")
+        budget = readbudget.Budget(self.storage.settings.worker_snapshot_seconds)
+        with readbudget.use(budget, "raw event retention"):
+            if archive_rebuild.step(self.storage, game_id, self._interrupt(revision)):
+                self.job = (game_id, "rebuilding summaries from archive")
+                return True
+            if self._retention_overrides is None:
+                return False
+            kept = retention.days(self.storage.settings, self._retention_overrides.get(game_id))
+            if not kept:
+                return False
+            now = time.monotonic()
+            if now - self._retention_maintenance_at.get(game_id, 0) >= 2.0:
+                self._retention_maintenance_at[game_id] = now
+                if retention.maintenance(self.storage, game_id, self.clock(), kept):
+                    return True
+            worked, limit = retention.step(
+                self.storage,
+                game_id,
+                self.clock(),
+                interrupt=self._interrupt(revision),
+                limit=self._retention_limits.get(game_id, retention.INITIAL_DELETE_ROWS),
+                keep_days=kept,
+            )
+        self._retention_limits[game_id] = limit
+        return worked
 
     def _audit(self, game_id, path, revision):
         """Count the game's facts against its events. True when some events have no facts (the

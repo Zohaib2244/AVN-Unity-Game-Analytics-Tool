@@ -91,6 +91,9 @@ def _ad_events(connection, source, start, end, filters, player=None):
 
     Several reads of one request ask for the same table: it is built once per connection and
     these arguments."""
+    from . import history
+
+    start = history.clip(connection, start, end, filters)
     key = json.dumps([source.table, start, end, filters, player], sort_keys=True, default=str)
     connection.execute("CREATE TEMP TABLE IF NOT EXISTS ad_events_key (key TEXT)")
     built = connection.execute("SELECT key FROM temp.ad_events_key").fetchone()
@@ -135,6 +138,9 @@ def _absent(what, sends):
 
 def _revenue_live(connection, source, start, end, filters, player, group_by, then_by):
     """What revenue() reads, from every AD_ANALYSIS event of the range (None if there is none)."""
+    from . import history
+
+    start = history.clip(connection, start, end, filters)
     _ad_events(connection, source, start, end, filters, player)
     counts = dict(
         connection.execute(
@@ -396,6 +402,9 @@ def _health_table(storage, connection, source, start, end, filters):
                 FROM temp.day_events"""
         )
         return
+    from . import history
+
+    start = history.clip(connection, start, end, filters)
     condition, args = insights.where(start, end, filters, source=source)
     param = source.param
     dimensions = _dimensions(source)
@@ -675,6 +684,11 @@ def _first_day_retention(connection, source, start, end, filters):
         if kept_days is not None
         else "AND substr(client_ts, 1, 10) = impact_cohort.cday"
     )
+    from . import history
+
+    if kept_days is None or history.clip(connection, start, end, filters) != start:
+        if error := history.unavailable(connection):
+            return error.answer
     if kept_days is None:
         connection.execute("DROP TABLE IF EXISTS temp.impact_cohort")
         connection.execute(
@@ -749,6 +763,8 @@ def impact(storage, game_id, start, end, filters):
         leaving = _leaving_on_ads(connection, source, start, end, filters)
         retention = _first_day_retention(connection, source, start, end, filters)
     if not leaving["available"] and not retention["available"]:
+        if retention.get("history_from"):
+            return retention
         return _absent("app events or first opens", "APP_ANALYSIS or first_open")
     return {
         "available": True,

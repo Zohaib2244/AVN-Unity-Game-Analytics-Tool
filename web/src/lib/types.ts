@@ -49,7 +49,7 @@ export type Overview = {
 };
 
 export type GameDetail = Game & {
-  event_names: number;
+  event_names: number | null;
   keys_active: number;
   keys_total: number;
   storage_bytes: number;
@@ -252,7 +252,7 @@ export type SessionSummary = {
   started_at: string; last_event_at: string; status: 'open' | 'closed'; closed_by: 'client' | 'server' | null; end_reason: string | null; in_progress: boolean;
   seconds: number; away_seconds: number; trips: number; timeout_seconds: number; measured_old_way: boolean;
 };
-export type JourneyPage = { events: JourneyEvent[]; truncated: boolean; snapshot: number | string | null; sessions?: Record<string, SessionSummary> };
+export type JourneyPage = { events: JourneyEvent[]; truncated: boolean; snapshot: number | string | null; sessions?: Record<string, SessionSummary>; archive_note?: string };
 export type SessionBar = { label: string; sessions: number };
 export type SessionDay = { day: string; sessions: number; average_seconds: number | null; median_seconds: number | null };
 export type SessionQuality = {

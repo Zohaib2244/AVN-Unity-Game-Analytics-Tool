@@ -176,6 +176,9 @@ def _launches(storage, connection, source, start, end, filters):
         )
         return
     dimensions = {name: source.dimensions[name] for name in ("app_version", "country", "platform")}
+    from . import history
+
+    start = history.clip(connection, start, end, filters)
     condition, args = insights.where(start, end, filters, source=source)
     extra = ", ".join(f"{expr} AS {name}" for name, expr in dimensions.items())
     connection.execute(

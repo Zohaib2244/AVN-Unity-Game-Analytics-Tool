@@ -66,6 +66,10 @@ def _read(connection, *, use_totals):
             for name, item in totals.items()
         }
     else:
+        from . import history
+
+        # Raw events alone hold only live history once some are archived.
+        history.require_lifetime(connection)
         ever = {
             row["name"]: {"events": row["events"], "last_seen": row["last_seen"]}
             for row in connection.execute(
