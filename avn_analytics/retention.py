@@ -361,6 +361,7 @@ def _protect_sessions(connection, marks, ids):
 
 def _delete(connection, part, records, cutoff, proof=None, *, written=None):
     """Commit one verified prefix with its deduplication keys, replay inputs and catalog."""
+    from . import level_rows
     from .storage import full_event
 
     events = [(fact_id, json.loads(payload), payload) for fact_id, payload in records]
@@ -392,6 +393,7 @@ def _delete(connection, part, records, cutoff, proof=None, *, written=None):
         if any(found.get(fact_id) != payload for fact_id, _, payload in events):
             raise PendingChanged("Events changed after archival")
         _protect_sessions(connection, marks, ids)
+        level_rows.keep_archived_keys(connection, marks, ids)
         expires = timestamp((written or datetime.now(UTC)) + timedelta(days=DEDUP_DAYS))
         connection.executemany(
             "INSERT INTO retention_events VALUES (?, ?)",

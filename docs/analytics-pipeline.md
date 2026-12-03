@@ -285,49 +285,69 @@ run log belongs to the scale plan's owner and was not edited here.
 
 ### Levels
 
-`level_rows.py` keeps each player's level-start blocks in client time and event ID order
-(`level_attempts`, a plain rowid table with a unique `(player, start_us, event_id)` key).
-An hour or reported-envelope change splits a block, and so does every `MAX_BLOCK_EVENTS`
-events, so a busy session is never rewritten whole for each new event. Activity before the
+`level_rows.py` keeps each player's level-start blocks in client time and event ID order.
+The unique block key also includes the descending fact ID so two archived deliveries can
+share the same client timestamp and event ID. An hour or reported-envelope change splits a
+block, as does the event or byte limit. Activity before the
 first start is kept because it may become a start under a new mapping or supply context for a
 later exit. Blocks retain the parameters as sent, including state, attempt ID and ordinal,
 result values and the signals that explain the end of a session. The dictionary can interpret
 any event, so physical block boundaries do not decide which events count as a level start.
 
-The worker advances by facts `id` in smaller chunks. For each touched player and client hour it
-starts at the retained block at or immediately before the earliest changed position, then
-rewrites the suffix of that hour through the new cursor. Later hours retain their own anchors.
-Like the other summaries it leaves up to `CATCH_UP_ROWS` newer facts to reads (they are read
-live), so a busy game does not take a worker turn for every new event.
+The worker locates the affected block for each new fact and keeps its neighboring boundaries.
+During a rebuild and incremental catch-up, each transaction groups changes by block and
+can advance by a smaller ID prefix to stay within the rewrite budget. The budget accounts for
+the incoming facts, affected blocks, and small cached player contributions. After the cursor
+is usable the worker leaves up to `CATCH_UP_ROWS` newer facts for reads to count live.
 
-Each block keeps its original events (zlib-compressed JSON, the last column so reads of the small
-columns stop before it) and, for count-only reads, an interpretation made with the game's
-dictionary at the time, tagged with a fingerprint of the dictionary's `canonical`, `labels` and
-`hidden` settings (`decoded_as`; other dictionary edits don't change it): the level starts it
-holds (`observed`) and a compact form in which consecutive non-level events become ordered
-caption counts (`compact`, also zlib-compressed). A count-only read uses whole blocks' compact
-form, takes only the observed starts and evidence of earlier activity from blocks before the
-range, and interprets blocks crossing a range edge from their original events, event by event.
-It does so only when every kept row carries the fingerprint of the dictionary it reads with;
-otherwise (a dictionary edit the worker has not re-interpreted yet) it interprets every kept
-event with the current mappings and labels, which is exact but slower. After an edit the worker
-re-interprets the kept blocks one player at a time (`redecode_step`, at most `REDECODE_BLOCKS`
-per transaction) in the same turn whenever the backlog of new facts is under `CATCH_UP_ROWS`,
-so a dictionary change never needs a rebuild and is applied on a busy game too. Player lists
-(one level's groups) read the original events, but only of the kept players with an
-interpreted start of that level or the next in the range. Environment corrections and segment
-membership are evaluated in the same snapshot as the kept rows and tail.
+Each block keeps its original events as zlib-compressed JSON in the last column. For count
+reads it also keeps two plain JSON projections. The selected projection carries level
+moments, feature keys, and ordered caption counts. The unselected projection retains the
+level moments and the session, version and last-feature reset evidence needed for transitions.
+SQLite selects the projection using the requested dimensions and range. The reader parses the
+selected projections once per player. The timeline index seeks to the start of the range,
+with separate indexed probes for earlier activity and any next-level availability the range
+has left unanswered (`level_attempt_starts`).
 
-For a player with at most `MAX_PART_BLOCKS` blocks the worker also keeps that player's whole
+The projections carry a fingerprint of the dictionary's `canonical`, `labels` and `hidden`
+settings (`decoded_as`). The count reader uses them when every kept row carries the current
+fingerprint. During dictionary catch-up the reader interprets the original events using the
+current mappings and labels. The worker re-interprets the blocks and updates their indexed
+starts in bounded transactions of at most `REDECODE_BLOCKS` blocks from one player, whenever the
+backlog of new facts is under `CATCH_UP_ROWS`. Player lists read the original events of
+kept players with an interpreted start of the requested level or the next one in the range.
+Environment corrections and segment membership use the same snapshot as the kept rows and tail.
+After archival, explicit player lists remain usable. Event-based segments can need archived
+lifetime events and return the standard unavailable answer.
+
+For a player within the block, event, and byte limits the worker also keeps that player's whole
 contribution to the level table and features (`level_player_parts`, worked out from the compact
 blocks, zlib-compressed, with the same fingerprint). A count-only read in "all" scope adds it as
 it is when every one of the player's blocks lies inside the range and passes the filters, the
 player has no newer facts, and returners are not excluded; otherwise it reduces the blocks.
 
-The Levels reducer uses live histories for players with newer facts before the range end.
-Player lists compute captions and session endings for the requested level. The SDK attempt
-tools (`level_attempts.py`, `level_difficulty.py`) and Where it breaks read the facts as
-before; Where it breaks' launches and ads are left to the per-day event summary.
+Count reads merge newer facts with the kept inputs in client time and event ID order. They
+decode the original events only for blocks that cross a range edge or intersect a newer fact,
+where the exact event order can split a caption run or change an attempt. Archived receipt keys
+use `(event_id, server_us)`. A redelivery with a different receive time contributes a separate
+fact. A live redelivery with the same receive time replaces its archived copy. Reads use the
+full-history identity check for that case until catch-up. Player lists and reads during
+dictionary catch-up also use live histories for players with newer facts. Player lists
+compute captions and session endings for the requested level. The SDK attempt tools
+(`level_attempts.py`, `level_difficulty.py`) and Where it breaks read the facts. Where it
+breaks uses the per-day event summary for launches and ads.
+
+The Levels version 12 upgrade discards the old Levels summary, including any progress from a
+v10 or v11 rebuild in flight. The worker rebuilds an unusable cursor even on a quiet game.
+It clears the old summary in batches and advances by at most `CHUNK_ROWS` (1,500) fact IDs
+per transaction, subject to the rewrite budget. Reads on games with local history use the
+facts fallback until the new cursor is within `MAX_BEHIND`.
+On a synthetic game with 1.68 million kept facts, the rebuild took 101 seconds of continuous
+worker time, with 37 ms median and 117 ms maximum chunk transactions.
+Games with archived facts first stage archived history in bounded worker turns, and Levels
+can report that it is catching up during that work. The focused benchmark reproduces the
+rebuild and compares both report filters against the same synthetic facts.
+[`scripts/benchmark_levels.py`](../scripts/benchmark_levels.py)
 
 The kept path reads a whole range without the `AVN_MAX_SCAN_EVENTS` cap: it never sets
 `too_many`, so Levels never answers "too many events in this range" or "too much player

@@ -25,6 +25,7 @@ CATCH_UP_ROWS = 20_000  # backlog above which the worker takes a turn
 WORKER_ROWS = 200_000  # at most this much work in a turn
 
 Reduce = Callable[[sqlite3.Connection, int, int], None]
+Add = Callable[[sqlite3.Connection, int, int], int | None]
 Reset = Callable[[sqlite3.Connection, int], int]
 
 
@@ -34,12 +35,13 @@ class Summary:
     version: int
     tables: tuple[str, ...]
     ddl: str
-    add: Reduce
+    add: Add  # may publish a smaller prefix to bound work independent of the ID span
     redo: Reduce | None = None
     reset: Reset | None = None  # optional extra cleanup; remove up to limit, return rows removed
     setting: str | None = None  # boolean Settings field for reads and request-side refresh
     job: str = ""  # worker status label
     chunk_rows: int = CHUNK_ROWS  # a summary may need smaller write transactions
+    clear_rows: int | None = None  # cap cleanup of wide summary rows independently
 
     @property
     def meta_table(self):
@@ -68,13 +70,16 @@ class Summary:
         )
 
     def _has_schema(self, connection, meta):
-        if not all(analytics._exists(connection, table) for table in self.tables):
+        if meta.get("version") != str(self.version):
             return False
-        return meta.get("version") == str(self.version) and connection.execute(
-            "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND tbl_name=?"
-            " AND name IN (?, ?)",
-            (analytics.TABLE, *self.triggers),
-        ).fetchone()[0] == len(self.triggers)
+        marks = ",".join("?" * len(self.tables))
+        found = connection.execute(
+            f"""SELECT count(*) FROM sqlite_master
+                WHERE (type='table' AND name IN ({marks}))
+                   OR (type='trigger' AND tbl_name=? AND name IN (?, ?))""",
+            (*self.tables, analytics.TABLE, *self.triggers),
+        ).fetchone()[0]
+        return found == len(self.tables) + len(self.triggers)
 
     def _usable(self, meta, facts):
         return (
@@ -186,7 +191,7 @@ class Summary:
                 return None, 0
             if meta and meta.get("stale") != "1":
                 self._set(connection, stale=1)
-            removed = self._clear(connection, limit)
+            removed = self._clear(connection, min(limit, self.clear_rows or limit))
             if removed:
                 return None, removed
             if has_schema:
@@ -199,7 +204,11 @@ class Summary:
         upper = min(_newest(connection), through + limit)
         if upper <= through:
             return through, 0
-        self.add(connection, through, upper)
+        finished = self.add(connection, through, upper)
+        if finished is not None:
+            if not through < finished <= upper:
+                raise ValueError("Summary add must advance to a cursor within the requested span")
+            upper = finished
         if self.redo is not None:
             self.redo(connection, through, upper)
         self._set(
@@ -241,13 +250,13 @@ class Summary:
             return _newest(connection) - (through or 0)
 
     def catch_up(self, connection, max_rows=WORKER_ROWS, *, threshold=CATCH_UP_ROWS, stop=None):
-        """Take a worker turn for a backlog above the threshold."""
+        """Rebuild an unusable summary, or catch up a usable cursor above the threshold."""
         if not analytics.facts_ready(connection):
             return False
         with self.read(connection) as through:
             if through is None:
                 analytics._require_full_history(connection)
-            if _newest(connection) - (through or 0) <= threshold:
+            if through is not None and _newest(connection) - through <= threshold:
                 return False
         self.refresh(connection, max_rows=max_rows, stop=stop)
         return True

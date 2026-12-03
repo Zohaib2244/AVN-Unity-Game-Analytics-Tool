@@ -2,13 +2,13 @@
 reads stay exact during worker catch-up."""
 
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from parity import HIDE_TEST, build_fixture, make_storage, ranges
 from synthetic import ANCHOR
 
 from avn_analytics import journeys, level_rows, materialize, summaries
-from avn_analytics.models import Batch, EventDefinition, timestamp
+from avn_analytics.models import Batch, EventDefinition, GameCreate, timestamp
 
 
 def _one_more_event(storage, game_id, minute):
@@ -24,6 +24,148 @@ def _one_more_event(storage, game_id, minute):
         "client_ts": timestamp(ANCHOR - timedelta(hours=2) + timedelta(minutes=minute)),
     }
     storage.ingest(game_id, Batch.model_validate({"events": [event]}), country="DE")
+
+
+def _same_hour_game(tmp_path):
+    storage = make_storage(tmp_path, analytics_read_mode="facts", read_cache_seconds=0)
+    game = storage.register_game(
+        GameCreate(name="One hour", bundle_id="com.avn.level-hour", platform="android")
+    )["id"]
+    return storage, game
+
+
+def _starts(storage, game, timings):
+    events = [
+        {
+            "event_id": str(UUID(int=key)),
+            "client_ts": timestamp(ANCHOR + timedelta(microseconds=offset)),
+            "name": "LEVEL_ANALYSIS",
+            "params": {"STATE": "Started", "LEVEL_NUMBER": 1},
+        }
+        for key, offset in timings
+    ]
+    storage.ingest(
+        game,
+        Batch.model_validate(
+            {
+                "context": {
+                    "device_id": "player",
+                    "session_id": "session",
+                    "app_version": "1",
+                    "build": "1",
+                    "platform": "android",
+                },
+                "events": events,
+            }
+        ),
+        country="US",
+    )
+
+
+def test_late_start_rewrites_only_its_block_in_a_busy_hour(tmp_path, monkeypatch):
+    storage, game = _same_hour_game(tmp_path)
+    _starts(storage, game, ((i, 2 * i) for i in range(1, 401)))
+    with storage.connect(storage.game_path(game)) as connection:
+        assert level_rows.SUMMARY.refresh(connection) == 400
+    _starts(storage, game, [(401, 3)])
+    work = []
+    decoded = level_rows._decoded
+
+    def measure(*args, **kwargs):
+        work.append(args[0])
+        return decoded(*args, **kwargs)
+
+    monkeypatch.setattr(level_rows, "_decoded", measure)
+    with storage.connect(storage.game_path(game)) as connection:
+        assert level_rows.SUMMARY.refresh(connection, max_rows=1) == 401
+    assert len(work) <= 2
+    start, end = timestamp(ANCHOR), timestamp(ANCHOR + timedelta(minutes=1))
+    assert journeys.level_progress(storage, game, start, end)["levels"][0]["attempts"] == 401
+
+
+def test_late_start_allows_concurrent_ingest(tmp_path):
+    import threading
+    from dataclasses import replace
+
+    storage, game = _same_hour_game(tmp_path)
+    _starts(storage, game, ((i, 2 * i) for i in range(1, 401)))
+    _starts(storage, game, [(401, 3)])
+    summary = level_rows.SUMMARY
+    with storage.connect(storage.game_path(game)) as writer:
+        assert summary.refresh(writer, max_rows=400) == 400
+        started = threading.Event()
+        results = []
+
+        def ingest():
+            started.set()
+            results.append(
+                storage.ingest(
+                    game,
+                    Batch.model_validate(
+                        {
+                            "context": {
+                                "device_id": "unrelated",
+                                "session_id": "s",
+                                "app_version": "1",
+                                "build": "1",
+                                "platform": "android",
+                            },
+                            "events": [
+                                {
+                                    "event_id": str(UUID(int=402)),
+                                    "client_ts": timestamp(ANCHOR + timedelta(seconds=1)),
+                                    "name": "LEVEL_ANALYSIS",
+                                    "params": {"STATE": "Started", "LEVEL_NUMBER": 1},
+                                }
+                            ],
+                        }
+                    ),
+                    country="US",
+                )
+            )
+
+        thread = threading.Thread(target=ingest)
+
+        def add(conn, low, high):
+            thread.start()
+            assert started.wait(2)
+            return summary.add(conn, low, high)
+
+        replace(summary, add=add).refresh(writer, max_rows=1)
+    thread.join()
+    assert len(results) == 1
+    assert results[0]["accepted"] == 1
+
+
+def test_refresh_can_commit_a_prefix_of_its_fact_span(tmp_path, monkeypatch):
+    storage, game = _same_hour_game(tmp_path)
+    _starts(storage, game, ((i, 2 * i) for i in range(1, 41)))
+    start, end = timestamp(ANCHOR), timestamp(ANCHOR + timedelta(minutes=1))
+    live = journeys.level_progress(storage, game, start, end)
+    monkeypatch.setattr(level_rows, "WRITE_EVENTS", 16, raising=False)
+    with storage.connect(storage.game_path(game)) as connection:
+        partial = level_rows.SUMMARY.refresh(connection, stop=lambda: True)
+        assert 0 < partial < 40
+        assert level_rows.SUMMARY.current(connection) == partial
+    assert journeys.level_progress(storage, game, start, end) == live
+    with storage.connect(storage.game_path(game)) as connection:
+        assert level_rows.SUMMARY.refresh(connection) == 40
+    assert journeys.level_progress(storage, game, start, end) == live
+
+
+def test_quiet_game_rebuilds_after_summary_upgrade(tmp_path, monkeypatch):
+    storage, game = _same_hour_game(tmp_path)
+    _starts(storage, game, ((i, 2 * i) for i in range(1, 41)))
+    start, end = timestamp(ANCHOR), timestamp(ANCHOR + timedelta(minutes=1))
+    live = journeys.level_progress(storage, game, start, end)
+    with storage.connect(storage.game_path(game)) as connection:
+        assert level_rows.SUMMARY.refresh(connection) == 40
+        level_rows.SUMMARY._set(connection, version=level_rows.VERSION - 1)
+        assert level_rows.SUMMARY.behind(connection) < level_rows.CATCH_UP_ROWS
+        assert level_rows.catch_up(connection)
+        assert level_rows.SUMMARY.current(connection) == 40
+    monkeypatch.setattr(journeys, "MAX_FUNNEL_EVENTS", 1)
+    assert journeys.level_progress(storage, game, start, end) == live
 
 
 def test_dictionary_edit_is_reinterpreted_while_events_keep_arriving(tmp_path):

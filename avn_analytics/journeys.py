@@ -790,7 +790,6 @@ def player_levels(
     detail_level=None,
     decoded=False,
     earlier=False,
-    earlier_starts=(),
 ):
     """One player's part of the level dashboards, from their rows in time order.
 
@@ -822,7 +821,7 @@ def player_levels(
         name, app_version = row["name"], row["app_version"]
         events.append((row, info))
         if name in FEATURE_NAMES or (info is not None and info[0] == "failed"):
-            step(index, row, params, info, last_level, every_row)
+            step(index, row, params, info, last_level, every_row, decoded=decoded)
         else:
             # What _Features.step does with any other event, selected or not.
             if info is not None and info[0] in ("started", "restarted"):
@@ -831,11 +830,11 @@ def player_levels(
                 seen.last = None
         if not selected:
             continue
+        if decoded:
+            for number, bucket, label, count in row["other"]:
+                _count_other(progress, number, bucket, label, count)
         if info is None:
-            if decoded:
-                for number, bucket, label, count in row["other"]:
-                    _count_other(progress, number, bucket, label, count)
-            elif (other := _other_progress(name, params, app_version, reader)) is not None:
+            if not decoded and (other := _other_progress(name, params, app_version, reader)):
                 _count_other(progress, *other)
             continue
         verb, number = info
@@ -867,7 +866,7 @@ def player_levels(
     return {
         "progress": progress,
         "groups": groups,
-        "observed": observed.union(earlier_starts),
+        "observed": observed,
         "features": seen.finish(events, groups),
     }
 
@@ -888,6 +887,21 @@ FEATURE_EVENTS = {
 FEATURE_NAMES = {name for name, _ in FEATURE_EVENTS}
 
 
+def _feature_input(name, params, info):
+    """The explicit level and keys a feature contributes, before following the player's level."""
+    if info and info[0] == "failed":
+        return info[1], [f"fails|{stories.param_text(params, 'FAIL_REASON') or 'Unspecified'}"]
+    found = FEATURE_EVENTS.get((name, stories.param_text(params, "STATE")))
+    if found is None:
+        return None
+    keys = [
+        f"{kind}|{value}"
+        for kind, parameter in found
+        if (value := stories.param_text(params, parameter))
+    ]
+    return _level_number(params), keys
+
+
 class _Features:
     """What happened on each level (ads shown, powerups used, fail reasons) for one player, with
     where the player's last meaningful event was, so the dashboards can say how often each thing
@@ -902,41 +916,24 @@ class _Features:
         self.last = None  # (level, keys) of the last event when it was one of these
         self.starts = []  # (position, level, session) of every level start
 
-    def step(self, position, row, params, info, last_level, every_row):
+    def step(self, position, row, params, info, last_level, every_row, *, decoded=False):
         if info and info[0] in ("started", "restarted"):
             self.starts.append((position, info[1], row["session_id"]))
         if not (every_row or row["selected"]):
             if row["name"] not in NOT_AN_ACTION:
                 self.last = None
             return
-        keys = []
-        if info and info[0] == "failed":
-            reason = stories.param_text(params, "FAIL_REASON")
-            keys.append(("fails", reason or "Unspecified"))
-            number = info[1]
-        else:
-            name = row["name"]
-            # Only a few event names can be one of these; the rest need no parameter lookups.
-            found = (
-                FEATURE_EVENTS.get((name, stories.param_text(params, "STATE")))
-                if name in FEATURE_NAMES
-                else None
-            )
-            if not found:
-                if name not in NOT_AN_ACTION:
-                    self.last = None
-                return
-            for kind, parameter in found:
-                value = stories.param_text(params, parameter)
-                if value:
-                    keys.append((kind, value))
-            number = _level_number(params)
-            if number is None:
-                number = last_level[0] if last_level else None
-        if number is None or not keys:
+        found = params if decoded else _feature_input(row["name"], params, info)
+        if found is None:
+            if row["name"] not in NOT_AN_ACTION:
+                self.last = None
+            return
+        number, names = found
+        if number is None and last_level:
+            number = last_level[0]
+        if number is None or not names:
             return
         mine = self.counts.setdefault(number, {})
-        names = [f"{kind}|{value}" for kind, value in keys]
         for name in names:
             mine[name] = mine.get(name, 0) + 1
         self.last = (number, names)
@@ -985,8 +982,8 @@ def _player_transitions(
     count = len(events)
     stamps = [row["client_ts"] for row, _ in events]
     sessions = {}  # session id -> its positions; a session's length is worked out when asked
-    starts, completes, fails, positions = {}, {}, {}, {}
-    first_starts, selected_starts = {}, {}
+    starts, last_completion, fails, positions = {}, {}, {}, {}
+    selected_starts = {}
     versions = {}  # app version -> first position (only versions the code counts as set)
     lowest = [None] * (count + 1)  # lowest level number among level events before a position
     for index, (row, info) in enumerate(events):
@@ -1000,16 +997,16 @@ def _player_transitions(
         lowest[index + 1] = lowest[index]
         if info:
             verb, number = info
-            positions.setdefault(number, []).append(index)
+            if details:
+                positions.setdefault(number, []).append(index)
             if lowest[index + 1] is None or number < lowest[index + 1]:
                 lowest[index + 1] = number
             if verb in ("started", "restarted"):
                 starts.setdefault(number, []).append(index)
-                first_starts.setdefault(number, index)
                 if row["selected"] or scope == "first_session":
                     selected_starts.setdefault(number, index)
             elif verb == "completed":
-                completes.setdefault(number, []).append(index)
+                last_completion[number] = index
             elif verb == "failed":
                 fails.setdefault(number, []).append(index)
     session_seconds = {}
@@ -1044,16 +1041,16 @@ def _player_transitions(
         initial = events[began][0]
         # Everything from the start's timestamp on: a suffix, ties included.
         since = bisect_left(stamps, initial["client_ts"])
-        completed = bool(completes.get(number)) and completes[number][-1] >= since
+        completed = last_completion.get(number, -1) >= since
         following = starts.get(number + 1)
         continued = bool(following) and following[-1] >= since
         higher = highest[since] is not None and highest[since] > number
         tries = len(starts[number]) - bisect_left(starts[number], since)
         failed = fails.get(number, [])
         fail_count = len(failed) - bisect_left(failed, since)
-        last_index = positions[number][-1]
         record = {"completed": completed}
         if details:
+            last_index = positions[number][-1]
             last = events[last_index][0]
             record.update(
                 {
@@ -1112,9 +1109,10 @@ def _player_transitions(
         ):
             continue
         version = initial["app_version"]
+        previous_starts = starts.get(number - 1)
         recorded_history = (
             earlier
-            or first_starts.get(number - 1, began) < began
+            or bool(previous_starts and previous_starts[0] < began)
             or (began > 0 and stamps[0] < _time_bound(start, stamps[0]))
             or bool(
                 version and any(seen != version and at < began for seen, at in versions.items())
@@ -1222,10 +1220,14 @@ def _level_scan(storage, game_id, start, end, filters, scope, *, level=None):
 
 
 def _scan_levels(storage, game_id, start, end, filters, scope, definitions):
+    from . import history
+
     reader = _Reader(stories.Labeler(definitions), defer_details=True)
     totals = _LevelTotals()
     with storage.connect(storage.game_path(game_id)) as connection:
         source = read_source(storage, connection)
+        if (filters or {}).get("segments"):
+            history.segment_guard(history.boundaries(connection), filters["segments"])
         condition, args = where(start, end, filters, source=source)
         anonymous_events = connection.execute(
             f"SELECT count(*) FROM {source.table} WHERE {condition} AND NOT ({source.identified})",
@@ -1385,11 +1387,14 @@ class _LevelTotals:
         return result
 
 
+_GROUP_BITS = {name: 1 << index for index, name in enumerate(LEVEL_GROUPS)}
+
+
 def group_summary(groups):
     """One player's memberships and the few facts the table needs, without their details."""
     started = groups.get("started", {})
     return [
-        sum(1 << index for index, name in enumerate(LEVEL_GROUPS) if name in groups),
+        sum(map(_GROUP_BITS.__getitem__, groups)),
         int(bool(started.get("completed"))),
         int(started.get("entry_context") == "returning"),
         int(started.get("entry_context") == "missing_history"),

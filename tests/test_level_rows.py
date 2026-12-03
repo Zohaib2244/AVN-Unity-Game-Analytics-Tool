@@ -2,7 +2,7 @@
 
 import json
 from datetime import datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from parity import HIDE_TEST, make_storage
@@ -142,6 +142,109 @@ def _late(storage, game_id, sdk):
         )
     for country, event in zip(countries, events, strict=True):
         storage.ingest(game_id, Batch.model_validate({"events": [event]}), country=country)
+
+
+def test_count_reads_splice_late_facts_and_probe_earlier_starts(tmp_path, monkeypatch):
+    kept = make_storage(tmp_path, analytics_read_mode="facts", read_cache_seconds=0)
+    plain = make_storage(
+        tmp_path, analytics_read_mode="facts", read_cache_seconds=0, level_rollup=False
+    )
+    game_id = _game(kept)
+    start, end = timestamp(ANCHOR), timestamp(ANCHOR + timedelta(minutes=1))
+    filters = {"environments": ["production"], "app_versions": ["2"], "countries": ["US"]}
+    reads = (
+        (filters, "all"),
+        (filters, "first_session"),
+        ({**filters, "exclude_returners": [True]}, "all"),
+    )
+
+    def ingest(version, player, entries):
+        kept.ingest(
+            game_id,
+            Batch.model_validate(
+                {
+                    "context": {
+                        "device_id": player,
+                        "session_id": f"{player}-{version}",
+                        "app_version": version,
+                        "build": version,
+                        "platform": "android",
+                        "environment": "production",
+                    },
+                    "events": [
+                        {
+                            "event_id": str(UUID(int=key)),
+                            "client_ts": timestamp(ANCHOR + timedelta(seconds=seconds)),
+                            "name": name,
+                            "params": params,
+                        }
+                        for key, seconds, name, params in entries
+                    ],
+                }
+            ),
+            country="US",
+        )
+
+    def level(key, seconds, state, number):
+        return key, seconds, "LEVEL_ANALYSIS", {"STATE": state, "LEVEL_NUMBER": number}
+
+    ingest("1", "player", [level(1, -120, "Started", 2)])
+    ingest("1", "outside-cohort", [level(2, -60, "Started", 3)])
+    ingest(
+        "2",
+        "player",
+        [
+            level(10, 10, "Started", 1),
+            (12, 15, "POWERUP_HINT", {"LEVEL_NUMBER": 1}),
+            (15, 20, "POWERUP_ANALYSIS", {"STATE": "Used", "POWERUP": "Hint", "LEVEL_NUMBER": 1}),
+            level(40, 30, "Completed", 1),
+            level(50, 40, "Started", 4),
+        ],
+    )
+    ingest("3", "player", [level(60, 50, "Completed", 4)])
+
+    def answers(storage):
+        return [
+            page(storage, game_id, start, end, arguments, scope)
+            for arguments, scope in reads
+            for page in (journeys.level_progress, journeys.level_features)
+        ]
+
+    def kept_answers():
+        with kept.connect(kept.game_path(game_id)) as connection:
+            through = level_rows.SUMMARY.current(connection)
+        if not through:
+            return answers(kept)
+
+        def replay(*args, **kwargs):
+            pytest.fail("Levels counts must only read newer facts and intersecting kept blocks")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(journeys, "player_rows", replay)
+            return answers(kept)
+
+    def ingest_more():
+        # The late start shares a timestamp with the kept completion but sorts before it.
+        ingest("2", "player", [level(20, 30, "Started", 1)])
+        levels = journeys.level_progress(plain, game_id, start, end, filters)["levels"]
+        assert levels[0]["median_seconds"] == 0
+        assert levels[0]["transition"]["available"]  # level 2 was only started before the window
+        assert levels[1]["completed"] == 1  # found the finish in the unselected version
+        assert levels[1]["observed_completed"] == 0
+
+    assert_summary_parity(
+        kept,
+        game_id,
+        level_rows.SUMMARY,
+        kept_answer=kept_answers,
+        live_answer=lambda: answers(plain),
+        ingest_more=ingest_more,
+        delete_facts=lambda: cleanup.delete(kept, game_id, ["1"]),
+        partial_rows=3,
+        chunk_rows=2,
+    )
+    levels = journeys.level_progress(kept, game_id, start, end, filters)["levels"]
+    assert not levels[0]["transition"]["available"]
 
 
 @pytest.mark.parametrize("sdk", (False, True))
