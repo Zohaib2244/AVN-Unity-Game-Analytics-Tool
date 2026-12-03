@@ -122,6 +122,7 @@ export type OverviewSummary = {
   events: number; players: number; sessions: number; new_players: number;
   context: OverviewContext; active: OverviewActive; days: OverviewDay[];
   breakdowns: Partial<Record<'environment' | 'app_version' | 'build' | 'country' | 'platform', OverviewBreakdownRow[]>>;
+  playtime: { sessions: number; players: number; play_seconds: number };
   top_events: OverviewTopEvent[]; anomalies: OverviewAnomaly[];
 };
 

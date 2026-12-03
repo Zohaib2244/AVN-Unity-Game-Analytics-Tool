@@ -1,7 +1,6 @@
 // Server status (avn-ux "server status" pattern): the machine, its live/quiet state, the key numbers,
 // then event arrivals per day for one game (remembered in ?game=, as before).
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactElement } from 'react';
-import { useNavigate, useSearch } from '@tanstack/react-router';
 import { refreshAll } from '@/api';
 import { useSession } from '@/app/session';
 import { STATE_WORD, ago } from '@/app/IngestMeter';
@@ -10,6 +9,7 @@ import { number, platformLabel, plural } from '@/lib/format';
 import type { Game } from '@/lib/types';
 import { Activity } from '@/components/Activity';
 import { Empty, Heading, LoadError, Metric } from '@/components/feedback';
+import { usePageSearch } from '@/components/pageFrame';
 import { MiniPC } from '@/components/flavour';
 import { Ico } from '@/components/icons';
 import { Heartbeat, Popover, RememberedDetails, SingleSelect, Tag } from '@avn/ui';
@@ -107,8 +107,7 @@ function ArrivalGamePicker({ games, game, onChange }: { games: Game[]; game: Gam
 export function StatusPage(): ReactElement {
   const { me, overview, overviewError, retryOverview } = useSession();
   const totalsReady = overview.totals_ready !== false;
-  const navigate = useNavigate();
-  const search = useSearch({ strict: false }) as Record<string, string | undefined>;
+  const [search, setSearch] = usePageSearch('/status');
   const game = overview.games.find((item) => item.id === search.game) || overview.games[0];
   // The same words and the same read as the sidebar chip and the game cards, asked again every 30 seconds.
   const top = freshest([...useLive(overview.games).values()]);
@@ -138,7 +137,7 @@ export function StatusPage(): ReactElement {
         <div className="panel-body">
           {game ? (
             <>
-              <div className="toolbar"><ArrivalGamePicker games={overview.games} game={game} onChange={(id) => void navigate({ to: '/status', search: { game: id }, resetScroll: false })} /></div>
+              <div className="toolbar"><ArrivalGamePicker games={overview.games} game={game} onChange={(id) => setSearch({ game: id })} /></div>
               <div id="arrivals"><Activity key={game.id} game={game} /></div>
             </>
           ) : <Empty title="No arrivals yet">Register a game and daily counts will appear here.</Empty>}

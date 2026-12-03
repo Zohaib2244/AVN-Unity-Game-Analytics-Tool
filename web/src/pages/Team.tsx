@@ -3,6 +3,8 @@
 import { useState, type ReactElement, type ReactNode } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { confirmsName } from '@avn/ui';
+import { AccessPicker } from '@/components/AccessPicker';
+import { RememberedDetails } from '@/components/Disclosure';
 import { useRead, write } from '@/api';
 import { useSession } from '@/app/session';
 import { displayDate, number, platformLabel } from '@/lib/format';
@@ -23,14 +25,13 @@ const ACTION_LABELS: Record<string, string> = {
 const gameLabel = (game: Game): string => `${game.name} · ${platformLabel(game.platform)}`;
 const personName = (person: Pick<TeamPerson, 'name' | 'email'>): string => person.name || person.email.split('@')[0]!;
 const seen = (value: string | null | undefined): string => (value ? displayDate(value) : 'Never');
-const checkedGames = (form: HTMLFormElement): string[] => [...form.querySelectorAll<HTMLInputElement>('input[name="game"]:checked')].map((input) => input.value);
 
 function AdminOnly({ title, message }: { title: string; message: string }): ReactElement {
   return <><Heading title={title} subtitle={message} /><Link className="button" to="/">Back to games</Link></>;
 }
 
 /** A dialog holding one form: the submit button shows it is working, errors land in the form's alert line. */
-function FormDialog({ open, onClose, title, submit, label, danger, children }: { open: boolean; onClose: () => void; title: string; submit: (values: Values, form: HTMLFormElement) => Promise<void>; label: string; danger?: boolean; children: ReactNode }): ReactElement {
+function FormDialog({ open, onClose, title, submit, label, danger, children }: { open: boolean; onClose: () => void; title: string; submit: (values: Values) => Promise<void>; label: string; danger?: boolean; children: ReactNode }): ReactElement {
   const { onSubmit, busy, error } = useSubmit(submit);
   return (
     <DialogShell open={open} onOpenChange={(next) => { if (!next && !busy) onClose(); }} title={title}>
@@ -43,9 +44,22 @@ function FormDialog({ open, onClose, title, submit, label, danger, children }: {
   );
 }
 
-function GameBoxes({ games, chosen }: { games: Game[]; chosen: string[] }): ReactElement {
+function GameBoxes({ games, chosen, onChange }: { games: Game[]; chosen: string[]; onChange: (chosen: string[]) => void }): ReactElement {
   if (!games.length) return <p className="help">No games in this workspace yet.</p>;
-  return <div className="check-list">{games.map((game) => <label key={game.id} className="check-row"><input type="checkbox" name="game" value={game.id} defaultChecked={chosen.includes(game.id)} /> {gameLabel(game)}</label>)}</div>;
+  return <AccessPicker label="Games" searchLabel="Search games" options={games.map((game) => ({ value: game.id, label: gameLabel(game) }))} chosen={chosen} onChange={onChange} />;
+}
+
+export function RecentActivity({ items, names }: { items: AuditEntry[]; names: Record<string, string> }): ReactElement {
+  return (
+    <RememberedDetails storageKey="avn-team-disclosures" name="recent-activity" className="panel recent-activity"
+      summary={<><span>Recent activity</span><span className="muted small"> · {number(items.length)} {items.length === 1 ? 'change' : 'changes'}</span><Ico name="chevron" size={16} /></>}>
+      {items.length ? (
+        <div className="table-wrap"><table><thead><tr><th>When</th><th>Who</th><th>What</th><th>Details</th></tr></thead><tbody>
+          {items.map((item, index) => <tr key={`${item.at}-${index}`}><td className="small muted">{displayDate(item.at)}</td><td className="small">{item.actor}</td><td>{ACTION_LABELS[item.action] || item.action}</td><td className="small muted">{item.game_id && names[item.game_id] ? `${names[item.game_id]} · ` : ''}{item.detail}</td></tr>)}
+        </tbody></table></div>
+      ) : <p className="help panel-body">Nothing yet.</p>}
+    </RememberedDetails>
+  );
 }
 
 /* ─── Team ─── */
@@ -57,6 +71,7 @@ export function TeamPage(): ReactElement {
   const { toast, toastError } = useNotify();
   const [dialog, setDialog] = useState<TeamDialog>(null);
   const [role, setRole] = useState('member');
+  const [chosen, setChosen] = useState<string[]>([]);
   const people = useRead<TeamPerson[]>(me.can_manage_team ? '/v1/team' : null);
   const activity = useRead<AuditEntry[]>(me.can_manage_team ? '/v1/audit' : null);
   if (!me.can_manage_team) return <AdminOnly title="Team" message="Only the admin can manage the team." />;
@@ -65,7 +80,7 @@ export function TeamPage(): ReactElement {
   const names = Object.fromEntries(games.map((game) => [game.id, gameLabel(game)]));
   const reload = async (message?: string) => { await session.refresh(); if (message) toast(message); };
   const patch = (email: string, body: unknown) => write(`/v1/team/${encodeURIComponent(email)}`, { method: 'PATCH', body: JSON.stringify(body) });
-  const close = () => { setDialog(null); setRole('member'); };
+  const close = () => { setDialog(null); setRole('member'); setChosen([]); };
   const changeRole = async (email: string, value: string) => {
     try { await patch(email, { workspace_id: here, role: value }); await reload('Role updated.'); }
     catch (error) { toastError(error); await reload(); }
@@ -76,7 +91,7 @@ export function TeamPage(): ReactElement {
 
   return (
     <>
-      <Heading title="Team" subtitle={`Who can use ${workspaceName}, and what they can do there. People who sign in without being listed see a “no access” page.`} actions={<button type="button" className="button primary" id="add-person" onClick={() => setDialog({ kind: 'add' })}><Ico name="plus" size={15} /> Add person</button>} />
+      <Heading title="Team" actions={<button type="button" className="button primary" id="add-person" onClick={() => setDialog({ kind: 'add' })}><Ico name="plus" size={15} /> Add person</button>} />
       <QueryRegion query={people} path="/v1/team" skeleton={<Skeleton rows={4} columns={5} />}>{(list) => {
         const members = list.filter((person) => here && person.memberships[here]);
         const admins = list.filter((person) => person.admin);
@@ -85,7 +100,7 @@ export function TeamPage(): ReactElement {
             <section className="panel">
               <div className="panel-header"><h2 title="Lead: its games and who sees them · Member: the games they are given">{workspaceName} <span className="count">{members.length}</span></h2></div>
               {members.length ? (
-                <div className="table-wrap"><table><thead><tr><th>Person</th><th>Role</th><th>Games</th><th>Last seen</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>
+                <div className="table-wrap team-members"><table><thead><tr><th>Person</th><th>Role</th><th>Games</th><th>Last seen</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>
                   {members.map((person) => {
                     const membership = here ? person.memberships[here] : undefined;
                     const count = person.game_ids.filter((id) => names[id]).length;
@@ -93,8 +108,8 @@ export function TeamPage(): ReactElement {
                       <tr key={person.email} data-email={person.email}>
                         <td>{personName(person)}<p className="small muted">{person.email}</p></td>
                         <td><select aria-label={`Role of ${person.email}`} value={membership === 'lead' ? 'lead' : 'member'} onChange={(event) => void changeRole(person.email, event.target.value)}><option value="member">Member</option><option value="lead">Team lead</option></select></td>
-                        <td>{membership === 'member' ? <button type="button" className="link-button" onClick={() => setDialog({ kind: 'games', person })}>{count ? `${count} game${count === 1 ? '' : 's'}` : 'None yet'} · choose</button> : <span className="muted">All games</span>}</td>
-                        <td className="small muted">{seen(person.last_seen_at)}</td>
+                        <td>{membership === 'member' ? <button type="button" className="link-button" onClick={() => { setChosen(person.game_ids.filter((id) => names[id])); setDialog({ kind: 'games', person }); }}>{count ? `${count} game${count === 1 ? '' : 's'}` : 'None yet'} · choose</button> : <span className="muted">All games</span>}</td>
+                        <td className="small muted team-seen">{seen(person.last_seen_at)}</td>
                         <td><button type="button" className="button danger table-action" onClick={() => setDialog({ kind: 'remove', person })}>Remove</button></td>
                       </tr>
                     );
@@ -111,35 +126,25 @@ export function TeamPage(): ReactElement {
           </>
         );
       }}</QueryRegion>
-      <QueryRegion query={activity} path="/v1/audit" skeleton={<Skeleton rows={6} columns={4} />}>{(items) => (
-        <section className="panel section-spacing">
-          <div className="panel-header"><div><h2>Recent activity</h2><p>The last {items.length} changes across every workspace</p></div></div>
-          {items.length ? (
-            <div className="table-wrap"><table><thead><tr><th>When</th><th>Who</th><th>What</th><th>Details</th></tr></thead><tbody>
-              {items.map((item, index) => <tr key={`${item.at}-${index}`}><td className="small muted">{displayDate(item.at)}</td><td className="small">{item.actor}</td><td>{ACTION_LABELS[item.action] || item.action}</td><td className="small muted">{item.game_id && names[item.game_id] ? `${names[item.game_id]} · ` : ''}{item.detail}</td></tr>)}
-            </tbody></table></div>
-          ) : <p className="help panel-body">Nothing yet.</p>}
-        </section>
-      )}</QueryRegion>
+      <QueryRegion query={activity} path="/v1/audit" skeleton={<Skeleton rows={1} columns={1} />}>{(items) => <RecentActivity items={items} names={names} />}</QueryRegion>
 
-      <FormDialog open={dialog?.kind === 'add'} onClose={close} title={`Add a person to ${workspaceName}`} label="Add person" submit={async (values, form) => {
-        await write('/v1/team', { method: 'POST', body: JSON.stringify({ email: values.email, name: values.name, role: values.role, workspace_id: here, game_ids: values.role === 'member' ? checkedGames(form) : [] }) });
+      <FormDialog open={dialog?.kind === 'add'} onClose={close} title={`Add a person to ${workspaceName}`} label="Add person" submit={async (values) => {
+        await write('/v1/team', { method: 'POST', body: JSON.stringify({ email: values.email, name: values.name, role: values.role, workspace_id: here, game_ids: values.role === 'member' ? chosen : [] }) });
         close(); await reload('Person added.');
       }}>
         <p>They sign in through Cloudflare, so also allow their email there. This list decides what they can do.</p>
         <div className="field"><label htmlFor="person-email">Email</label><input id="person-email" name="email" type="email" required placeholder="name@example.com" autoComplete="off" /></div>
         <div className="field"><label htmlFor="person-name">Name (optional)</label><input id="person-name" name="name" maxLength={80} /></div>
         <div className="field"><label htmlFor="person-role">Role</label><select id="person-role" name="role" value={role} onChange={(event) => setRole(event.target.value)}><option value="member">Member: works with the games they’re given</option><option value="lead">Team lead: manages this workspace’s games and who sees them</option><option value="admin">Admin: everything, in every workspace</option></select></div>
-        <div className="field" id="person-games" hidden={role !== 'member'}><label>Games they can see</label><GameBoxes games={games} chosen={[]} /></div>
+        <div className="field" id="person-games" hidden={role !== 'member'}><GameBoxes games={games} chosen={chosen} onChange={setChosen} /></div>
       </FormDialog>
 
       {dialog?.kind === 'games' ? (
-        <FormDialog open onClose={close} title={`Games for ${dialog.person.name || dialog.person.email}`} label="Save" submit={async (_values, form) => {
-          await patch(dialog.person.email, { workspace_id: here, game_ids: checkedGames(form) });
+        <FormDialog open onClose={close} title={`Games for ${dialog.person.name || dialog.person.email}`} label="Save" submit={async () => {
+          await patch(dialog.person.email, { workspace_id: here, game_ids: chosen });
           close(); await reload('Access updated.');
         }}>
-          <p>{dialog.person.email} can open only the games ticked here.</p>
-          <GameBoxes games={games} chosen={dialog.person.game_ids} />
+          <GameBoxes games={games} chosen={chosen} onChange={setChosen} />
         </FormDialog>
       ) : null}
 
@@ -186,12 +191,12 @@ export function WorkspacesPage(): ReactElement {
       <Heading title="Workspaces" subtitle="A workspace is a separate set of games and people, such as work and personal projects." actions={<button type="button" className="button primary" id="new-workspace" onClick={() => setDialog({ kind: 'new' })}><Ico name="plus" size={15} /> New workspace</button>} />
       <QueryRegion query={list} path="/v1/workspaces" skeleton={<Skeleton rows={3} columns={5} />}>{(items) => (
         <>
-          <section className="panel"><div className="table-wrap"><table><thead><tr><th>Name</th><th className="num">Games</th><th className="num">People</th><th title="Who may chat with NutBot in that workspace; others see it locked.">NutBot</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>
+          <section className="panel"><div className="table-wrap workspaces-table"><table><thead><tr><th>Name</th><th className="num">Games</th><th className="num">People</th><th title="Who may chat with NutBot in that workspace; others see it locked.">NutBot</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>
             {items.map((item) => (
               <tr key={item.id} data-id={item.id}>
                 <td>{item.name}{item.id === current ? <> <span className="pill good">Current</span></> : null}</td>
-                <td className="num">{number(item.games)}</td>
-                <td className="num">{number(item.members)}</td>
+                <td className="num" data-label="Games">{number(item.games)}</td>
+                <td className="num" data-label="People">{number(item.members)}</td>
                 <td><select aria-label={`Who can use NutBot in ${item.name}`} value={item.nutbot_access} onChange={(event) => void changeNutbot(item, event.target.value)}>{NUTBOT_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></td>
                 <td className="row-actions">
                   <button type="button" className="button small-button" onClick={() => { chooseWorkspace(item.id); void navigate({ to: '/' }); }}>Open</button>{' '}

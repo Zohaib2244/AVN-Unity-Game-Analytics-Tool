@@ -18,10 +18,21 @@ export function lastBrowserPage(workspace: string | null, identity: string, game
   return allowed(saved, gameIds) ? saved : null;
 }
 
+/** The address without the workspace sheet open over it: Continue goes back to the page, not the sheet. */
+export function withoutPanel(href: string): string {
+  const [path, query = ''] = href.split('?', 2) as [string, string?];
+  const params = new URLSearchParams(query.split('#')[0]);
+  if (!params.has('panel')) return href;
+  params.delete('panel');
+  const rest = params.toString();
+  return rest ? `${path}?${rest}` : path;
+}
+
 /** Remember a destination for Home's Continue link. Home and explicit links never redirect. */
 export function useBrowserPage(href: string, workspace: string | null, identity: string, gameIds: string[]): void {
   const key = keyFor(workspace, identity);
   useEffect(() => {
-    if (allowed(href, gameIds)) storeSet(key, href);
+    const page = withoutPanel(href);
+    if (allowed(page, gameIds)) storeSet(key, page);
   }, [href, key, gameIds]);
 }

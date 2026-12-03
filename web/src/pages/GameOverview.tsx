@@ -1,11 +1,10 @@
 // A game's home: the briefing overview. Setup checklist, what changed, key numbers, activity per day
-// beside "Needs a look", sections at a glance, daily active users, who's playing and top events.
-import { Share } from '@/components/Share';
+// beside "Needs a look", sections at a glance, daily active users and who's playing.
 import { useEffect, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { Link } from '@tanstack/react-router';
 import { Freshness, Segmented, Tag } from '@avn/ui';
 import { freshness, markFresh, refreshAll, useRead } from '@/api';
-import { addDays, daysBetween, number, percent, platformLabel, shortDay, today } from '@/lib/format';
+import { addDays, daysBetween, duration, number, percent, platformLabel } from '@/lib/format';
 import { DIMENSIONS, DIMENSION_LABELS, filterQuery, type Dimension } from '@/lib/filters';
 import { gamePath, gameURL } from '@/lib/games';
 import type { Game, OverviewMeasure, OverviewSummary } from '@/lib/types';
@@ -23,7 +22,6 @@ import { SectionTiles, SetupChecklist, useFacts } from './overview/Setup';
 import { signed, toggleValue } from './overview/maths';
 
 const MEASURES: Array<{ value: OverviewMeasure; label: string }> = [{ value: 'players', label: 'Players (DAU)' }, { value: 'sessions', label: 'Sessions' }, { value: 'events', label: 'Events' }];
-const SESSION_WORDS: Record<string, string> = { session_end: 'Not the number of sessions: one session can have several of these.', APP_ANALYSIS: 'Not the number of sessions: these are the app going to the background and back.' };
 /** Phones deliver late, so today and yesterday can still gain events. */
 const mayChange = (lastDay: string): boolean => lastDay >= addDays(new Date().toISOString().slice(0, 10), -1);
 const TABS = DIMENSIONS.map((key) => ({ value: key, label: DIMENSION_LABELS[key].replace('Device platform', 'Platform').replace('App version', 'Version') }));
@@ -57,24 +55,23 @@ export function GameOverviewPage({ game }: { game: Game }): ReactElement {
       <FilterBar playerGroups game={game} state={state} onChange={onChange} context={data ? { ...data.context, players: data.players } : undefined} />
       {data ? <SetupChecklist game={game} data={data} facts={facts} /> : null}
       {data?.anomalies.length ? (
-        <>
+        <section>
           <div className="strip-h"><span className="eyebrow">What changed · vs the preceding {daysBetween(state.range.from, state.range.to) + 1}-day period</span></div>
-          <div className="insights">
+          <div className="insights overview-changes">
             {data.anomalies.map((item) => <div key={item.metric} className="insight"><Tag kind="plain" dot>{item.direction === 'down' ? 'Down' : 'Up'}</Tag><b>{item.label} {signed(item.change_percent, percent)}</b><span className="s">{number(item.previous)} → {number(item.current)}</span></div>)}
           </div>
-        </>
+        </section>
       ) : null}
       <PinnedReports game={game} />
       <QueryRegion query={query} path={path} skeleton={<Skeleton kind="stats" />}>
         {(summary) => {
-          const a = summary.active || {};
-          const change = (a.dau || 0) - (a.dau_previous || 0);
+          const playtime = summary.playtime;
           return (
             <div className="kpis">
               <Metric label="Players" value={number(summary.players)} note={`${number(summary.new_players)} new · unique player IDs`} />
               <Metric label="Sessions" value={number(summary.sessions)} note={summary.players ? `${(summary.sessions / summary.players).toFixed(1)} per player` : 'with a player ID'} />
-              <Metric label="Daily active" value={number(a.dau || 0)} note={!summary.events ? 'no events yet' : a.last_day === today() ? `so far today · ${number(a.dau_previous || 0)} on ${shortDay(addDays(a.last_day, -1))}` : <><span className={`d ${change < 0 ? 'down' : 'up'}`}>{signed(change, number)}</span> vs {shortDay(addDays(a.last_day, -1))}</>} />
-              <Metric label="Stickiness" value={a.stickiness == null ? '—' : <Share part={Math.round(a.avg_dau_30 ?? 0)} whole={a.mau} percent={a.stickiness} />} note="average daily players of the month’s" />
+              <Metric label="Average session length" value={duration(playtime.sessions ? playtime.play_seconds / playtime.sessions : null)} />
+              <Metric label="Average playtime per player" value={duration(playtime.players ? playtime.play_seconds / playtime.players : null)} />
             </div>
           );
         }}
@@ -100,18 +97,10 @@ export function GameOverviewPage({ game }: { game: Game }): ReactElement {
       </div>
       {data ? <SectionTiles game={game} data={data} facts={facts} /> : null}
       {data?.events && active ? <ActiveUsers active={active} /> : null}
-      <div className="section-grid overview-grid section-spacing">
-        <section className="panel">
-          <div className="panel-header"><h2>Who’s playing</h2><Segmented label="Break down by" value={dimension} onChange={setDimension} options={TABS} /></div>
-          {loading ? <Skeleton rows={5} columns={3} /> : data ? <BreakdownTable dimension={dimension} rows={data.breakdowns[dimension] || []} total={data.players} chosen={state[dimension]} onToggle={toggle} /> : null}
-        </section>
-        <section className="panel">
-          <div className="panel-header"><h2>Top events</h2><div className="quiet-actions"><span className="help">{data ? `${number(data.events)} events` : ''}</span><Link className="text-link" to={gamePath(game, 'dictionary')}>Dictionary <Ico name="arrow" size={13} /></Link></div></div>
-          {loading ? <Skeleton rows={5} columns={3} /> : data ? (data.top_events.length
-            ? <table className="compact-table"><thead><tr><th>Event</th><th className="num">Events</th><th className="num">Players</th></tr></thead><tbody>{data.top_events.slice(0, 10).map((row) => <tr key={row.name}><td className="mono" title={SESSION_WORDS[row.name]}>{row.name}</td><td className="num">{number(row.events)}</td><td className="num">{number(row.players)}</td></tr>)}</tbody></table>
-            : <p className="help panel-body">No events.</p>) : null}
-        </section>
-      </div>
+      <section className="panel whos-playing">
+        <div className="panel-header"><h2>Who’s playing</h2><Segmented label="Break down by" value={dimension} onChange={setDimension} options={TABS} /></div>
+        {loading ? <Skeleton rows={5} columns={3} /> : data ? <BreakdownTable dimension={dimension} rows={data.breakdowns[dimension] || []} total={data.players} chosen={state[dimension]} onToggle={toggle} /> : null}
+      </section>
     </>
   );
 }

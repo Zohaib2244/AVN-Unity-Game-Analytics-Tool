@@ -67,7 +67,7 @@ def without_session_counts(answer):
     if not isinstance(answer, dict) or "days" not in answer:
         return answer
     return {
-        **answer,
+        **{key: value for key, value in answer.items() if key != "playtime"},
         "sessions": None,
         "days": [{**day, "sessions": None} for day in answer["days"]],
         "anomalies": [item for item in answer["anomalies"] if item["metric"] != "sessions"],

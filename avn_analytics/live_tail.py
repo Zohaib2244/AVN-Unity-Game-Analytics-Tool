@@ -4,7 +4,7 @@ Read only. Events are paged by the table's rowid, which only grows as events are
 cursor (`after`) returns exactly the events stored since the last look. Every event is shown,
 editor and development builds included, since those are what an integration test sends.
 
-Narrowed to one player (user ID or device ID), the first look reads only the newest
+With player filters, the first look reads only the newest
 SCAN_ROWS events, so it stays quick on a large game; later looks only read what arrived since.
 """
 
@@ -35,11 +35,11 @@ def _event(row):
     }
 
 
-def tail(storage, game_id, after=None, player=None, limit=100):
+def tail(storage, game_id, after=None, player=None, limit=100, *, excluded=None):
     """Events stored after the `after` cursor (or the newest `limit` when it is None).
 
     Returns {"events": [... oldest first], "cursor": the cursor to pass next time,
-    "scanned_from": the oldest rowid looked at on a first look narrowed to a player, else None}.
+    "scanned_from": the oldest rowid looked at on a filtered first look, else None}.
     """
     limit = max(1, min(int(limit), MAX_EVENTS))
     player = (player or "").strip() or None
@@ -50,7 +50,7 @@ def tail(storage, game_id, after=None, player=None, limit=100):
         if after is not None:
             clauses.append("rowid > ?")
             args.append(int(after))
-        elif player:
+        elif player or excluded:
             scanned_from = max(0, newest - SCAN_ROWS)
             clauses.append("rowid > ?")
             args.append(scanned_from)
@@ -60,6 +60,14 @@ def tail(storage, game_id, after=None, player=None, limit=100):
                 " OR json_extract(payload, '$.device_id') = ?)"
             )
             args += [player, player]
+        if excluded:
+            # Use the displayed identity: a user ID when present, otherwise the device ID.
+            clauses.append(
+                "coalesce(nullif(json_extract(payload, '$.user_id'), ''),"
+                " nullif(json_extract(payload, '$.device_id'), ''), '')"
+                " NOT IN (SELECT value FROM json_each(?))"
+            )
+            args.append(json.dumps(excluded))
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         if after is None:  # the first look: the newest events, shown oldest first
             sql = (

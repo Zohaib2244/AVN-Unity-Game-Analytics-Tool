@@ -88,7 +88,17 @@ test('Continue toast offers each browser its own last view while Home and direct
     await expect(other.getByRole('heading', { name: 'Test games', exact: true })).toBeVisible();
     await other.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(other).toHaveURL(/\/games\/viewer-game\/players$/);
+    // Once per browser session: back on Games there is no second offer, and the bell never kept one.
     await page.goto('/');
+    await expect(page.getByRole('link', { name: 'Viewer test', exact: true })).toBeVisible();
+    await expect(page.getByText('Continue where you left off?')).toHaveCount(0);
+    await page.getByRole('button', { name: /Notifications/ }).click();
+    await expect(page.locator('.pop').getByText('Continue where you left off?')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    // A new browser session (its session cookie gone) offers this browser's own last view again.
+    await page.context().clearCookies();
+    await page.goto('/');
+    await expect(page.getByText('Continue where you left off?')).toHaveCount(1);
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(page).toHaveURL(/\/games\/viewer-game\/levels\?view=table$/);
   } finally { await otherBrowser.close(); }
@@ -125,7 +135,7 @@ test('slow or failed workspace totals do not block the game list or navigation',
   try {
     await page.goto('/');
     await expect(page.getByRole('link', { name: 'Viewer test', exact: true })).toBeVisible();
-    await expect(page.locator('.game-card .tag').first()).toHaveText('Loading…');
+    await expect(page.locator('.game-card .card-dau').first()).toContainText('Loading…');
     await expect(page.getByText('A simple start', { exact: true })).toHaveCount(0);
     await page.goto('/games/viewer-game/levels');
     await expect(page.getByRole('heading', { name: 'Levels', exact: true })).toBeVisible();
@@ -136,8 +146,101 @@ test('slow or failed workspace totals do not block the game list or navigation',
     await expect(page.getByRole('heading', { name: 'Players', exact: true, level: 1 })).toBeVisible();
     await expect(page.getByText('Couldn’t open your workspace.')).toHaveCount(0);
     await page.goto('/');
-    await expect(page.locator('.game-card .tag').first()).toHaveText('Unavailable');
+    await expect(page.locator('.game-card .card-dau').first()).toContainText('Unavailable');
     await expect(page.getByRole('button', { name: 'Try again', exact: true })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Viewer test', exact: true })).toBeVisible();
   } finally { release(); }
+});
+
+test('Game ingest status belongs to the top bar at every width', async ({ page }, info) => {
+  await page.route('**/v1/games/viewer-game/health/live', (route) => route.fulfill({ json: {
+    now: '2026-10-24T10:00:00Z', last_event_at: '2026-10-24T09:59:50Z',
+    per_minute: 35.8, events_24h: 42, players_now: 5, recent_minutes: 5,
+    hourly: [{ hour: '2026-10-24T09', events: 42 }], versions: [], stored_bytes: 4096,
+  } }));
+  await page.goto('/games/viewer-game/levels');
+  const status = page.getByRole('button', { name: 'Ingest status: Live' });
+  await expect(page.locator('.topbar').getByRole('button', { name: 'Ingest status: Live' })).toBeVisible();
+  await expect(page.locator('.side .ingest-trigger')).toHaveCount(0);
+  const rate = status.getByText('36/min', { exact: true });
+  if (info.project.name === 'wide') await expect(rate).toBeVisible();
+  else await expect(rate).toBeHidden();
+  await status.click();
+  const panel = page.locator('.ingest-pop');
+  await expect(panel.getByText('events in 24 h', { exact: true })).toBeVisible();
+  await expect.poll(async () => {
+    const anchor = (await status.boundingBox())!;
+    return Math.abs((await panel.boundingBox())!.y - anchor.y - anchor.height - 6);
+  }).toBeLessThan(2);
+  await page.keyboard.press('Escape');
+  await expect(panel).toBeHidden();
+});
+
+test('Workspace pages open over a game page and close back to it, filters and player kept', async ({ page }, info) => {
+  const start = '/games/viewer-game/players?player=player-two&sort=events';
+  await page.goto(start);
+  await expect(page.locator('.player-page .player-view-id')).toHaveText('player-two');
+  const open = async (label: string) => {
+    if (info.project.name === 'phone') {
+      await page.getByRole('button', { name: 'More', exact: true }).click();
+      await page.getByRole('dialog', { name: 'More' }).getByRole('button', { name: label, exact: true }).click();
+    } else {
+      await page.locator('.acct-btn').click();
+      await page.getByRole('menuitem', { name: label, exact: true }).click();
+    }
+  };
+  const sheet = page.locator('.ws-sheet .drawer');
+  const kept = (url: string) => {
+    const address = new URL(url);
+    expect(address.pathname).toBe('/games/viewer-game/players');
+    expect(address.searchParams.get('player')).toBe('player-two');
+    expect(address.searchParams.get('sort')).toBe('events');
+  };
+
+  await open('Settings');
+  await expect(sheet.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('panel')).toBe('settings');
+  kept(page.url());
+  // The sheet's header is the title: the page's own big title is not drawn again.
+  await expect(sheet.locator('h1')).toHaveCount(0);
+  // The game page stays underneath with its open player.
+  await expect(page.locator('.player-page .player-view-id')).toHaveText('player-two');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.has('panel')).toBe(false);
+  kept(page.url());
+  await expect(page.locator('.player-page .player-view-id')).toHaveText('player-two');
+
+  // Back closes it too, and does not leave the game page.
+  await open('Server status');
+  await expect(sheet.getByRole('heading', { name: 'Server status', exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(sheet).toHaveCount(0);
+  kept(page.url());
+
+  // A link with the panel opens it; closing it keeps the rest of the address.
+  await page.goto(`${start}&panel=team`);
+  await expect(sheet.getByRole('heading', { name: 'Team', exact: true })).toBeVisible();
+  await sheet.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  kept(page.url());
+
+  // The page's own route still shows the full page.
+  await page.goto('/team');
+  await expect(page).toHaveTitle(/^Team · AVN Analytics$/);
+  await expect(page.locator('#main')).toBeVisible();
+  await expect(sheet).toHaveCount(0);
+});
+
+test('Workspace pages have a workspace sidebar with the current page highlighted', async ({ page }, info) => {
+  test.skip(info.project.name === 'phone', 'Phones use the tab bar');
+  await page.goto('/status');
+  const nav = page.locator('.side .nav-links');
+  for (const label of ['Games', 'Team', 'Agent access', 'Server status', 'Usage', 'Settings', 'Workspaces']) {
+    await expect(nav.getByRole('button', { name: label, exact: true })).toHaveCount(1);
+  }
+  await expect(nav.locator('[aria-current="page"]')).toHaveText(/Server status/);
+  await nav.getByRole('button', { name: 'Team', exact: true }).click();
+  await expect(page).toHaveURL(/\/team$/);
+  await expect(nav.locator('[aria-current="page"]')).toHaveText(/Team/);
 });

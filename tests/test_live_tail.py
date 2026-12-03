@@ -73,3 +73,31 @@ def test_reading_writes_nothing_and_limit_is_capped(backend):  # noqa: F811
     assert len(result["events"]) == 1
     assert path.stat().st_mtime_ns == before
     assert live_tail.MAX_EVENTS == 200
+
+
+def test_hidden_players_do_not_take_up_slots_in_the_tail(backend):  # noqa: F811
+    admin, ingest, _ = backend
+    game = register(admin)
+    hidden = {"exclude_player": ["test-device", "tester"]}
+    _sent(
+        ingest,
+        game,
+        [
+            event(name="keep", device_id="test-device", user_id="another-player"),
+            event(name="hide_device", device_id="test-device"),
+            event(name="hide_user", device_id="someone-elses-device", user_id="tester"),
+        ],
+    )
+    first = _live(admin, game, limit=1, **hidden)
+    assert [item["name"] for item in first["events"]] == ["keep"]
+    _sent(
+        ingest,
+        game,
+        [
+            event(name="hide_later", device_id="test-device"),
+            event(name="keep_later", device_id="some-device"),
+        ],
+    )
+    second = _live(admin, game, after=first["cursor"], limit=1, **hidden)
+    assert [item["name"] for item in second["events"]] == ["keep_later"]
+    assert _live(admin, game, after=second["cursor"], **hidden)["events"] == []

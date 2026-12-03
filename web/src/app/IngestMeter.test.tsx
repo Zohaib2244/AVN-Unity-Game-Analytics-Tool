@@ -1,4 +1,4 @@
-// The sidebar's ingest meter: its state words and colours, and the panel it opens.
+// The top-bar ingest meter and its details.
 import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -32,38 +32,39 @@ describe('meter state', () => {
 });
 
 describe('IngestMeter', () => {
-  it('shows one quiet line: live, the rate and the age', () => {
+  it('shows a rounded rate and exposes the state to assistive technology', () => {
     render(<IngestMeter game={game} />);
     const chip = screen.getByRole('button', { name: /Live/ });
     expect(chip).toHaveTextContent('38/min');
-    expect(chip).toHaveTextContent('4s ago');
-    expect(chip).toHaveClass('live');
+    expect(chip).not.toHaveTextContent('4s ago');
+    expect(chip).toHaveClass('is-live');
   });
 
   it('goes amber when quiet and red when nothing has arrived for a while, with no rate', () => {
     data = { ...base, last_event_at: '2026-11-03T11:52:00.000000+00:00', per_minute: 0 };
     const { unmount } = render(<IngestMeter game={game} />);
-    expect(screen.getByRole('button', { name: /Quiet/ })).toHaveClass('quiet');
+    expect(screen.getByRole('button', { name: /Quiet/ })).toHaveClass('is-quiet');
     expect(screen.queryByText(/\/min/)).toBeNull();
     unmount();
     data = { ...base, last_event_at: '2026-11-03T10:00:00.000000+00:00', per_minute: 0 };
     render(<IngestMeter game={game} />);
-    expect(screen.getByRole('button', { name: /Nothing arriving/ })).toHaveClass('stale');
+    expect(screen.getByRole('button', { name: /Nothing arriving/ })).toHaveClass('is-stale');
   });
 
-  it('says so when a game has never received an event', () => {
+  it('shows an empty state when a game has never received an event', () => {
     data = { ...base, last_event_at: null, per_minute: 0, events_24h: 0 };
     render(<IngestMeter game={game} />);
-    expect(screen.getByRole('button', { name: /No events yet/ })).toHaveClass('empty');
+    expect(screen.getByRole('button', { name: /Nothing arriving/ })).toHaveClass('is-empty');
   });
 
   it('opens a panel with the day, the players, the versions and the size, and closes on Escape', async () => {
     const user = userEvent.setup();
     render(<IngestMeter game={game} />);
     await user.click(screen.getByRole('button', { name: /Live/ }));
-    const panel = screen.getByRole('dialog', { name: /Ingest for Sand Smash/ });
+    const panel = screen.getByRole('dialog');
     expect(within(panel).getByText('12,480')).toBeInTheDocument();
     expect(within(panel).getByText('112')).toBeInTheDocument();
+    expect(within(panel).getByText('4s ago')).toBeInTheDocument();
     expect(within(panel).getByText('0.0.4 · 91%, 0.0.3 · 9%')).toBeInTheDocument();
     expect(within(panel).getByText('2.1 GB')).toBeInTheDocument();
     await user.keyboard('{Escape}');

@@ -419,7 +419,7 @@ can't show parity doesn't merge.
 
 ### Run log
 
-The manager keeps a run log outside the repo: what started, merged and failed, with
+The manager keeps `docs/scale/RUNLOG.md` on `scale/main`: what started, merged and failed, with
 measurements, so the morning review starts there.
 
 ## 6. Owner decisions (2026-12-02)

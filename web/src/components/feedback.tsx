@@ -1,11 +1,14 @@
 // Loading, errors, empty states, confirmations and toasts, the way avn-ux describes them
 // (feedback.md): a skeleton that says what is happening after two seconds, every error with a next step,
 // reversible actions undo from the toast and permanent ones ask for the name.
-import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Component, useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import type { UseQueryResult } from '@tanstack/react-query';
-import { Button, ConfirmDelete, Definition, DialogShell, useToast, type ToastKind } from '@avn/ui';
+import { createPortal } from 'react-dom';
+import { motion } from 'motion/react';
+import { Button, ConfirmDelete, Definition, DialogShell, Icon, TOAST_MS, useToast, type ToastKind } from '@avn/ui';
 import { errorMessage, errorStatus, isAbort, read, readsDays, slowLoadMessage, usualWait } from '@/api';
 import { Ico } from './icons';
+import { useSheet } from './pageFrame';
 import { IsoBlocks } from './flavour';
 
 /* ─── Skeletons ─── */
@@ -72,11 +75,11 @@ export function QueryRegion<T>({ query, path, skeleton, children, note = true }:
   }, [query.data, query.isError, query.fetchStatus]);
   if (query.data === undefined) {
     if (query.isError) return <LoadError error={query.error} onRetry={() => query.refetch()} />;
-    if (!slow) return <div aria-busy="true" />;
-    return <div aria-busy="true">{note ? <LoadingNote path={path} began={began.current} /> : null}{skeleton ?? <Skeleton />}</div>;
+    if (!slow) return <div className="query-region" aria-busy="true" />;
+    return <div className="query-region" aria-busy="true">{note ? <LoadingNote path={path} began={began.current} /> : null}{skeleton ?? <Skeleton />}</div>;
   }
   return (
-    <div aria-busy={query.isFetching || undefined}>
+    <div className="query-region" aria-busy={query.isFetching || undefined}>
       {query.isFetching ? <div className="refresh-status"><Spinner label="Updating… Showing previous results." /></div> : null}
       {query.isError ? <LoadError error={query.error} onRetry={() => query.refetch()} /> : null}
       {children(query.data)}
@@ -89,8 +92,28 @@ export function Empty({ title, children, action }: { title: string; children?: R
   return <div className="empty"><IsoBlocks /><h3>{title}</h3>{children ? <p>{children}</p> : null}{action}</div>;
 }
 
-export function Heading({ title, subtitle, actions }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode }): ReactElement {
+export function Heading({ title, subtitle, actions }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode }): ReactElement | null {
+  // In the workspace sheet the sheet's header is the title, and the actions sit in it, beside the title.
+  const sheet = useSheet();
+  if (sheet) return actions && sheet.actions ? createPortal(<div className="page-heading in-sheet">{actions}</div>, sheet.actions) : null;
   return <div className="page-heading"><div><h1 title={typeof subtitle === 'string' ? subtitle : undefined}>{title}</h1></div>{actions}</div>;
+}
+
+/** A page that failed to draw: said in words, with Try again, while the shell and the page around it keep working. */
+export function PageError({ reset }: { error?: unknown; reset?: () => void }): ReactElement {
+  return <LoadError error={new Error('This page couldn’t be shown. Try again, or reload the page.')} onRetry={reset} />;
+}
+
+/** Catches a page that fails to draw (PageError in its place); a new `resetKey`, or Try again, draws it again. */
+export class PageBoundary extends Component<{ resetKey: string; children: ReactNode }, { failed: boolean; key: string }> {
+  state = { failed: false, key: this.props.resetKey };
+  static getDerivedStateFromProps(props: { resetKey: string }, state: { key: string }) {
+    return props.resetKey === state.key ? null : { failed: false, key: props.resetKey };
+  }
+  static getDerivedStateFromError() { return { failed: true }; }
+  render(): ReactNode {
+    return this.state.failed ? <PageError reset={() => this.setState({ failed: false })} /> : this.props.children;
+  }
 }
 
 /* ─── Toasts: the old call shape on top of @avn/ui's ToastProvider ─── */
@@ -105,6 +128,34 @@ export function useNotify() {
   }, [api]);
   const toastError = useCallback((error: unknown) => { if (!isAbort(error)) notify(errorMessage(error, 'The action failed. Please try again.'), null, 'error'); }, [notify]);
   return { toast: notify, toastError, dismiss: api.dismiss };
+}
+
+/**
+ * A prompt shown as a toast but not kept in the notification history (the bell): an offer that means
+ * nothing later, such as Continue where you left off. Drawn in the shared toast stack with its look;
+ * it goes after the usual time (held while the pointer or focus is on it), on its action or on Dismiss.
+ */
+export function TransientToast({ title, detail, action, onClose }: { title: string; detail?: string; action: ToastAction; onClose: () => void }): ReactElement | null {
+  const [host, setHost] = useState<Element | null>(null);
+  const [held, setHeld] = useState(false);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => { setHost(document.querySelector('.toasts')); }, []);
+  useEffect(() => {
+    if (held) return undefined;
+    const timer = setTimeout(() => close.current(), TOAST_MS.info);
+    return () => clearTimeout(timer);
+  }, [held]);
+  if (!host) return null;
+  return createPortal(
+    <motion.div className="toast info transient-toast" role="status" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }}
+      onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)} onFocus={() => setHeld(true)} onBlur={() => setHeld(false)}>
+      <span className="t-i"><Icon name="info" /></span>
+      <div className="t-b"><b>{title}</b>{detail ? <span className="m">{detail}</span> : null}<button type="button" className="t-a" onClick={() => { action.run(); close.current(); }}>{action.label}</button></div>
+      <button type="button" className="t-x" aria-label="Dismiss" onClick={() => close.current()}><Icon name="x" /></button>
+    </motion.div>,
+    host,
+  );
 }
 
 /* ─── Confirmations: reversible actions undo from a toast; these ask first ─── */
@@ -132,7 +183,7 @@ export const DEFINITIONS: Record<string, [string, string]> = {
   Players: ['Distinct players in the range. A player is their user_id, or their device_id when there is none.', 'Editor and development data left out unless you include it'],
   Sessions: ['A session starts when the game opens, or when it comes back after 30 or more minutes away. It counts once, on the day it started.', 'From the SDK'],
   'Median length': ['The middle length of the finished sessions: time in the game, without time away.', 'Open sessions are left out'],
-  'Average length': ['The average length of the finished sessions. A few very long ones move it a lot, so read it beside the median.', 'Open sessions are left out'],
+  'Average closed session length': ['The average length of the finished sessions. A few very long ones move it a lot, so read it beside the median.', 'Open sessions are left out'],
   'Time away in ads': ['Of all the time players spent away inside a session, the share that was for an ad.', ''],
   Events: ['Every event the server stored for these days and filters.', ''],
   'Daily active': ['Players with at least one event on the last day of the range.', ''],
@@ -147,6 +198,8 @@ export const DEFINITIONS: Record<string, [string, string]> = {
   'Time to complete': ['The middle time from the first step to the last: half the players were faster.', ''],
   'Events today': ['Events received since midnight, local time.', ''],
   'Events collected': ['Every event stored for this workspace. Nothing is counted twice.', ''],
+  'Average session length': ['Total playtime divided by sessions that started in the selected range, including open sessions.', ''],
+  'Average playtime per player': ['Total playtime divided by distinct players with a session that started in the selected range.', ''],
   'Players today': ['Distinct player IDs with an event today, local time, editor data left out.', ''],
 };
 /** A label with a definition becomes a focusable dotted term; one without stays plain text. */

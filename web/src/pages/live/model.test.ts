@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildText, mergeLive, paramsText, sender, type LiveEvent } from './model';
+import { buildText, distinctShortIds, mergeLive, paramsText, sender, type LiveEvent } from './model';
 
 const at = (n: number): LiveEvent => ({ cursor: n, event_id: `e${n}`, name: `n${n}`, client_ts: '', server_ts: '', user_id: null, device_id: 'd', session_id: null, app_version: '1', environment: null, params: {} });
 
@@ -15,6 +15,10 @@ describe('mergeLive', () => {
   it('returns the same list when nothing arrived', () => {
     const shown = [at(1)];
     expect(mergeLive(shown, [])).toBe(shown);
+  });
+
+  it('keeps newest first when an answer brings older events (after hiding a player)', () => {
+    expect(mergeLive([at(9), at(8)], [at(3), at(5)]).map((item) => item.cursor)).toEqual([9, 8, 5, 3]);
   });
 });
 
@@ -32,5 +36,17 @@ describe('buildText', () => {
   it('adds the environment only when there is one', () => {
     expect(buildText({ app_version: '2.4.0', environment: null })).toBe('2.4.0');
     expect(buildText({ app_version: '2.4.0', environment: 'editor' })).toBe('2.4.0 · editor');
+  });
+});
+
+describe('distinctShortIds', () => {
+  it('shows more of IDs that would look the same shortened', () => {
+    const ids = distinctShortIds(['test-device-10-3c19ab36-f331-9881', 'test-device-11-3c19ab36-f331-9881', 'short-id']);
+    expect(ids.get('short-id')).toBe('short-id');
+    expect(ids.get('test-device-10-3c19ab36-f331-9881')).toBe('test-device-10-3…1-9881');
+    expect(ids.get('test-device-11-3c19ab36-f331-9881')).toBe('test-device-11-3…1-9881');
+  });
+  it('keeps the usual short form when it is already distinct', () => {
+    expect(distinctShortIds(['d00299b8e017a5eb3beabf6d474bffff']).get('d00299b8e017a5eb3beabf6d474bffff')).toBe('d00299b8…4bffff');
   });
 });

@@ -86,7 +86,9 @@ def _kept_sessions(connection, source, first, last, filters, through):
             WITH selected AS (
                 SELECT session_id AS covered_id, min(player) AS covered_player,
                        min(first_ts) AS covered_first, max(last_ts) AS covered_last,
-                       sum(events) AS selected_events
+                       sum(events) AS selected_events,
+                       coalesce(min(first_ts) FILTER (WHERE name='session_start'),
+                                min(first_ts)) AS started_at
                 FROM activity_hours
                 WHERE {condition} AND player IS NOT NULL AND session_id IS NOT NULL
                 GROUP BY session_id
@@ -99,7 +101,7 @@ def _kept_sessions(connection, source, first, last, filters, through):
             SELECT covered_id,
                    {analytics.encode_sql("covered_first")} AS covered_first,
                    {analytics.encode_sql("covered_last")} AS covered_last, a.seconds, a.has_end,
-                   a.end_reason, a.ended_last, a.received, a.timeout
+                   a.end_reason, a.ended_last, a.received, a.timeout, covered_player, started_at
             FROM selected JOIN activity_sessions AS a
               ON a.session_id=covered_id AND a.player=covered_player
              AND a.events=selected_events
@@ -111,10 +113,10 @@ def _kept_sessions(connection, source, first, last, filters, through):
     connection.execute(
         "CREATE UNIQUE INDEX temp.covered_session_id ON covered_sessions(covered_id)"
     )
-    return {row[0]: tuple(row)[3:] for row in connection.execute("SELECT * FROM covered_sessions")}
+    return {row[0]: tuple(row)[3:9] for row in connection.execute("SELECT * FROM covered_sessions")}
 
 
-def _read(connection, source, start, end, filters, through=None):
+def _read(connection, source, start, end, filters, through=None, *, details=True):
     """Replay partial or changed sessions, and read the detail fields of complete sessions."""
     first, last = _edges(start, end)
     condition, args = where(first, last, filters, source=source)
@@ -131,6 +133,8 @@ def _read(connection, source, start, end, filters, through=None):
             f"OR {source.time} IN (covered_first, covered_last))"
         )
         ordering = f"ORDER BY {source.time}, id"
+        if not details:
+            extra = "AND covered_id IS NULL"
     rows = connection.execute(
         f"""SELECT {source.session} AS session_id, {source.player} AS player, name, client_ts,
                    server_ts, {source.param("seq")} AS seq,
@@ -149,6 +153,8 @@ def _read(connection, source, start, end, filters, through=None):
         session.state.add(name, client_ts, server_ts, row["seq"], row["params"])
         session.player = row["player"]
         session.version, session.platform = row["app_version"], row["platform"]
+        if not details:
+            continue
         if name == "session_end":
             session.end_delays.append(seconds_between(client_ts, server_ts))
         elif name == "APP_ANALYSIS" and start <= client_ts < end:
@@ -156,6 +162,55 @@ def _read(connection, source, start, end, filters, through=None):
             if params.get("STATE") == "Launch" and params.get("PREV_EXIT") == "Background":
                 launches.append(params)
     return sessions, launches, kept
+
+
+def _through(connection, source, start, end, filters, settings):
+    if source.integer_times and activity.SUMMARY.enabled(settings):
+        return rollup_through(connection, source, *_edges(start, end), filters)
+    return None
+
+
+def _chosen_ids(sessions, start, end):
+    return [
+        key
+        for key, item in readbudget.ticked(sessions.items())
+        if start <= item.state.started_at < end
+    ]
+
+
+def _playtime(rows):
+    players = set()
+    lengths = []
+    for player, seconds in readbudget.ticked(rows):
+        players.add(player)
+        lengths.append(seconds)
+    return {
+        "sessions": len(lengths),
+        "players": len(players),
+        "play_seconds": round(session_state.total(lengths), 1),
+    }
+
+
+def playtime(connection, source, start, end, filters, settings):
+    """The Sessions totals without loading detail events for entirely covered sessions."""
+    through = _through(connection, source, start, end, filters, settings)
+    sessions, _, kept = _read(connection, source, start, end, filters, through, details=False)
+
+    def rows():
+        if kept:
+            yield from (
+                (player, round(seconds, 1))
+                for player, seconds in connection.execute(
+                    "SELECT covered_player, seconds FROM covered_sessions "
+                    "WHERE started_at>=? AND started_at<?",
+                    (start, end),
+                )
+            )
+        for key in _chosen_ids(sessions, start, end):
+            session = sessions[key]
+            yield session.player, round(session.state.seconds, 1)
+
+    return _playtime(rows())
 
 
 def _outcome(session, kept, now):
@@ -310,19 +365,10 @@ def report(storage, game_id, start, end, filters, timezone_offset_minutes=0):
         storage.connect(storage.game_path(game_id)) as connection,
         summaries.reading(connection, lambda: read_source(storage, connection)) as source,
     ):
-        first, last = _edges(start, end)
-        through = (
-            rollup_through(connection, source, first, last, filters)
-            if source.integer_times and activity.SUMMARY.enabled(storage.settings)
-            else None
-        )
+        through = _through(connection, source, start, end, filters, storage.settings)
         sessions, launches, kept = _read(connection, source, start, end, filters, through)
         usage.mark("summary" if kept else "facts" if source.facts else "raw")
-        chosen_ids = [
-            key
-            for key, item in readbudget.ticked(sessions.items())
-            if start <= item.state.started_at < end
-        ]
+        chosen_ids = _chosen_ids(sessions, start, end)
         tally = _tally(connection, start, end, filters)
         delivery = _delivery(connection, source, start, end, filters, tally)
     chosen = [sessions[key] for key in chosen_ids]
@@ -343,14 +389,15 @@ def report(storage, game_id, start, end, filters, timezone_offset_minutes=0):
     leaves = Counter(cause for item in chosen for cause in item.state.trips)
     change = _measure_change(chosen)
     return {
-        "sessions": len(chosen),
-        "players": len({item.player for item in chosen}),
+        **_playtime(
+            (item.player, outcome["seconds"])
+            for item, outcome in zip(chosen, outcomes, strict=True)
+        ),
         "closed": len(finished),
         "in_progress": sum(item["in_progress"] for item in outcomes),
         "waiting": sum(item["status"] == "open" and not item["in_progress"] for item in outcomes),
         "average_seconds": _mean(lengths),
         "median_seconds": _middle(lengths),
-        "play_seconds": round(sum(item["seconds"] for item in outcomes), 1),
         "away_seconds": round(away_total, 1),
         "ad_away_seconds": round(ad_away, 1),
         "old_way": sum(item["measured_old_way"] for item in outcomes),

@@ -279,3 +279,63 @@ def test_a_session_shared_by_two_players_is_replayed_not_kept(tmp_path, monkeypa
     assert session_report.report(kept, game_id, START, END, {}) == session_report.report(
         live, game_id, START, END, {}
     )
+
+
+def test_overview_playtime_uses_the_sessions_range_and_filters(tmp_path, monkeypatch):
+    kept = make_storage(tmp_path, analytics_read_mode="facts", activity_rollup=True)
+    live = make_storage(tmp_path, analytics_read_mode="facts", activity_rollup=False)
+    game_id = _game(kept)
+    monkeypatch.setattr(session_state, "clock", lambda: ANCHOR)
+
+    def send(session, player, country, start, duration, *, ended=True):
+        event_id = sum(ord(letter) for letter in session) * 10
+        rows = [("session_start", 0, {})]
+        if ended:
+            rows.append(("session_end", duration, {"duration_seconds": duration}))
+        else:
+            rows.append(("step", duration, {}))
+        kept.ingest(
+            game_id,
+            Batch.model_validate(
+                {
+                    "context": {
+                        "session_id": session,
+                        "device_id": player,
+                        "app_version": "1.0.0",
+                        "build": "1",
+                        "platform": "android",
+                    },
+                    "events": [
+                        {
+                            "event_id": UUID(int=event_id + index),
+                            "name": name,
+                            "client_ts": start + timedelta(seconds=seconds),
+                            "params": params,
+                        }
+                        for index, (name, seconds, params) in enumerate(rows)
+                    ],
+                }
+            ),
+            country=country,
+        )
+
+    first = ANCHOR.replace(hour=10)
+    last = first + timedelta(hours=1)
+    send("earlier", "c", "US", first - timedelta(seconds=15), 20)
+    send("closed", "a", "US", first + timedelta(seconds=20), 60)
+    send("open", "a", "US", first + timedelta(minutes=4), 45, ended=False)
+    # A session can legitimately contribute time past the end of the selected range.
+    send("crossing", "b", "GB", last - timedelta(seconds=5), 20)
+    start, end = timestamp(first), timestamp(last)
+    activity.refreshed(kept, game_id)
+    for settings in (kept, live):
+        for filters, sessions, players, play_seconds in (
+            ({}, 3, 2, 125),
+            ({"countries": ["US"]}, 2, 1, 105),
+            ({"countries": ["DE"]}, 0, 0, 0),
+        ):
+            report = session_report.report(settings, game_id, start, end, filters)
+            overview = insights.summary(settings, game_id, start, end, filters)
+            expected = {"sessions": sessions, "players": players, "play_seconds": play_seconds}
+            assert overview["playtime"] == expected
+            assert overview["playtime"] == {key: report[key] for key in expected}

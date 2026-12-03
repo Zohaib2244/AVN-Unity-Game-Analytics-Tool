@@ -8,7 +8,7 @@ type Finding = { rule: string; page: string; where: string; detail: string };
 
 const TOKEN = process.env.AVN_ADMIN_TOKEN || 'local-dev-token-not-a-secret-0123456789';
 const SECTIONS = ['overview', 'levels', 'players', 'sessions', 'ads', 'acquisition', 'performance', 'stay', 'risk', 'exports', 'dictionary', 'event-setup', 'live', 'keys', 'settings'];
-const WORKSPACE_PAGES = ['/', '/status', '/usage', '/settings', '/team', '/workspaces', '/agent-access'];
+const WORKSPACE_PAGES = ['/', '/games/new', '/status', '/usage', '/settings', '/team', '/workspaces', '/agent-access'];
 
 test.use({ launchOptions: { args: ['--js-flags=--max-old-space-size=1536'] }, extraHTTPHeaders: { Authorization: `Bearer ${TOKEN}` }, viewport: { width: 1440, height: 900 } });
 
@@ -29,6 +29,17 @@ function staticChecks(): Array<Omit<Finding, 'page'>> {
   };
   const words = (value: string): number => value.split(/\s+/).filter(Boolean).length;
   const inChat = (el: Element): boolean => !!el.closest('dialog, [role=dialog], .nutbot, [class*=nutbot]');
+
+  // R8.5 all direct page blocks use the shared vertical gap.
+  for (const stack of document.querySelectorAll('main.content > #main, main.content > #main > .query-region')) {
+    const blocks = [...stack.children].filter((el) => visible(el) && !['absolute', 'fixed'].includes(getComputedStyle(el).position));
+    for (let i = 1; i < blocks.length; i++) {
+      const previous = blocks[i - 1]!;
+      const next = blocks[i]!;
+      const gap = next.getBoundingClientRect().top - previous.getBoundingClientRect().bottom;
+      if (Math.abs(gap - 16) > 1) add('R8.5', label(next), `${gap.toFixed(1)}px after ${label(previous)}, expected 16px`);
+    }
+  }
 
   // R1.1 the same words twice in one region
   const reported = new Set<string>();

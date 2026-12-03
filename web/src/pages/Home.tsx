@@ -1,6 +1,6 @@
 // Games home (avn-ux pages.md "Games home"): workspace totals, then a grid of game status cards with
 // search, an Active / Archived / All filter and a sort, plus the dashed "Register a game" card.
-import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { useEffect, useState, type ReactElement } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Tag } from '@avn/ui';
 import { errorMessage } from '@/api';
@@ -8,9 +8,12 @@ import { useSession } from '@/app/session';
 import { STATE_WORD, ago } from '@/app/IngestMeter';
 import { freshest, useLive, type Live } from '@/app/live';
 import { lastBrowserPage } from '@/app/browserPage';
-import { PLATFORM_ORDER, gameGroups, gamePath, type GameGroup } from '@/lib/games';
+import { storeGetSession, storeSetSession } from '@/lib/store';
+import { GAME_SECTIONS, PLATFORM_ORDER, gameGroups, gamePath, type GameGroup } from '@/lib/games';
+import { WORKSPACE_PAGES } from '@/app/workspacePages';
+import type { Game } from '@/lib/types';
 import { displayDate, fileSize, number, platformLabel } from '@/lib/format';
-import { Empty, Heading, LoadError, Metric, useNotify } from '@/components/feedback';
+import { Empty, Heading, LoadError, Metric, TransientToast } from '@/components/feedback';
 import { GameAvatar } from '@/components/GameAvatar';
 import { Ico } from '@/components/icons';
 import { Pick } from '@/components/Pick';
@@ -47,7 +50,23 @@ export function homeList(all: GameGroup[], state: HomeListState): GameGroup[] {
 /** The filter the page opens with: Active, unless every game is archived. */
 export const initialHomeFilter = (all: GameGroup[]): HomeFilter => (all.length && all.every((group) => group.archived) ? 'all' : 'active');
 
-let resumeToast: number | null = null;
+/** Where Continue goes, in words: "Levels · Hazelnut Valley" or a workspace page's name. */
+export function resumeLabel(href: string, games: Game[]): string {
+  const [, first, id, section] = href.split(/[?#]/)[0]!.split('/');
+  const game = first === 'games' ? games.find((item) => item.id === id) : undefined;
+  if (game) return `${GAME_SECTIONS.find(([key]) => key === section)?.[2] ?? 'Overview'} · ${game.name}`;
+  return WORKSPACE_PAGES.find((page) => page.path === `/${first}`)?.label ?? '';
+}
+
+/** Continue where you left off is offered once per browser session, not on every visit to Games. */
+const RESUME_OFFERED = 'avn-resume-offered';
+let resumeOffered = false;
+export function takeResumeOffer(): boolean {
+  if (resumeOffered || storeGetSession(RESUME_OFFERED)) return false;
+  resumeOffered = true;
+  storeSetSession(RESUME_OFFERED, '1');
+  return true;
+}
 
 export function GameCard({ group, canManage, totalsReady = true, totalsFailed = false, live, databaseWarnings = [] }: { group: GameGroup; canManage: boolean; totalsReady?: boolean; totalsFailed?: boolean; live?: Live; databaseWarnings?: WarningLine[] }): ReactElement {
   const missing = canManage ? PLATFORM_ORDER.filter((platform) => !group.variants.some((item) => item.platform === platform)) : [];
@@ -83,14 +102,9 @@ export function HomePage(): ReactElement {
   const totalsReady = overview.totals_ready !== false;
   const resume = lastBrowserPage(workspace, me.email || me.source, overview.games.map((game) => game.id));
   const navigate = useNavigate();
-  const { toast, dismiss } = useNotify();
-  const offered = useRef<string | null>(null);
-  useEffect(() => {
-    if (!resume || offered.current === resume) return;
-    offered.current = resume;
-    if (resumeToast != null) dismiss(resumeToast);
-    resumeToast = toast('Continue where you left off?', { label: 'Continue', run: () => { void navigate({ href: resume }); } }, 'info');
-  }, [resume, navigate, toast, dismiss]);
+  // Decided once per mount (a StrictMode re-run keeps the answer) and never logged in the bell.
+  const [offer, setOffer] = useState<string | null>(null);
+  useEffect(() => { if (resume && offer == null && takeResumeOffer()) setOffer(resume); }, [resume, offer]);
   const live = useLive(overview.games);
   const all = gameGroups(overview.games);
   const archivedCount = all.filter((group) => group.archived).length;
@@ -125,6 +139,7 @@ export function HomePage(): ReactElement {
           </div>
         ) : <section className="panel"><Empty title="No games found">Try another search or filter.</Empty></section>}
       </div>
+      {offer ? <TransientToast title="Continue where you left off?" detail={resumeLabel(offer, overview.games)} action={{ label: 'Continue', run: () => { void navigate({ href: offer }); } }} onClose={() => setOffer('')} /> : null}
       {!totalsReady || overview.events ? null : (
         <section className="panel section-spacing">
           <div className="panel-header"><div><h2 title="From your first event to your next idea.">A simple start</h2></div><Ico name="pulse" size={17} /></div>

@@ -3,7 +3,8 @@
 // same ones a player's summary uses), then rewarded placements and the creatives players leave on.
 // Every panel loads on its own, so one slow or failed read never blanks the rest.
 import { Share } from '@/components/Share';
-import type { ReactElement } from 'react';
+import { useCallback, type ReactElement } from 'react';
+import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useRead } from '@/api';
 import { number } from '@/lib/format';
 import { filterQuery } from '@/lib/filters';
@@ -17,6 +18,14 @@ import { DoraScene } from '@/components/flavour';
 import { money, share, words } from './ads/model';
 
 export function AdsPage({ game }: { game: Game }): ReactElement {
+  const navigate = useNavigate({ from: '/games/$gameId/$section' });
+  const failure = useSearch({ strict: false, select: (search) => search.failure });
+  const selectFailure = useCallback((key: string | null) => {
+    void navigate({
+      to: '.', replace: true, resetScroll: false,
+      search: ({ failure: _failure, ...previous }) => key == null ? previous : { ...previous, failure: key },
+    });
+  }, [navigate]);
   const [filters, setFilters] = useFilters(game);
   const [install, setInstall] = useInstallSource(game);
   const query = filterQuery(filters);
@@ -42,7 +51,7 @@ export function AdsPage({ game }: { game: Game }): ReactElement {
       </QueryRegion>
       {networks.data?.available === false ? null : (
         <>
-          <AdWidgets scope={scope} />
+          <AdWidgets scope={scope} failureSelection={{ key: failure ?? null, onChange: selectFailure }} />
           <div className="settings-cols money-pair section-spacing">
             <section className="panel">
               <div className="panel-header"><div><h2 title="Which offers players take, and what each earns.">Rewarded placements</h2></div></div>

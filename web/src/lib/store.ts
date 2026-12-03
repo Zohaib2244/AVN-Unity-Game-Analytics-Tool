@@ -11,6 +11,20 @@ export function storeRemove(key: string): void {
   try { localStorage.removeItem(key); } catch { /* storage unavailable */ }
 }
 
+/**
+ * For this browser session only: a cookie with no expiry, shared by the browser's tabs and gone when the
+ * browser closes. Only small flags; the value never leaves this site's pages (Path=/, SameSite=Strict).
+ */
+export function storeGetSession(key: string): string | null {
+  try {
+    const found = document.cookie.split('; ').find((part) => part.startsWith(`${encodeURIComponent(key)}=`));
+    return found ? decodeURIComponent(found.slice(found.indexOf('=') + 1)) : null;
+  } catch { return null; }
+}
+export function storeSetSession(key: string, value: string): void {
+  try { document.cookie = `${encodeURIComponent(key)}=${encodeURIComponent(value)}; Path=/; SameSite=Strict`; } catch { /* cookies unavailable */ }
+}
+
 /** useState backed by localStorage (JSON). */
 export function useStored<T>(key: string, initial: T): [T, (value: T | ((previous: T) => T)) => void] {
   const [value, setValue] = useState<T>(() => { const saved = storeGet<T>(key); return saved == null ? initial : saved; });

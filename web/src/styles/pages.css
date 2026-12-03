@@ -148,9 +148,10 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-micro);padding:2px 6px;borde
 .srv-top+*{margin:0}
 
 /* page rhythm: blocks stack with one gap, so pages do not need their own margins */
-main.content{display:flex;flex-direction:column;gap:16px}
-main.content>*{margin-top:0;margin-bottom:0}
-main.content>.footnote{margin-top:auto}
+main.content { --page-gap: 16px; }
+main.content > #main, main.content > #main > .query-region { display: flex; flex-direction: column; gap: var(--page-gap); min-width: 0; }
+main.content > #main > *, main.content > #main > .query-region > * { margin-block: 0; }
+main.content > #main > .query-region:empty { display: none; }
 .section-spacing{margin-top:0}
 
 /* .btn and .select from the AVN UX components (the older .button keeps working) */

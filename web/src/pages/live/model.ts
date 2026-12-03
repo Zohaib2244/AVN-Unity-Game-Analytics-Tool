@@ -16,8 +16,10 @@ export const POLL_MS = 2000;
 export function mergeLive(shown: LiveEvent[], incoming: LiveEvent[], keep = KEEP): LiveEvent[] {
   if (!incoming.length) return shown;
   const seen = new Set(shown.map((item) => item.event_id));
-  const fresh = incoming.filter((item) => !seen.has(item.event_id)).reverse();
-  return [...fresh, ...shown].slice(0, keep);
+  const fresh = incoming.filter((item) => !seen.has(item.event_id));
+  // Newest received first, whatever the answer brought: after hiding a player the next answer can bring
+  // older events from the others, which belong below the newer ones already shown.
+  return [...fresh, ...shown].sort((a, b) => b.cursor - a.cursor).slice(0, keep);
 }
 
 /** Parameters as one line: `KEY=value · KEY=value`, objects as JSON. */
@@ -30,3 +32,21 @@ export const sender = (item: Pick<LiveEvent, 'user_id' | 'device_id'>): string =
 
 /** The build an event came from, with its environment when the game names one: `2.4.0 · editor`. */
 export const buildText = (item: Pick<LiveEvent, 'app_version' | 'environment'>): string => `${item.app_version ?? '—'}${item.environment ? ` · ${item.environment}` : ''}`;
+
+/**
+ * Short forms of player IDs that tell the shown players apart: IDs that share their start and end (test
+ * devices numbered in the middle, say) show more of their start until they differ.
+ */
+export function distinctShortIds(ids: string[]): Map<string, string> {
+  const unique = [...new Set(ids)];
+  const shorten = (id: string, head: number) => (id.length > head + 10 ? `${id.slice(0, head)}…${id.slice(-6)}` : id);
+  const head = new Map(unique.map((id) => [id, 8]));
+  for (let round = 0; round < 64; round++) {
+    const byText = new Map<string, string[]>();
+    for (const id of unique) { const text = shorten(id, head.get(id)!); byText.set(text, [...(byText.get(text) ?? []), id]); }
+    const clashing = [...byText.values()].filter((group) => group.length > 1).flat();
+    if (!clashing.length) break;
+    for (const id of clashing) head.set(id, head.get(id)! + 4);
+  }
+  return new Map(unique.map((id) => [id, shorten(id, head.get(id)!)]));
+}

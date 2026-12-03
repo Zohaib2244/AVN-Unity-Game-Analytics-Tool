@@ -87,6 +87,8 @@ def failures(storage, game_id, start, end, filters, player=None):
     with storage.connect(storage.game_path(game_id)) as connection:
         source = insights.read_source(storage, connection)
         ads._ad_events(connection, source, start, end, filters, player)
+        # Group by the expression, not the alias: SQLite reads `reason` there as the raw column,
+        # which is empty for load failures and would merge all of a format's errors into one row.
         rows = [
             dict(row)
             for row in connection.execute(
@@ -95,7 +97,7 @@ def failures(storage, game_id, start, end, filters, player=None):
                            count(*) FILTER (WHERE {LATE}) AS late,
                            min(client_ts) AS first_seen, max(client_ts) AS last_seen
                     FROM ad_events WHERE {_failures_only()} AND format IS NOT NULL
-                    GROUP BY format, state, reason ORDER BY times DESC, format"""
+                    GROUP BY format, state, {REASON} ORDER BY times DESC, format"""
             )
         ]
         for row in rows:

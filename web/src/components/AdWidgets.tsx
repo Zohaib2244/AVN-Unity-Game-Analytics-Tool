@@ -1,8 +1,9 @@
 // The ad widgets, one set for the Ads page (the whole game) and a player's summary (one player):
 // Ad states per format, Revenue with a "By" switch, revenue per day, and Failures and blocks, whose
-// rows open that failure's own page in place of the list. Same columns, same words, same behaviour on both.
-import { useMemo, useState, type ReactElement } from 'react';
+// rows open a detail panel beside the list or a drawer on phones.
+import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { Link } from '@tanstack/react-router';
+import { Button, Drawer } from '@avn/ui';
 import { useRead } from '@/api';
 import { Ico } from '@/components/icons';
 import { Pick } from '@/components/Pick';
@@ -16,7 +17,7 @@ import type { AdCount, AdFailureDetail, AdFailureKind, AdFailureRow, AdFailures,
 import { GROUPS, money, words, type AdGroup } from '@/pages/ads/model';
 
 export type AdScope = { game: Game; query: URLSearchParams; player?: string };
-type Focus = { format: string; kind: AdFailureKind; reason: string } | null;
+type FailureSelection = { key: string | null; onChange: (key: string | null) => void };
 type Narrow = { format: string; kind: string };
 
 const KIND_WORDS: Record<AdFailureKind, string> = { load_failed: 'Load failed', show_failed: 'Show failed', blocked: 'Blocked' };
@@ -119,10 +120,18 @@ export function AdDailyPanel({ scope }: { scope: AdScope }): ReactElement {
   );
 }
 
-/* ─── Failures and blocks: the list, or one failure's page ─── */
+/* ─── Failures and blocks ─── */
 
 type SortKey = 'format' | 'kind' | 'reason' | 'times' | 'players' | 'last_seen';
 const KINDS = [{ value: '', label: 'All' }, { value: 'load_failed', label: 'Load failed' }, { value: 'show_failed', label: 'Show failed' }, { value: 'blocked', label: 'Blocked' }];
+const failureKey = ({ format, kind, reason }: AdFailureRow): string => `${kind}/${encodeURIComponent(format)}/${reason}`;
+const PHONE = '(max-width: 620px)';
+const isPhone = () => window.matchMedia(PHONE).matches;
+function subscribePhone(onChange: () => void): () => void {
+  const media = window.matchMedia(PHONE);
+  media.addEventListener('change', onChange);
+  return () => media.removeEventListener('change', onChange);
+}
 
 function sortRows(rows: AdFailureRow[], key: SortKey, desc: boolean): AdFailureRow[] {
   const sign = desc ? -1 : 1;
@@ -146,7 +155,7 @@ function When({ detail }: { detail: AdFailureDetail }): ReactElement {
   const top = Math.max(...points.map((item) => item.times), 1);
   return (
     <div>
-      <div className="mini-bars warn" role="img" aria-label={`Times by ${detail.when.unit}, most ${top}`}>
+      <div className="mini-bars warn" data-dense={points.length > 60 || undefined} role="img" aria-label={`Times by ${detail.when.unit}, most ${top}`}>
         {points.map((item) => <span key={item.at} className="mini-bar" title={`${item.at.replace('T', ' ')} · ${number(item.times)}`}><i style={{ height: `${item.times ? Math.max(4, (100 * item.times) / top) : 0}%` }} /></span>)}
       </div>
       <p className="small muted">{analysisDate(detail.first_seen)} to {analysisDate(detail.last_seen)}, by {detail.when.unit}</p>
@@ -174,131 +183,176 @@ function Counts({ title, rows, total, name }: { title: string; rows: AdCount[]; 
   );
 }
 
+/** A date and its time on two lines, so a narrow column never breaks inside either. */
+function When2({ value }: { value: string }): ReactElement {
+  const at = new Date(value);
+  return <span className="when2"><span>{at.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</span><i className="when2-sep">, </i><span>{at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</span></span>;
+}
+
 /** "ca-app-pub-…/123" is an AdMob unit; any other id comes through AppLovin MAX. The failed load names the unit, not the network. */
 const unitName = (unit: string | null): ReactElement | string => {
   if (!unit) return 'Not named';
   return unit.startsWith('ca-app-pub') ? <span title={unit}>AdMob · <span className="mono">…{unit.slice(-6)}</span></span> : <span title={unit}>MAX · <span className="mono">{unit.slice(0, 8)}…</span></span>;
 };
 
-function FailurePage({ scope, rows, at, onBack, onGo }: { scope: AdScope; rows: AdFailureRow[]; at: number; onBack: () => void; onGo: (index: number) => void }): ReactElement {
-  const row = rows[at]!;
+function FailureDetail({ scope, row, phone }: { scope: AdScope; row: AdFailureRow; phone: boolean }): ReactElement {
   const url = adPath(scope, 'failure', `&format=${encodeURIComponent(row.format)}&kind=${row.kind}&reason=${encodeURIComponent(row.reason)}`);
-  const detail = useRead<AdFailureDetail>(url);
+  const detail = useRead<AdFailureDetail>(url, { keepPrevious: false });
   const players = gamePath(scope.game, 'players');
   return (
-    <section className="panel money-failure">
-      <div className="panel-header failure-head">
-        <button type="button" className="btn sm" onClick={onBack}><Ico name="arrow" size={13} /> All failures</button>
-        <h2><span className={`dot tone-${KIND_TONE[row.kind]}`} aria-hidden="true" /> {words(row.format)} · {KIND_WORDS[row.kind]}</h2>
-        <span className="quiet-actions"><span className="muted small">{at + 1} of {rows.length}</span><button type="button" className="btn sm" onClick={() => onGo((at + 1) % rows.length)}>Next</button></span>
-      </div>
-      <QueryRegion query={detail} path={url} skeleton={<Skeleton rows={6} columns={4} />}>
-        {(data) => {
-          if (!data.available) return <p className="help panel-body">{data.note ?? 'That failure did not happen in these days.'}</p>;
-          const baseline = data.late_baseline;
-          const offline = data.late_share != null && data.late_share >= 0.6 && baseline != null && data.late_share - baseline >= 0.3;
-          return (
-            <div className="panel-body failure-body">
-              <code className="failure-reason">{data.reason}</code>
-              <div className="detail-stats">
-                <div><span className="eyebrow">Times</span><b>{number(data.times)}</b></div>
-                {scope.player ? null : <div><span className="eyebrow">Players</span><b>{number(data.players)}</b></div>}
-                <div><span className="eyebrow" title="From asking the network to the failure">Load waited</span><b>{data.load_seconds != null ? `${data.load_seconds} s` : '—'}</b></div>
-                <div><span className="eyebrow" title={`Reached the server more than ${data.late_after_seconds / 60} minutes after it happened`}>Arrived late</span><b><Share part={data.late} whole={data.times} percent={data.late_share == null ? null : 100 * data.late_share} unit="events" /></b></div>
-                <div><span className="eyebrow">Last seen</span><b className="small">{analysisDate(data.last_seen)}</b></div>
-              </div>
-              {offline ? <p className="failure-reading"><b>Reading:</b> {Math.round(100 * (data.late_share ?? 0))}% of these reached the server minutes late, against {Math.round(100 * (baseline ?? 0))}% of all ad events. That fits a phone without internet, not an ad-network problem.</p> : null}
-              <div className="detail-grid">
-                <div className="detail-block"><span className="eyebrow">When</span><When detail={data} /></div>
-                <Counts title="Ad unit" rows={data.ad_units} total={data.times} name={unitName} />
-                <Counts title="Countries" rows={data.countries} total={data.times} name={(value) => countryName(value)} />
-                {scope.player ? null : <Counts title="Players hit most" rows={data.top_players} total={data.times} name={(value) => <Link to={players} search={{ player: value ?? '' }} className="mono">{(value ?? '').slice(0, 8)}…</Link>} />}
-                <Counts title="App versions" rows={data.versions} total={data.times} />
-                <Counts title="Placements" rows={data.placements} total={data.times} name={(value) => words(value)} />
-                <div className="detail-block">
-                  <span className="eyebrow">Levels</span>
-                  <p>{data.level_low == null ? 'No level sent' : data.level_low === data.level_high ? `Level ${data.level_low}` : `Level ${data.level_low} to ${data.level_high}, median ${data.level_median}`}</p>
-                </div>
-              </div>
-              <span className="eyebrow">Latest</span>
-              <div className="table-wrap">
-                <table className="compact-table">
-                  <thead><tr><th>When</th><th>Player</th><th>Country</th><th className="num">Level</th><th>Version</th><th className="num">Reached the server</th></tr></thead>
-                  <tbody>
-                    {data.latest.map((item) => (
-                      <tr key={`${item.client_ts}-${item.player}`}>
-                        <td>{analysisDate(item.client_ts)}</td>
-                        <td><Link to={players} search={{ player: item.player }} className="mono">{item.player.slice(0, 8)}…</Link></td>
-                        <td>{item.country ? countryName(item.country) : MUTED}</td>
-                        <td className="num">{item.level ?? '—'}</td>
-                        <td>{item.app_version ?? MUTED}</td>
-                        <td className="num">{item.sent_after_seconds != null && item.sent_after_seconds > data.late_after_seconds ? <span className="warn-text">{item.sent_after_seconds >= 3600 ? `${Math.round(item.sent_after_seconds / 3600)} h later` : `${Math.round(item.sent_after_seconds / 60)} min later`}</span> : 'on time'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+    <QueryRegion query={detail} path={url} skeleton={<Skeleton rows={6} columns={4} />}>
+      {(data) => {
+        if (!data.available) return <p className="help panel-body">{data.note ?? 'That failure did not happen in these days.'}</p>;
+        const baseline = data.late_baseline;
+        const offline = data.late_share != null && data.late_share >= 0.6 && baseline != null && data.late_share - baseline >= 0.3;
+        return (
+          <div className="failure-body">
+            {offline ? <p className="failure-reading">Most of these reached the server late, which fits phones without internet rather than an ad-network problem.</p> : null}
+            <code className="failure-reason">{row.reason}</code>
+            <div className="detail-stats">
+              {phone ? <div><span className="eyebrow">Times</span><b>{number(data.times)}</b></div> : null}
+              {phone && !scope.player ? <div><span className="eyebrow">Players</span><b>{number(data.players)}</b></div> : null}
+              {phone ? <div><span className="eyebrow">Last seen</span><b><When2 value={data.last_seen} /></b></div> : null}
+              <div><span className="eyebrow" title="From asking the network to the failure">Load waited</span><b>{data.load_seconds != null ? `${data.load_seconds.toFixed(1)} s` : '—'}</b></div>
+              <div><span className="eyebrow" title={`Reached the server more than ${data.late_after_seconds / 60} minutes after it happened`}>Arrived late</span><b><Share part={data.late} whole={data.times} percent={data.late_share == null ? null : 100 * data.late_share} unit="events" /></b>{offline ? <small className="muted">{Math.round(100 * baseline)}% across all ad events</small> : null}</div>
+            </div>
+            <div className="detail-grid">
+              <div className="detail-block"><span className="eyebrow">When</span><When detail={data} /></div>
+              <Counts title="Ad unit" rows={data.ad_units} total={data.times} name={unitName} />
+              <Counts title="Countries" rows={data.countries} total={data.times} name={(value) => countryName(value)} />
+              {scope.player ? null : <Counts title="Players hit most" rows={data.top_players} total={data.times} name={(value) => <Link to={players} search={{ player: value ?? '' }} className="mono">{(value ?? '').slice(0, 8)}…</Link>} />}
+              <Counts title="App versions" rows={data.versions} total={data.times} />
+              <Counts title="Placements" rows={data.placements} total={data.times} name={(value) => words(value)} />
+              <div className="detail-block">
+                <span className="eyebrow">Levels</span>
+                <p>{data.level_low == null ? 'No level sent' : data.level_low === data.level_high ? <>Level <span className="mono">{data.level_low}</span></> : <><span className="mono">{data.level_low}–{data.level_high}</span> · median <span className="mono">{data.level_median}</span></>}</p>
               </div>
             </div>
-          );
-        }}
-      </QueryRegion>
-    </section>
+            <div className="detail-block">
+              <span className="eyebrow">Latest</span>
+              <ol className="failure-latest">
+                {data.latest.map((item) => {
+                  const late = item.sent_after_seconds != null && item.sent_after_seconds > data.late_after_seconds ? item.sent_after_seconds : null;
+                  return (
+                    <li key={`${item.client_ts}-${item.player}`}>
+                      <span className="latest-when">{analysisDate(item.client_ts)}</span>
+                      <span className={late == null ? 'latest-arrived muted' : 'latest-arrived warn-text'} title="When it reached the server">{late == null ? 'arrived on time' : `arrived ${late >= 3600 ? `${Math.round(late / 3600)} h` : `${Math.round(late / 60)} min`} late`}</span>
+                      <span className="latest-meta small">
+                        <Link to={players} search={{ player: item.player }} className="mono">{item.player.slice(0, 8)}…</Link>
+                        <span>{item.country ? countryName(item.country) : 'No country'}</span>
+                        <span>{item.level == null ? 'No level' : <>Level <span className="mono">{item.level}</span></>}</span>
+                        <span>{item.app_version == null ? 'No version' : <>Version <span className="mono">{item.app_version}</span></>}</span>
+                      </span>
+                    </li>
+                  );
+                })}
+              </ol>
+            </div>
+          </div>
+        );
+      }}
+    </QueryRegion>
   );
 }
 
-export function AdFailuresPanel({ scope, narrow, onNarrow }: { scope: AdScope; narrow: Narrow; onNarrow: (narrow: Narrow) => void }): ReactElement {
+export function AdFailuresPanel({ scope, narrow, onNarrow, selection }: { scope: AdScope; narrow: Narrow; onNarrow: (narrow: Narrow) => void; selection?: FailureSelection }): ReactElement {
   const url = adPath(scope, 'failures');
   const failures = useRead<AdFailures>(url);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'times', desc: true });
   const [find, setFind] = useState('');
-  const [focus, setFocus] = useState<Focus>(null);
+  const [localKey, setLocalKey] = useState<string | null>(null);
+  const picked = selection ? selection.key : localKey;
+  const setPicked = selection?.onChange ?? setLocalKey;
+  const phone = useSyncExternalStore(subscribePhone, isPhone);
+  const body = useRef<HTMLTableSectionElement>(null);
+  const listHeading = useId();
+  const detailHeading = useId();
+  const closeDrawer = useCallback(() => {
+    body.current?.querySelector<HTMLButtonElement>('[aria-current="true"]')?.focus({ preventScroll: true });
+    setPicked(null);
+  }, [setPicked]);
   const all = failures.data?.rows ?? [];
   const formats = [...new Set(all.map((row) => row.format))];
   const shown = sortRows(all.filter((row) => (!narrow.format || row.format === narrow.format) && (!narrow.kind || row.kind === narrow.kind) && row.reason.toLowerCase().includes(find.trim().toLowerCase())), sort.key, sort.desc);
-  const at = focus ? shown.findIndex((row) => row.format === focus.format && row.kind === focus.kind && row.reason === focus.reason) : -1;
-  if (focus && at >= 0) return <FailurePage scope={scope} rows={shown} at={at} onBack={() => setFocus(null)} onGo={(index) => { const next = shown[index]!; setFocus({ format: next.format, kind: next.kind, reason: next.reason }); }} />;
+  const at = picked == null ? -1 : shown.findIndex((row) => failureKey(row) === picked);
+  const selected = shown[at];
+  const select = (row: AdFailureRow) => setPicked(failureKey(row));
+  const selectListRow = (index: number) => {
+    const row = shown[index];
+    if (!row) return;
+    body.current?.rows.item(index)?.querySelector('button')?.focus();
+    select(row);
+  };
+  const next = selected && shown.length > 1 ? (
+    <div className="failure-nav"><span className="muted small mono">{at + 1} of {shown.length}</span><Button size="sm" variant="ghost" onClick={() => select(shown[(at + 1) % shown.length]!)}>Next</Button></div>
+  ) : null;
+  const detail = selected ? <FailureDetail scope={scope} row={selected} phone={phone} /> : null;
   const head = (key: SortKey, label: string, num = false): ReactElement => (
     <th className={`${num ? 'num ' : ''}sortable${sort.key === key ? ' sorted' : ''}`} aria-sort={sort.key === key ? (sort.desc ? 'descending' : 'ascending') : 'none'}>
       <button type="button" onClick={() => setSort((s) => (s.key === key ? { key, desc: !s.desc } : { key, desc: num }))}>{label}<span className="sort-arrow">{sort.key === key ? (sort.desc ? '▼' : '▲') : ''}</span></button>
     </th>
   );
   return (
-    <section className="panel money-failures" id="money-failures">
-      <div className="panel-header">
-        <div className="title-count"><h2>Failures and blocks</h2><span className="count">{all.length}</span></div>
-        <span className="quiet-actions">
-          <Pick<string> label="Format" value={narrow.format} options={[{ value: '', label: 'All' }, ...formats.map((item) => ({ value: item, label: words(item) }))]} onChange={(format) => onNarrow({ ...narrow, format })} />
-          <Pick<string> label="Kind" value={narrow.kind} options={KINDS} onChange={(kind) => onNarrow({ ...narrow, kind })} />
-          <label className="search"><Ico name="search" size={14} /><input type="search" aria-label="Search reasons" placeholder="Search reasons…" value={find} onChange={(event) => setFind(event.target.value)} /></label>
-        </span>
-      </div>
-      <QueryRegion query={failures} path={url} skeleton={<Skeleton rows={6} columns={6} />}>
-        {() => (shown.length ? (
-          <div className="table-wrap">
-            <table className="compact-table failures-table">
-              <thead><tr>{head('format', 'Format')}{head('kind', 'Kind')}{head('reason', 'Reason')}{head('times', 'Times', true)}{scope.player ? null : head('players', 'Players', true)}{head('last_seen', 'Last seen', true)}</tr></thead>
-              <tbody>
-                {shown.map((row) => (
-                  <tr key={`${row.format}-${row.kind}-${row.reason}`} className="click" tabIndex={0} onClick={() => setFocus({ format: row.format, kind: row.kind, reason: row.reason })} onKeyDown={(event) => { if (event.key === 'Enter') setFocus({ format: row.format, kind: row.kind, reason: row.reason }); }}>
-                    <td>{words(row.format)}</td>
-                    <td><span className="kind"><span className={`dot tone-${KIND_TONE[row.kind]}`} aria-hidden="true" />{KIND_WORDS[row.kind]}</span></td>
-                    <td className="reason mono" title={row.reason}>{row.reason === NO_REASON ? <span className="muted">{row.reason}</span> : row.reason}</td>
-                    <td className="num">{number(row.times)}</td>
-                    {scope.player ? null : <td className="num">{number(row.players)}</td>}
-                    <td className="num muted">{analysisDate(row.last_seen)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : <p className="help panel-body">{all.length ? 'No failure matches.' : 'No failures or blocks in these days.'}</p>)}
-      </QueryRegion>
-    </section>
+    <div className="money-failures-layout" id="money-failures">
+      <section className="panel money-failures" aria-labelledby={listHeading}>
+        <div className="panel-header failures-head">
+          <div className="title-count"><h2 id={listHeading}>Failures and blocks</h2><span className="count">{all.length}</span></div>
+          <span className="quiet-actions">
+            <Pick<string> label="Format" value={narrow.format} options={[{ value: '', label: 'All' }, ...formats.map((item) => ({ value: item, label: words(item) }))]} onChange={(format) => onNarrow({ ...narrow, format })} />
+            <Pick<string> label="Kind" value={narrow.kind} options={KINDS} onChange={(kind) => onNarrow({ ...narrow, kind })} />
+            <label className="search"><Ico name="search" size={14} /><input type="search" aria-label="Search reasons" placeholder="Search…" value={find} onChange={(event) => setFind(event.target.value)} /></label>
+          </span>
+        </div>
+        <QueryRegion query={failures} path={url} skeleton={<Skeleton rows={6} columns={6} />}>
+          {() => (shown.length ? (
+            <div className="table-wrap">
+              <table className="compact-table failures-table">
+                <thead><tr>{head('format', 'Format')}{phone ? null : head('kind', 'Kind')}{head('reason', 'Reason')}{head('times', 'Times', true)}{scope.player ? null : head('players', 'Players', true)}{head('last_seen', 'Last seen', true)}</tr></thead>
+                <tbody ref={body}>
+                  {shown.map((row, index) => (
+                    <tr key={failureKey(row)} data-selected={index === at || undefined} onClick={() => selectListRow(index)}>
+                      {phone ? (
+                        <td><span className="format-kind">{words(row.format)}<span className="kind"><span className={`dot tone-${KIND_TONE[row.kind]}`} aria-hidden="true" />{KIND_WORDS[row.kind]}</span></span></td>
+                      ) : (
+                        <>
+                          <td>{words(row.format)}</td>
+                          <td><span className="kind"><span className={`dot tone-${KIND_TONE[row.kind]}`} aria-hidden="true" />{KIND_WORDS[row.kind]}</span></td>
+                        </>
+                      )}
+                      <td className="reason mono">
+                        <button type="button" className={row.reason === NO_REASON ? 'muted' : undefined} title={row.reason} tabIndex={index === Math.max(0, at) ? 0 : -1} aria-current={index === at || undefined} aria-haspopup={phone ? 'dialog' : undefined} onKeyDown={(event) => {
+                          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+                          event.preventDefault();
+                          selectListRow(index + (event.key === 'ArrowUp' ? -1 : 1));
+                        }}>{row.reason}</button>
+                      </td>
+                      <td className="num">{number(row.times)}</td>
+                      {scope.player ? null : <td className="num">{number(row.players)}</td>}
+                      <td className="num muted"><When2 value={row.last_seen} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <p className="help panel-body">{all.length ? 'No failure matches.' : 'No failures or blocks in these days.'}</p>)}
+        </QueryRegion>
+      </section>
+      {phone ? (
+        <div className="money-failure-sheet">
+          <Drawer open={!!selected} onClose={closeDrawer} title={selected ? `${words(selected.format)} · ${KIND_WORDS[selected.kind]}` : 'Failure details'} headerExtra={next}>{detail}</Drawer>
+        </div>
+      ) : shown.length ? (
+        <section className="panel money-failure" aria-labelledby={detailHeading}>
+          <div className="panel-header"><h2 id={detailHeading}>Failure details</h2>{next}</div>
+          <div className="panel-body">{detail ?? <p className="muted">Select a failure or block.</p>}</div>
+        </section>
+      ) : null}
+    </div>
   );
 }
 
 /** The whole set: states, revenue beside revenue per day, and failures. The states table narrows the failures list. */
-export function AdWidgets({ scope }: { scope: AdScope }): ReactElement {
+export function AdWidgets({ scope, failureSelection }: { scope: AdScope; failureSelection?: FailureSelection }): ReactElement {
   const [narrow, setNarrow] = useState<Narrow>({ format: '', kind: '' });
   const toFailures = (next: Narrow) => { setNarrow(next); document.getElementById('money-failures')?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }); };
   return (
@@ -308,7 +362,7 @@ export function AdWidgets({ scope }: { scope: AdScope }): ReactElement {
         <AdRevenuePanel scope={scope} />
         <AdDailyPanel scope={scope} />
       </div>
-      <AdFailuresPanel scope={scope} narrow={narrow} onNarrow={setNarrow} />
+      <AdFailuresPanel scope={scope} narrow={narrow} onNarrow={setNarrow} selection={failureSelection} />
     </div>
   );
 }

@@ -9,10 +9,10 @@ import { errorStatus, useRead, write } from '@/api';
 import { useSession } from '@/app/session';
 import { gamePath, gameURL } from '@/lib/games';
 import { displayDate, fileSize, number, platformLabel } from '@/lib/format';
-import { copyText } from '@/lib/store';
 import type { AccessPerson, EnvironmentFix, EnvironmentFixes, EnvironmentSeen, Game, GameDetail } from '@/lib/types';
+import { AccessPicker } from '@/components/AccessPicker';
 import { Activity } from '@/components/Activity';
-import { ConfirmDialog, DialogShell, Heading, LoadError, Metric, QueryRegion, Skeleton, useNotify, type ToastAction } from '@/components/feedback';
+import { ConfirmDialog, DialogShell, Heading, LoadError, QueryRegion, Skeleton, useNotify, type ToastAction } from '@/components/feedback';
 import { Field, FormError, useSubmit } from '@/components/forms';
 import { CopyButton } from '@/components/CopyButton';
 import { GameAvatar } from '@/components/GameAvatar';
@@ -58,33 +58,38 @@ function AccessPanel({ game }: { game: Game }): ReactElement {
   const { toast, toastError } = useNotify();
   const path = `${gameURL(game)}/access`;
   const query = useRead<AccessPerson[]>(path);
-  const [chosen, setChosen] = useState<Set<string> | null>(null);
+  const [chosen, setChosen] = useState<string[] | null>(null);
   const [saving, setSaving] = useState(false);
   return (
-    <section className="panel section-spacing" id="access-panel">
-      <div className="panel-header"><div><h2 title="Admins and team leads always see every game. Choose which members can open this one.">Who can see this game</h2></div></div>
+    <section className="panel settings-section" id="access-panel">
+      <div className="panel-header"><h2>Access</h2></div>
       <div className="panel-body" id="access-list">
-        <QueryRegion query={query} path={path} skeleton={<Skeleton rows={3} columns={2} />} note={false}>{(people) => {
+        <QueryRegion query={query} path={path} skeleton={<Skeleton rows={1} columns={2} />} note={false}>{(people) => {
           const members = people.filter((person) => person.role === 'member');
           const everyone = people.filter((person) => person.role !== 'member');
-          const selected = chosen ?? new Set(members.filter((person) => person.has_access).map((person) => person.email));
+          const granted = members.filter((person) => person.has_access).map((person) => person.email);
           const save = async () => {
             setSaving(true);
-            try { await write(path, { method: 'PUT', body: JSON.stringify({ emails: [...selected] }) }); setChosen(null); toast('Access updated.'); }
+            try { await write(path, { method: 'PUT', body: JSON.stringify({ emails: chosen }) }); setChosen(null); toast('Access updated.'); }
             catch (error) { toastError(error); }
             finally { setSaving(false); }
           };
           return (
             <>
-              {members.length ? (
-                <>
-                  <div className="check-list">{members.map((person) => (
-                    <label key={person.email} className="check-row"><input type="checkbox" value={person.email} checked={selected.has(person.email)} onChange={(event) => { const next = new Set(selected); if (event.target.checked) next.add(person.email); else next.delete(person.email); setChosen(next); }} /> {person.name || person.email.split('@')[0]} <span className="muted small">{person.email}</span></label>
-                  ))}</div>
-                  <div className="form-actions"><button className="button primary" type="button" id="save-access" disabled={saving} aria-busy={saving || undefined} onClick={() => void save()}>{saving ? 'Working…' : 'Save access'}</button></div>
-                </>
-              ) : <p className="help">No members yet. Add people on Team.</p>}
-              {everyone.length ? <p className="small muted section-spacing">Always have access: {everyone.map((person) => person.name || person.email).join(', ')}</p> : null}
+              <div className="settings-access-row">
+                <span>{members.length ? `${number(granted.length)} of ${number(members.length)} members have access` : 'No members yet. Add people on Team.'}</span>
+                {members.length ? <button type="button" className="button" onClick={() => setChosen(granted)}>Choose members</button> : null}
+              </div>
+              {everyone.length ? <p className="small muted access-always">Always have access: {everyone.map((person) => person.name || person.email).join(', ')}</p> : null}
+              {chosen !== null ? (
+                <DialogShell open title="Who can see this game" onOpenChange={(next) => { if (!next && !saving) setChosen(null); }}>
+                  <AccessPicker label="Members" searchLabel="Search members" options={members.map((person) => ({ value: person.email, label: person.name ? `${person.name} · ${person.email}` : person.email }))} chosen={chosen} onChange={setChosen} />
+                  <div className="modal-actions">
+                    <button type="button" className="button" disabled={saving} onClick={() => setChosen(null)}>Cancel</button>
+                    <button type="button" className="button primary" id="save-access" disabled={saving} aria-busy={saving || undefined} onClick={() => void save()}>{saving ? 'Working…' : 'Save access'}</button>
+                  </div>
+                </DialogShell>
+              ) : null}
             </>
           );
         }}</QueryRegion>
@@ -147,10 +152,10 @@ function EnvironmentPanel({ game, manage }: { game: Game; manage: boolean }): Re
 
 /* ─── The page ─── */
 /** A settings section that stays one line (its name and what it is set to) until opened; its contents load when opened. */
-function Fold({ name, title, summary, disclosures, children }: { name: string; title: string; summary: string; disclosures: Disclosures; children: ReactNode }): ReactElement {
+function Fold({ name, title, summary, disclosures, children }: { name: string; title: string; summary?: string; disclosures: Disclosures; children: ReactNode }): ReactElement {
   const open = disclosures.isOpen(name, false);
   return (
-    <Disclosure name={name} disclosures={disclosures} className="settings-fold" summaryClassName="settings-fold-head" summary={<><strong>{title}</strong><span className="muted">{summary}</span></>}>
+    <Disclosure name={name} disclosures={disclosures} className="settings-fold" summaryClassName="settings-fold-head" summary={<><strong>{title}</strong>{summary ? <span className="muted">{summary}</span> : null}</>}>
       <div className="settings-fold-body">{open ? children : null}</div>
     </Disclosure>
   );
@@ -191,7 +196,6 @@ export function GameSettingsPage({ game }: { game: Game }): ReactElement {
     try { await removeIcon(variants); await refresh(); toast('Icon removed.'); }
     catch (error) { toastError(error); }
   };
-  const copyId = async () => { toast((await copyText(game.id)) ? 'Copied.' : 'Select the text and copy it manually.'); };
   const remove = async () => {
     setDeleteBusy(true);
     try {
@@ -213,78 +217,73 @@ export function GameSettingsPage({ game }: { game: Game }): ReactElement {
       const thresholds = detail.analytics_thresholds;
       return (
         <>
-          <Heading title="Game settings" subtitle={`${detail.bundle_id} · ${platformLabel(detail.platform)}`} actions={
-            <div className="heading-actions">{manage ? <button type="button" className="button" onClick={() => setEditing(true)}><Ico name="settings" size={15} /> Edit</button> : null}<Link className="button" to={gamePath(game, 'exports')}><Ico name="export" size={15} /> Export data</Link></div>
-          } />
-          {archived ? <div className="archived-banner"><Ico name="lock" size={18} /><div><strong>Archived {displayDate(detail.archived_at)}.</strong> Collection is paused: the server refuses new events, and the Unity SDK keeps them queued on players’ devices until you restore the game.</div>{manage ? <button type="button" className="button" onClick={() => void restore()}>Restore game</button> : null}</div> : null}
-          <section className="kpis">
-            <Metric label="Events collected" value={number(detail.events)} note={`${number(detail.event_names)} distinct event names`} />
-            <Metric label="Events today" value={number(detail.today)} note="Received today · UTC" />
-            <Metric label="API keys" value={`${detail.keys_active} active`} note={`${detail.keys_total} created in total`} />
-            <Metric label="Storage" value={fileSize(detail.storage_bytes)} note="Event database on disk" />
-          </section>
-          <div className="section-grid section-spacing">
-            <section className="panel">
-              <div className="panel-header"><h2>Game</h2></div>
-              <div className="panel-body">
-                <div className="game-identity">
-                  <GameAvatar name={detail.name} games={variants} className="icon-large" />
-                  <div className="game-identity-text">
-                    <strong>{detail.name}</strong>
-                    <code>{detail.bundle_id}</code>
-                    <span>{platformLabel(detail.platform)} · {archived ? <span className="pill bad">Archived · collection paused</span> : <span className="pill good">{detail.last_event ? 'Active' : 'Ready for events'}</span>}</span>
-                    {manage ? (
-                      <div className="icon-actions">
-                        <label className="button small-button" htmlFor="icon-file"><Ico name="upload" size={13} /> {detail.icon_updated_at ? 'Change icon' : 'Upload icon'}</label>
-                        <input ref={iconInput} id="icon-file" type="file" accept="image/*" hidden onChange={() => void changeIcon()} />
-                        {variants.some((item) => item.icon_updated_at) ? <button type="button" className="button small-button danger-text" id="icon-remove" onClick={() => void dropIcon()}>Remove icon</button> : null}
-                      </div>
-                    ) : null}
-                  </div>
+          <Heading title="Game settings" actions={<Link className="button" to={gamePath(game, 'exports')}><Ico name="export" size={15} /> Export data</Link>} />
+          <section className="panel settings-section">
+            <div className="panel-header"><h2>Game</h2>{manage ? <button type="button" className="button" onClick={() => setEditing(true)}><Ico name="settings" size={15} /> Edit game</button> : null}</div>
+            <div className="settings-identity">
+              <GameAvatar name={detail.name} games={variants} className="icon-large" />
+              <strong>{detail.name}</strong>
+              {manage ? (
+                <div className="icon-actions">
+                  <button className="button" type="button" onClick={() => iconInput.current?.click()}><Ico name="upload" size={13} /> {detail.icon_updated_at ? 'Change icon' : 'Upload icon'}</button>
+                  <input ref={iconInput} id="icon-file" type="file" accept="image/*" hidden onChange={() => void changeIcon()} />
+                  {variants.some((item) => item.icon_updated_at) ? <button type="button" className="button" id="icon-remove" onClick={() => void dropIcon()}>Remove icon</button> : null}
                 </div>
-                <ul className="status-list">
-                  <li><span>Latest event</span><strong>{displayDate(detail.last_event)}</strong></li>
-                  <li><span>First event</span><strong>{displayDate(detail.first_event)}</strong></li>
-                  <li><span>Registered</span><strong>{displayDate(detail.created_at)}</strong></li>
-                  <li><span>Event definitions</span><strong>{number(detail.definitions)}</strong></li>
-                  <li><span>Game ID</span><span className="copy-row"><code>{detail.id}</code><button type="button" className="icon-button" aria-label="Copy game ID" onClick={() => void copyId()}><Ico name="copy" size={14} /></button></span></li>
-                  <li className="notes-row"><span>Notes</span>{detail.notes ? <p>{detail.notes}</p> : <span className="muted">No notes yet</span>}</li>
-                </ul>
-                <div className="section-spacing"><Link className="button" to={gamePath(game, 'dictionary')}><Ico name="book" size={15} /> Event dictionary</Link></div>
-              </div>
-            </section>
-            <aside className="aside-card connect-card">
-              <Ico name="pulse" size={25} />
-              <h3>Connect your game</h3>
-              <p>Send batches here with an API key in <code>X-API-Key</code>.</p>
-              <div className="connection"><code>POST {overview.ingest_url}</code><CopyButton text={overview.ingest_url} label="Copy collection address" done="Address copied." /></div>
-              <Link className="button" to={gamePath(game, 'keys')}><Ico name="key" size={15} /> Manage API keys <span className="muted">({detail.keys_active} active)</span></Link>
-              {/* Only worth saying while the address is still a local one. */}
-              {/^https:\/\/(?!localhost|127\.)/.test(overview.ingest_url) ? null : <p className="small muted">Set <code>AVN_PUBLIC_INGEST_URL</code> on the server to show your public address here.</p>}
-            </aside>
-          </div>
+              ) : null}
+            </div>
+            <dl className="settings-facts">
+              <div><dt>Bundle ID</dt><dd><code>{detail.bundle_id}</code></dd></div>
+              <div><dt>Platform</dt><dd>{platformLabel(detail.platform)}</dd></div>
+              <div><dt>Status</dt><dd>{archived ? <span className="pill bad" title={`Archived ${displayDate(detail.archived_at)}. New events queue on devices until restored.`}>Archived · collection paused</span> : <span className="pill good">{detail.last_event ? 'Active' : 'Ready for events'}</span>}</dd></div>
+              <div><dt>Registered</dt><dd>{displayDate(detail.created_at)}</dd></div>
+              <div className="settings-notes"><dt>Notes</dt><dd>{detail.notes || '—'}</dd></div>
+            </dl>
+          </section>
+          <section className="panel settings-section">
+            <div className="panel-header"><h2>Connect</h2></div>
+            <dl className="settings-facts">
+              <div><dt title="Send batches with an API key in the X-API-Key header.">Endpoint</dt><dd className="copy-row"><code>POST {overview.ingest_url}</code><CopyButton text={overview.ingest_url} label="Copy endpoint" done="Endpoint copied." /></dd></div>
+              <div><dt>Game ID</dt><dd className="copy-row"><code>{detail.id}</code><CopyButton text={detail.id} label="Copy game ID" done="Game ID copied." /></dd></div>
+              <div><dt>API keys</dt><dd className="settings-value"><span>{number(detail.keys_active)} active · {number(detail.keys_total)} created</span><Link className="button" to={gamePath(game, 'keys')}><Ico name="key" size={15} /> Manage API keys</Link></dd></div>
+            </dl>
+            {/^https:\/\/(?!localhost|127\.)/.test(overview.ingest_url) ? null : <p className="help settings-note">Set <code>AVN_PUBLIC_INGEST_URL</code> to show the public endpoint.</p>}
+          </section>
           {manage ? <AccessPanel game={game} /> : null}
-          <h2 className="settings-group">Data collection</h2>
-          <Fold name="activity" title="Event activity" disclosures={folds} summary={`${number(detail.today)} received today · ${number(detail.events)} in total`}><div id="activity"><Activity game={game} /></div></Fold>
-          <Fold name="confidence" title="Analysis confidence" disclosures={folds} summary={`Levels need ${number(thresholds.levels_min_players)} players${thresholds.levels_override != null ? ' · customised' : ' · workspace defaults'}`}><ThresholdsPanel game={game} thresholds={thresholds} manage={manage} /></Fold>
-          <Fold name="environment" title="Environment" disclosures={folds} summary="Re-count a build that reported the wrong environment"><EnvironmentPanel game={game} manage={manage} /></Fold>
-          {(me.is_admin && me.workspaces.length > 1) || manage ? <h2 className="settings-group">Housekeeping</h2> : null}
-          {me.is_admin && me.workspaces.length > 1 ? (
-            <Fold name="workspace" title="Workspace" disclosures={folds} summary={`In ${workspaceName}${variants.length > 1 ? ' · moves with its other platform' : ''}`}>
-              <p className="help">Members’ per-game access is cleared when the game moves.</p>
-              <div className="icon-actions">
-                <select id="move-target" aria-label="Move to workspace" value={target} onChange={(event) => setTarget(event.target.value)}>{me.workspaces.filter((item) => item.id !== workspace).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
-                <button className="button" type="button" id="move-game" onClick={() => setMoving(true)}>Move game…</button>
-              </div>
-            </Fold>
-          ) : null}
-          {manage ? <Fold name="versions" title="Data by version" disclosures={folds} summary="Delete what old builds sent"><VersionDataPanel game={game} bundleId={detail.bundle_id} /></Fold> : null}
+          <section className="panel settings-section">
+            <div className="panel-header"><h2>Data collection</h2></div>
+            <dl className="settings-facts">
+              <div><dt>Events collected</dt><dd>{number(detail.events)} · {number(detail.event_names)} names</dd></div>
+              <div><dt>Events today (UTC)</dt><dd>{number(detail.today)}</dd></div>
+              <div><dt>First event</dt><dd>{displayDate(detail.first_event)}</dd></div>
+              <div><dt>Latest event</dt><dd>{displayDate(detail.last_event)}</dd></div>
+              <div><dt>Storage</dt><dd>{fileSize(detail.storage_bytes)}</dd></div>
+              <div><dt>Event definitions</dt><dd className="settings-value"><span>{number(detail.definitions)}</span><Link className="button" to={gamePath(game, 'dictionary')}><Ico name="book" size={15} /> Event dictionary</Link></dd></div>
+            </dl>
+            <Fold name="activity" title="Event activity" disclosures={folds}><div id="activity"><Activity game={game} /></div></Fold>
+            <Fold name="confidence" title="Analysis confidence" disclosures={folds} summary={`Levels need ${number(thresholds.levels_min_players)} players${thresholds.levels_override != null ? ' · customised' : ' · workspace defaults'}`}><ThresholdsPanel game={game} thresholds={thresholds} manage={manage} /></Fold>
+            <Fold name="environment" title="Environment" disclosures={folds} summary="Re-count misreported builds"><EnvironmentPanel game={game} manage={manage} /></Fold>
+          </section>
           {manage ? (
-            <section className="panel section-spacing danger-zone">
-              <div className="panel-header"><div><h2 title="Changes here affect live data collection.">Danger zone</h2></div></div>
+            <section className="panel settings-section">
+              <div className="panel-header"><h2>Housekeeping</h2></div>
+              {me.is_admin && me.workspaces.length > 1 ? (
+                <Fold name="workspace" title="Workspace" disclosures={folds} summary={`In ${workspaceName}${variants.length > 1 ? ' · moves with its other platform' : ''}`}>
+                  <p className="help">Members’ per-game access is cleared when the game moves.</p>
+                  <div className="icon-actions">
+                    <select id="move-target" aria-label="Move to workspace" value={target} onChange={(event) => setTarget(event.target.value)}>{me.workspaces.filter((item) => item.id !== workspace).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
+                    <button className="button" type="button" id="move-game" onClick={() => setMoving(true)}>Move game…</button>
+                  </div>
+                </Fold>
+              ) : null}
+              <Fold name="versions" title="Data by version" disclosures={folds} summary="Delete events from old builds"><VersionDataPanel game={game} bundleId={detail.bundle_id} /></Fold>
+            </section>
+          ) : null}
+          {manage ? (
+            <section className="panel settings-section settings-danger">
+              <div className="panel-header"><h2>Danger zone</h2></div>
               <div className="panel-body">
-                <div className="danger-row"><div><strong>{archived ? 'Restore this game' : 'Archive this game'}</strong><p>{archived ? 'Start accepting events again. Queued events on devices will be delivered.' : 'Pause collection without deleting anything. You can restore it at any time.'}</p></div><button type="button" className="button" onClick={() => void (archived ? restore() : archive())}>{archived ? 'Restore game' : 'Archive game'}</button></div>
-                <div className="danger-row"><div><strong>Delete this game</strong><p>Removes it and its keys; the data moves to <code>data/deleted</code>.</p></div><button type="button" className="button danger" onClick={() => setDeleting(true)}>Delete game</button></div>
+                <div className="danger-row"><p>{archived ? 'Resume collection and accept queued events.' : 'Pause collection. You can restore the game at any time.'}</p><button type="button" className="button" onClick={() => void (archived ? restore() : archive())}>{archived ? 'Restore game' : 'Archive game'}</button></div>
+                <div className="danger-row"><p>Remove the game and its keys. Events move to <code>data/deleted</code>.</p><button type="button" className="button danger" onClick={() => setDeleting(true)}>Delete game</button></div>
               </div>
             </section>
           ) : null}

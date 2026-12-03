@@ -175,6 +175,11 @@ behaviour, missing search) · **S3** polish (stray lines, uneven heights).
   EasyList hides `.ad-widgets`.*) Ad pages use the `money-` prefix. **auto**: EasyList's
   generic hiding rules are run against every page, and a unit test rejects ad-like names.
 
+- **R8.5 Stacked page panels have a consistent gap.** Consecutive page blocks use
+  the shared page spacing. (*Work, Admins and Recent activity touch, as do the Overview
+  section cards and Daily active users.*) **auto**: at wide width, measure the vertical
+  gap between adjacent page blocks.
+
 ## R9 Builders build complete conditions
 
 - **R9.1 Anywhere a condition is built, it can be a full condition.** Event plus any number
@@ -243,7 +248,11 @@ widgets are shared components, so the same kind of answer looks the same on ever
 | What exactly is in it? | **Dense table**: column chooser, every column sortable, numbers link to players |
 | Who is this one player? | **Player summary strip**: earned, cost, paid back, sessions, last seen, plus a timeline |
 
-A page leads with its findings and KPIs, then shows the widgets for the questions it
+A settings page leads with the item's identity and status. Stack labelled settings sections
+in order of use. Use compact label/value rows and fold rarely opened controls. Put
+destructive actions last. **look**: read down the labels at wide and phone widths.
+
+An analytics page leads with its findings and KPIs, then shows the widgets for the questions it
 answers. A dense table comes last, or sits behind a tab. **look**: name the question each
 panel answers. If two panels answer the same question, or a panel answers none, cut it.
 

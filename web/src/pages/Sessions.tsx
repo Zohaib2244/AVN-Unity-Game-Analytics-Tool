@@ -44,7 +44,7 @@ function Report({ report, trend, onTrend, range }: { report: SessionReport; tren
       <div className="kpis">
         <Metric label="Sessions" value={number(report.sessions)} note={`${(report.sessions / Math.max(1, report.players)).toFixed(1)} per player${report.in_progress ? ` · ${number(report.in_progress)} in progress` : ''}`} />
         <Metric label="Median length" value={duration(report.median_seconds)} note={`${number(report.closed)} finished ${report.closed === 1 ? 'session' : 'sessions'}`} />
-        <Metric label="Average length" value={duration(report.average_seconds)} note={`${duration(report.play_seconds)} played in total`} />
+        <Metric label="Average closed session length" value={duration(report.average_seconds)} note={`${duration(report.play_seconds)} played in total`} />
         <Metric label="Time away in ads" value={report.away_seconds ? <Share part={report.ad_away_seconds} whole={report.away_seconds} label={duration(report.ad_away_seconds)} /> : '—'} note={`of ${duration(report.away_seconds)} away`} />
       </div>
       <div className="split">

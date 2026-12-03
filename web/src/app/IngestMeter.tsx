@@ -1,9 +1,7 @@
-// The ingest meter at the bottom of the sidebar: one quiet line (a dot, the rate, how long since the last
-// event) that opens a panel with the last 24 hours, the players sending now, the versions sending and the
-// size of the data. The dot turns amber after 5 minutes with nothing and red after 30, so it is only loud when
-// something is wrong. It follows the game open in the sidebar and updates every 30 seconds while the tab is open.
+// Current game ingest status in the top bar, with recent activity and storage in its popover.
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
+import { Popover } from '@avn/ui';
 import { useRead } from '@/api';
 import { fileSize } from '@/lib/format';
 import { gameURL } from '@/lib/games';
@@ -27,7 +25,7 @@ export function ago(seconds: number): string {
   if (value < 86400) return `${Math.floor(value / 3600)} h ago`;
   return `${Math.floor(value / 86400)} d ago`;
 }
-export const STATE_WORD: Record<MeterState, string> = { live: 'Live', quiet: 'Quiet', stale: 'Nothing arriving', empty: 'No events yet' };
+export const STATE_WORD: Record<MeterState, string> = { live: 'Live', quiet: 'Quiet', stale: 'Nothing arriving', empty: 'Nothing arriving' };
 const number = (value: number): string => value.toLocaleString();
 
 /** Seconds since the last event, counted from the server's clock at the time of the answer plus the time since. */
@@ -55,47 +53,34 @@ export function IngestMeter({ game }: { game: Game }): ReactElement {
   const state = meterState(age);
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
-  const [place, setPlace] = useState<{ left: number; bottom: number } | null>(null);
-
-  useEffect(() => {
-    if (!open || !button.current) return;
-    const box = button.current.getBoundingClientRect();
-    // Beside the sidebar, its bottom edge level with the chip's, so the navigation stays visible.
-    setPlace({ left: Math.max(8, Math.min(box.right + 10, window.innerWidth - 316)), bottom: Math.max(8, window.innerHeight - box.bottom) });
-    const away = (event: Event) => { if (event.type === 'keydown' ? (event as KeyboardEvent).key === 'Escape' : !panel.current?.contains(event.target as Node) && !button.current?.contains(event.target as Node)) setOpen(false); };
-    document.addEventListener('keydown', away); document.addEventListener('pointerdown', away); window.addEventListener('resize', away);
-    return () => { document.removeEventListener('keydown', away); document.removeEventListener('pointerdown', away); window.removeEventListener('resize', away); };
-  }, [open]);
-
-  if (!data) return <div className="ingest" aria-hidden="true" />;
+  if (!data) return <></>;
   const word = STATE_WORD[state];
   return (
-    <div className="ingest">
-      <button type="button" ref={button} className={`ingest-chip ${state}`} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((value) => !value)} title={`${word}. Ingest for ${game.name}`}>
+    <>
+      <button type="button" ref={button} className={`icon-btn ingest-trigger is-${state}`} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((value) => !value)} aria-label={`Ingest status: ${word}`} title={`Ingest status: ${word}`}>
         <span className="ingest-dot" aria-hidden="true" />
-        <b>{word}</b>
-        {state === 'live' ? <span className="ingest-rate">{data.per_minute}/min</span> : null}
-        <span className="ingest-ago">{age == null ? '' : ago(age)}</span>
+        {state === 'live' ? <span className="ingest-rate" aria-hidden="true">{number(Math.round(data.per_minute))}/min</span> : null}
       </button>
       {open ? createPortal(
-        <div ref={panel} className="ingest-pop" role="dialog" aria-label={`Ingest for ${game.name}`} style={{ left: place?.left ?? -9999, bottom: place?.bottom ?? 0 }}>
-          <h3><span>Ingest · {game.name}</span><span className={`ingest-state is-${state}`}>{word}</span></h3>
-          <div className="ingest-top">
-            <div><b>{number(data.events_24h)}</b><span>events in 24 h</span></div>
-            <div><b>{number(data.players_now)}</b><span>players in the last {data.recent_minutes} min</span></div>
+        <Popover position="fixed" className="ingest-pop" anchor={button} width={308} open={open} onClose={() => setOpen(false)}>
+          <div className="ingest-details">
+            <h3>Ingest <span className={`ingest-state is-${state}`}>{word}</span></h3>
+            <div className="ingest-top">
+              <div><b>{number(data.events_24h)}</b><span>events in 24 h</span></div>
+              <div><b>{number(data.players_now)}</b><span>players in the last {data.recent_minutes} min</span></div>
+            </div>
+            <Bars hourly={data.hourly} />
+            <div className="ingest-axis"><span>24 h ago</span><span>now</span></div>
+            <dl>
+              <dt>Last event</dt><dd>{age == null ? 'None yet' : ago(age)}</dd>
+              <dt>Rate</dt><dd>{data.per_minute} events / min <small>(last {data.recent_minutes} min)</small></dd>
+              {data.versions.length ? <><dt>Sending now</dt><dd>{data.versions.map((item) => `${item.version} · ${Math.round((100 * item.events) / Math.max(1, data.versions.reduce((sum, entry) => sum + entry.events, 0)))}%`).join(', ')}</dd></> : null}
+              <dt>Stored</dt><dd>{fileSize(data.stored_bytes)}</dd>
+            </dl>
           </div>
-          <Bars hourly={data.hourly} />
-          <div className="ingest-axis"><span>24 h ago</span><span>now</span></div>
-          <dl>
-            <dt>Last event</dt><dd>{age == null ? 'none yet' : ago(age)}</dd>
-            <dt>Rate</dt><dd>{data.per_minute} events / min <small>(last {data.recent_minutes} min)</small></dd>
-            {data.versions.length ? <><dt>Sending now</dt><dd>{data.versions.map((item) => `${item.version} · ${Math.round((100 * item.events) / Math.max(1, data.versions.reduce((sum, entry) => sum + entry.events, 0)))}%`).join(', ')}</dd></> : null}
-            <dt>Stored</dt><dd>{fileSize(data.stored_bytes)}</dd>
-          </dl>
-        </div>,
+        </Popover>,
         document.body,
       ) : null}
-    </div>
+    </>
   );
 }

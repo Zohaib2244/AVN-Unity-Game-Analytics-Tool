@@ -1337,9 +1337,12 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         after: Annotated[int | None, Query(ge=0)] = None,
         player: Annotated[str, Query(max_length=128)] = "",
         limit: Annotated[int, Query(ge=1, le=live_tail.MAX_EVENTS)] = 100,
+        exclude_player: Annotated[list[str] | None, Query()] = None,
     ):
         """What the game is sending now (live_tail.py); never cached."""
-        return live_tail.tail(storage, str(game_id), after, player or None, limit)
+        return live_tail.tail(
+            storage, str(game_id), after, player or None, limit, excluded=exclude_player
+        )
 
     @admin_api.get("/v1/games/{game_id}/insights/performance")
     def insights_performance(

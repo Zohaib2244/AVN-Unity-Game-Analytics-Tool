@@ -103,13 +103,13 @@ export function SectionTiles({ game, data, facts }: { game: Game; data: Overview
   const top = (data.top_events || [])[0];
   const described = facts?.dictionary ? describedCount(facts.dictionary) : null;
   return (
-    <>
+    <section>
       <div className="strip-h"><span className="eyebrow">Sections at a glance</span></div>
       <div className="tiles">
         {tile('levels', 'game', 'Levels', '→', 'Where players stop, level by level')}
         {tile('players', 'users', 'Players', number(data.players), `${number(data.new_players)} new in this range`)}
         {tile('dictionary', 'book', 'Event dictionary', top ? top.name : '—', top ? `most sent · ${number(top.events)} events${described != null ? ` · ${number(described)} described` : ''}` : 'Describe what your events mean')}
       </div>
-    </>
+    </section>
   );
 }

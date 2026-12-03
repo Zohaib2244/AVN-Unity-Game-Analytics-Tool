@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Link, useNavigate, useSearch } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { Button, Definition, Segmented } from '@avn/ui';
 import { useRead } from '@/api';
 import { useSession } from '@/app/session';
 import { Empty, Heading, QueryRegion, Spinner } from '@/components/feedback';
+import { usePageSearch } from '@/components/pageFrame';
 import { number, plural } from '@/lib/format';
 import { dayRanges, gameLabel, surfaceLabel, taskLabel, usageFindings, visibleOutcomes, type Surface, type UsageRead, type UsageReport } from './usage/model';
 
@@ -22,8 +23,7 @@ type Column = { label: string; definition?: string };
 
 export function UsagePage() {
   const { me } = useSession();
-  const search = useSearch({ strict: false });
-  const navigate = useNavigate();
+  const [search, setSearch] = usePageSearch('/usage');
   const asked = Number(search.days);
   const view = views.find((option) => option.value === search.view)?.value ?? 'activity';
   // Only ranges inside the days accounts and keys are kept, so every table covers the same days. Until the
@@ -42,7 +42,7 @@ export function UsagePage() {
     </>
   );
   const choose = (next: { days?: string; view?: View }) => {
-    void navigate({ to: '/usage', search: { days: String(days), view, ...next }, resetScroll: false });
+    setSearch({ days: String(days), view, ...next });
   };
   const options = ranges.map((value) => ({ value: String(value), label: `${value} days` }));
   return (

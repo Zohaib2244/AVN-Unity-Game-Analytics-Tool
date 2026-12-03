@@ -423,6 +423,47 @@ def test_every_failure_is_listed_with_its_kind_and_players(failing_game):
     assert {row["kind"] for row in mine["rows"]} == {"load_failed", "show_failed"}
 
 
+def test_load_failures_with_different_errors_are_listed_apart_and_match_their_detail(tmp_path):
+    """Load failures send ERROR, not REASON: grouping must use the computed reason, so two errors
+    of one format stay two rows and each row's count is what its detail counts."""
+    from avn_analytics import ad_report
+
+    settings = Settings(data_dir=tmp_path / "data", admin_token=TOKEN)
+    errors = ["Network timeout", "Network timeout", "No fill", "Network timeout", "No fill"]
+    sent = [
+        ad(
+            f"p{index}",
+            9,
+            index,
+            AD_ID=f"load-{index}",
+            FORMAT="Interstitial",
+            STATE="LoadFailed",
+            ERROR=error,
+        )
+        for index, error in enumerate(errors)
+    ]
+    with TestClient(create_app(settings, admin=True)) as admin:
+        game = register(admin)
+        with TestClient(create_app(settings)) as ingest:
+            assert send(ingest, game, sent).status_code == 200
+        storage = admin.app.state.storage
+        filters = Filters().model_dump()
+        rows = ad_report.failures(storage, game["id"], START, END, filters)["rows"]
+        assert {row["reason"]: row["times"] for row in rows} == {"Network timeout": 3, "No fill": 2}
+        for row in rows:
+            detail = ad_report.failure(
+                storage,
+                game["id"],
+                START,
+                END,
+                filters,
+                "Interstitial",
+                "load_failed",
+                row["reason"],
+            )
+            assert detail["times"] == row["times"]
+
+
 def test_one_failure_in_detail_says_when_where_and_whether_it_arrived_late(failing_game):
     _, game, storage = failing_game
     from avn_analytics import ad_report

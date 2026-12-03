@@ -635,6 +635,8 @@ def _sessions_started(connection, started, start, end):
 
 def summary(storage, game_id, start, end, filters, timezone_offset_minutes=0):
     """Totals, a daily series and breakdowns for the game overview."""
+    from .session_report import playtime
+
     storage.get_game(game_id)
     start_moment, end_moment = datetime.fromisoformat(start), datetime.fromisoformat(end)
     previous_start = timestamp(start_moment - (end_moment - start_moment))
@@ -647,8 +649,10 @@ def summary(storage, game_id, start, end, filters, timezone_offset_minutes=0):
         activity.refreshed(storage, game_id)
     if filters and filters.get("segments"):
         player_lifetime.refreshed(storage, game_id)
-    with storage.connect(storage.game_path(game_id)) as connection:
-        source = read_source(storage, connection)
+    with (
+        storage.connect(storage.game_path(game_id)) as connection,
+        summaries.reading(connection, lambda: read_source(storage, connection)) as source,
+    ):
         scoped = scope_events(
             connection,
             earliest,
@@ -728,6 +732,7 @@ def summary(storage, game_id, start, end, filters, timezone_offset_minutes=0):
             )
         ]
         active = active_users(connection, scoped, end, timezone_offset_minutes)
+        session_totals = playtime(connection, source, start, end, filters, storage.settings)
     thresholds = storage.analytics_thresholds(game_id)
     span = max(1, (datetime.fromisoformat(end) - datetime.fromisoformat(start)).days)
     peak = max(days, key=lambda day: day["players"], default=None)
@@ -767,6 +772,7 @@ def summary(storage, game_id, start, end, filters, timezone_offset_minutes=0):
         },
         "days": days,
         "breakdowns": breakdowns,
+        "playtime": session_totals,
         "top_events": top_events,
         "anomalies": anomalies,
     }
