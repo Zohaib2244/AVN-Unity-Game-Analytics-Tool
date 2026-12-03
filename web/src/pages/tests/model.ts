@@ -1,0 +1,97 @@
+// The guided "New test" draft: kept as typed text, checked one step at a time, turned into the body the
+// server takes (ExperimentIn), and read back from a saved draft for editing.
+import { boundsError, parseValue, valueInput } from '../experiments/model';
+import type { ExperimentDefinition, Guardrail, MetricName, Variable } from '../experiments/types';
+
+export const STEPS = ['Variables and variants', 'Audience and share', 'Goal and safety checks', 'Plan', 'Review'] as const;
+export const VARIANT_IDS = ['A', 'B', 'C', 'D', 'E'];
+
+export type VariantDraft = { id: string; name: string; texts: Record<string, string> };
+export type GuardDraft = { metric: MetricName; drop: string };
+export type TestDraft = {
+  name: string; hypothesis: string; keys: string[]; variants: VariantDraft[];
+  audience: string; share: string; enrol: 'new' | 'all'; layer: string; kind: 'ab' | 'bandit'; removeProtected: boolean;
+  goal: MetricName; guards: GuardDraft[]; minDays: string; maxDays: string; useLearnings: boolean; change: string;
+};
+
+export const blankDraft = (): TestDraft => ({
+  name: '', hypothesis: '', keys: [], variants: [{ id: 'A', name: 'Current values', texts: {} }, { id: 'B', name: '', texts: {} }],
+  audience: '', share: '100', enrol: 'new', layer: 'main', kind: 'ab', removeProtected: true,
+  goal: 'retention_d1', guards: [{ metric: 'bad_exit_rate', drop: '10' }], minDays: '7', maxDays: '42', useLearnings: false, change: '10',
+});
+
+export function draftFromTest(test: ExperimentDefinition, variables: Variable[]): TestDraft {
+  const types = Object.fromEntries(variables.map((item) => [item.key, item.type]));
+  const keys = [...new Set(test.variants.flatMap((variant) => Object.keys(variant.values)))].sort();
+  return {
+    name: test.name, hypothesis: test.hypothesis, keys,
+    variants: test.variants.map((variant) => ({ id: variant.id, name: variant.name, texts: Object.fromEntries(Object.entries(variant.values).map(([key, value]) => [key, valueInput(types[key] ?? 'string', value)])) })),
+    audience: test.audience_id ?? '', share: String(test.share_percent), enrol: test.enrol, layer: test.layer, kind: test.kind, removeProtected: test.remove_when_protected,
+    goal: test.goal, guards: test.guardrails.map((guard) => ({ metric: guard.metric, drop: String(Math.round(guard.max_drop * 1000) / 10) })),
+    minDays: String(test.min_days), maxDays: String(test.max_days), useLearnings: test.use_learnings, change: '10',
+  };
+}
+
+/** What is wrong on one step, or ''. */
+export function stepError(draft: TestDraft, step: number, variables: Variable[]): string {
+  if (step === 0) {
+    if (!draft.name.trim()) return 'Give the test a name.';
+    if (!draft.keys.length) return 'Choose at least one variable to change.';
+    for (const variant of draft.variants.slice(1)) {
+      if (!variant.name.trim()) return `Name variant ${variant.id}.`;
+      for (const key of draft.keys) {
+        const variable = variables.find((item) => item.key === key);
+        if (!variable) return `${key} isn’t a variable any more.`;
+        const parsed = parseValue(variable.type, variant.texts[key] ?? '');
+        if (!parsed.ok) return `${variant.name || variant.id}, ${key}: ${parsed.error}`;
+        const outside = boundsError(variable, parsed.value);
+        if (outside) return `${variant.name || variant.id}, ${key}: ${outside}`;
+      }
+    }
+    return '';
+  }
+  if (step === 1) {
+    const share = Number(draft.share);
+    if (!(share > 0 && share <= 100)) return 'The share is a percentage above 0, up to 100.';
+    if (!/^[a-z][a-z0-9_]{0,31}$/.test(draft.layer)) return 'The layer is lowercase letters, digits and _.';
+    return '';
+  }
+  if (step === 2) {
+    if (draft.guards.some((guard) => guard.metric === draft.goal)) return 'The goal can’t also be a safety check.';
+    if (new Set(draft.guards.map((guard) => guard.metric)).size !== draft.guards.length) return 'Each safety check once.';
+    if (draft.guards.some((guard) => !(Number(guard.drop) > 0 && Number(guard.drop) <= 100))) return 'A safety check stops the test at a drop above 0%, up to 100%.';
+    const min = Number(draft.minDays);
+    const max = Number(draft.maxDays);
+    if (!Number.isInteger(min) || min < 1 || min > 90) return 'The shortest length is 1 to 90 days.';
+    if (!Number.isInteger(max) || max < 1 || max > 180) return 'The longest length is 1 to 180 days.';
+    if (max < min) return 'The longest length is shorter than the shortest.';
+    return '';
+  }
+  return '';
+}
+
+/** The first step with something wrong, or -1. */
+export const firstError = (draft: TestDraft, variables: Variable[]): number => [0, 1, 2].find((step) => stepError(draft, step, variables)) ?? -1;
+
+/** The body for POST/PUT experiments (call once every step is valid). */
+export function testBody(draft: TestDraft, variables: Variable[]): Omit<ExperimentDefinition, 'loss_threshold'> {
+  const types = Object.fromEntries(variables.map((item) => [item.key, item.type]));
+  const guardrails: Guardrail[] = draft.guards.map((guard) => ({ metric: guard.metric, max_drop: Number(guard.drop) / 100 }));
+  return {
+    name: draft.name.trim(), hypothesis: draft.hypothesis, audience_id: draft.audience || null, share_percent: Number(draft.share), layer: draft.layer,
+    variants: draft.variants.map((variant, index) => ({
+      id: variant.id, name: variant.name.trim() || variant.id,
+      values: index === 0 ? {} : Object.fromEntries(draft.keys.map((key) => {
+        const parsed = parseValue(types[key] ?? 'string', variant.texts[key] ?? '');
+        return [key, parsed.ok ? parsed.value : null];
+      })),
+    })),
+    goal: draft.goal, guardrails, enrol: draft.enrol, kind: draft.kind, min_days: Number(draft.minDays), max_days: Number(draft.maxDays),
+    remove_when_protected: draft.removeProtected, use_learnings: draft.useLearnings,
+  };
+}
+
+export function addVariant(draft: TestDraft): TestDraft {
+  const id = VARIANT_IDS.find((item) => !draft.variants.some((variant) => variant.id === item));
+  return id ? { ...draft, variants: [...draft.variants, { id, name: '', texts: {} }] } : draft;
+}

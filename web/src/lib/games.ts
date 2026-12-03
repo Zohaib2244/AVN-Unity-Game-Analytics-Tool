@@ -53,6 +53,7 @@ export const GAME_SECTIONS = [
   ['overview', 'grid', 'Overview'], ['levels', 'pad', 'Levels'], ['players', 'users', 'Players'], ['sessions', 'pulse', 'Sessions'],
   ['ads', 'flame', 'Ads'], ['acquisition', 'up', 'Acquisition'], ['performance', 'alert', 'Performance'], ['stay', 'eye', 'Who stays'], ['risk', 'bell', 'At risk'],
   ['exports', 'down', 'Exports'], ['dictionary', 'book', 'Event dictionary'], ['event-setup', 'link', 'Event setup'], ['live', 'pulse', 'Live events'],
+  ['config', 'tool', 'Config'], ['audiences', 'filter', 'Audiences'], ['tests', 'spark', 'Tests'],
   ['keys', 'key', 'API keys'], ['settings', 'sliders', 'Game settings'],
 ] as const;
 export type Section = (typeof GAME_SECTIONS)[number][0];

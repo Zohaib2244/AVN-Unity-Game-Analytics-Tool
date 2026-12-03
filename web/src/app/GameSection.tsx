@@ -43,10 +43,13 @@ const WhoStaysPage = page(() => import('@/pages/WhoStays'), 'WhoStaysPage');
 const AtRiskPage = page(() => import('@/pages/AtRisk'), 'AtRiskPage');
 const KeysPage = page(() => import('@/pages/Keys'), 'KeysPage');
 const GameSettingsPage = page(() => import('@/pages/GameSettings'), 'GameSettingsPage');
+const ConfigPage = page(() => import('@/pages/Config'), 'ConfigPage');
+const AudiencesPage = page(() => import('@/pages/Audiences'), 'AudiencesPage');
+const TestsPage = page(() => import('@/pages/Tests'), 'TestsPage');
 
 const PAGES: Record<Section, PageComponent> = {
   overview: GameOverviewPage, levels: LevelsPage, players: PlayersPage, sessions: SessionsPage, ads: AdsPage, acquisition: AcquisitionPage, performance: PerformancePage, stay: WhoStaysPage, risk: AtRiskPage, exports: ExportsPage,
-  dictionary: DictionaryPage, 'event-setup': EventSetupPage, live: LiveEventsPage, keys: KeysPage, settings: GameSettingsPage,
+  dictionary: DictionaryPage, 'event-setup': EventSetupPage, live: LiveEventsPage, config: ConfigPage, audiences: AudiencesPage, tests: TestsPage, keys: KeysPage, settings: GameSettingsPage,
 };
 
 /** The game and section of the current address, or null outside a game. Used by the shell and pages. */

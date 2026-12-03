@@ -1,0 +1,172 @@
+// The guided New test flow (and editing a draft): five steps with the choices summed up in one line under
+// the step list. The plan step asks the planner how long the test needs at the game's traffic.
+import { useEffect, useState, type ReactElement } from 'react';
+import { Button, Segmented, Tag } from '@avn/ui';
+import { errorMessage, useRead, write } from '@/api';
+import { number } from '@/lib/format';
+import type { Game } from '@/lib/types';
+import { LoadError, Spinner, useNotify } from '@/components/feedback';
+import { Field, FormError } from '@/components/forms';
+import { OptionList } from '@/components/OptionList';
+import { Pick } from '@/components/Pick';
+import { GOAL_METRICS, METRIC_NAMES, metricLabel, serverMessage, testSummary, valueText } from '../experiments/model';
+import { Facts, ValueField, testsPath, useDebounced } from '../experiments/parts';
+import type { Audience, ExperimentDetail, MetricName, Plan, Variable } from '../experiments/types';
+import { STEPS, addVariant, blankDraft, draftFromTest, firstError, stepError, testBody, type TestDraft } from './model';
+
+type Props = { game: Game; variables: Variable[]; audiences: Audience[]; editing: ExperimentDetail | null; onSaved: (id: string) => void; onCancel: () => void };
+
+export function NewTest({ game, variables, audiences, editing, onSaved, onCancel }: Props): ReactElement {
+  const { toast } = useNotify();
+  const [draft, setDraft] = useState<TestDraft>(() => (editing ? draftFromTest(editing, variables) : blankDraft()));
+  const [step, setStep] = useState(0);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (editing) setDraft(draftFromTest(editing, variables)); }, [editing, variables]);
+  const update = (patch: Partial<TestDraft>) => setDraft((current) => ({ ...current, ...patch }));
+  const audienceName = audiences.find((item) => item.id === draft.audience)?.name;
+  const go = (next: number) => {
+    if (next > step) for (let index = step; index < next; index++) { const message = stepError(draft, index, variables); if (message) { setError(message); setStep(index); return; } }
+    setError(''); setStep(next);
+  };
+  const save = async () => {
+    const wrong = firstError(draft, variables);
+    if (wrong >= 0) { setStep(wrong); setError(stepError(draft, wrong, variables)); return; }
+    setBusy(true); setError('');
+    try {
+      const body = testBody(draft, variables);
+      const saved = await write<{ id: string }>(editing ? `${testsPath(game)}/${editing.id}` : testsPath(game), { method: editing ? 'PUT' : 'POST', body: JSON.stringify(body) });
+      toast(editing ? 'Draft test saved.' : 'Draft test created.'); onSaved(saved.id);
+    } catch (caught) { setError(serverMessage(errorMessage(caught))); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <section className="panel group-builder" aria-label="New test setup">
+      <div className="panel-header"><h2>Setup</h2><Button onClick={onCancel}>Cancel</Button></div>
+      <div className="group-steps" role="group" aria-label="Test setup steps">{STEPS.map((label, index) => <button type="button" key={label} aria-current={step === index ? 'step' : undefined} onClick={() => go(index)}><span>{index + 1}</span>{label}</button>)}</div>
+      <p className="xp-choices" aria-live="polite">{testSummary({ ...testBody(draft, variables), share_percent: Number(draft.share) || 0 }, audienceName)}</p>
+      <form className="panel-body group-step" noValidate onSubmit={(event) => { event.preventDefault(); if (step < STEPS.length - 1) go(step + 1); else void save(); }}>
+        {step === 0 ? <VariablesStep draft={draft} variables={variables} update={update} /> : null}
+        {step === 1 ? <AudienceStep draft={draft} audiences={audiences} update={update} /> : null}
+        {step === 2 ? <GoalStep draft={draft} update={update} /> : null}
+        {step === 3 ? <PlanStep game={game} draft={draft} update={update} /> : null}
+        {step === 4 ? <Facts rows={[
+          ['Name', draft.name || '—'],
+          ['Idea', draft.hypothesis || '—'],
+          ...draft.variants.map((variant, index): [string, string] => [`${variant.id}: ${variant.name || '—'}`, index === 0 ? 'Current values' : draft.keys.map((key) => `${key} = ${variant.texts[key] ?? ''}`).join(', ')]),
+          ['Who', `${audienceName ?? 'Everyone'}, ${draft.share}%, ${draft.enrol === 'new' ? 'new players only' : 'new and existing players'}`],
+          ['Goal', metricLabel(draft.goal)],
+          ['Safety checks', draft.guards.map((guard) => `${metricLabel(guard.metric)} (stop at −${guard.drop}%)`).join(', ') || '—'],
+          ['Length', `${draft.minDays} to ${draft.maxDays} days`],
+        ]} /> : null}
+        {error ? <FormError error={error} /> : null}
+        <div className="group-step-actions">
+          {step > 0 ? <Button type="button" onClick={() => go(step - 1)}>Previous</Button> : <span />}
+          {step < STEPS.length - 1 ? <Button type="submit" variant="primary">Next: {STEPS[step + 1]}</Button> : <Button type="submit" variant="primary" loading={busy} loadingLabel="Saving…">{editing ? 'Save draft' : 'Create draft'}</Button>}
+        </div>
+      </form>
+    </section>
+  );
+}
+
+type StepProps = { draft: TestDraft; update: (patch: Partial<TestDraft>) => void };
+
+function VariablesStep({ draft, variables, update }: StepProps & { variables: Variable[] }): ReactElement {
+  const chosen = variables.filter((item) => draft.keys.includes(item.key));
+  const setText = (index: number, key: string, text: string) => update({ variants: draft.variants.map((variant, position) => (position === index ? { ...variant, texts: { ...variant.texts, [key]: text } } : variant)) });
+  return (
+    <>
+      <div className="group-fields">
+        <Field label="Name" htmlFor="test-name"><input id="test-name" maxLength={120} value={draft.name} onChange={(event) => update({ name: event.target.value })} /></Field>
+        <Field label="Idea" htmlFor="test-idea"><input id="test-idea" maxLength={2000} placeholder="What should change, and why" value={draft.hypothesis} onChange={(event) => update({ hypothesis: event.target.value })} /></Field>
+      </div>
+      <fieldset className="xp-fieldset"><legend>Variables to change</legend>
+        {variables.length ? <OptionList options={variables.map((item) => ({ value: item.key, label: item.key, hint: `now ${valueText(item.default)}` }))} selected={draft.keys} searchLabel="Search variables" onChange={(keys) => update({ keys })} />
+          : <p className="help">Add variables on Config first.</p>}
+      </fieldset>
+      {chosen.length ? <div className="xp-variants">
+        {draft.variants.map((variant, index) => (
+          <fieldset key={variant.id} className="xp-fieldset xp-variant"><legend>Variant {variant.id}</legend>
+            {index === 0 ? <>
+              <p className="small muted">Current values</p>
+              {chosen.map((item) => <p key={item.key} className="xp-current"><code>{item.key}</code> {valueText(item.default)}</p>)}
+            </> : <>
+              <Field label="Name" htmlFor={`variant-${variant.id}`}><input id={`variant-${variant.id}`} maxLength={80} value={variant.name} onChange={(event) => update({ variants: draft.variants.map((item, position) => (position === index ? { ...item, name: event.target.value } : item)) })} /></Field>
+              {chosen.map((item) => <Field key={item.key} label={item.key} htmlFor={`variant-${variant.id}-${item.key}`}><ValueField id={`variant-${variant.id}-${item.key}`} type={item.type} allowed={item.allowed} value={variant.texts[item.key] ?? ''} onChange={(text) => setText(index, item.key, text)} /></Field>)}
+              {index > 1 ? <Button size="sm" variant="ghost" onClick={() => update({ variants: draft.variants.filter((_, position) => position !== index) })}>Remove variant</Button> : null}
+            </>}
+          </fieldset>
+        ))}
+        {draft.variants.length < 5 ? <div><Button size="sm" icon="plus" onClick={() => update(addVariant(draft))}>Add variant</Button></div> : null}
+      </div> : null}
+    </>
+  );
+}
+
+const ENROL = [{ value: 'new', label: 'New players' }, { value: 'all', label: 'All players' }] as const;
+
+function AudienceStep({ draft, audiences, update }: StepProps & { audiences: Audience[] }): ReactElement {
+  return (
+    <>
+      <div className="group-fields">
+        <Field label="Audience"><Pick label="Audience" field="audience" value={draft.audience} searchLabel="Search audiences" options={[{ value: '', label: 'Everyone' }, ...audiences.filter((item) => !item.protected).map((item) => ({ value: item.id, label: item.name }))]} onChange={(audience) => update({ audience })} /></Field>
+        <Field label="Share of them in the test (%)" htmlFor="test-share"><input id="test-share" type="number" min={1} max={100} value={draft.share} onChange={(event) => update({ share: event.target.value })} /></Field>
+      </div>
+      <div className="xp-inline"><span className="xp-group-label">Who enters</span><Segmented<'new' | 'all'> label="Who enters" value={draft.enrol} onChange={(enrol) => update({ enrol })} options={ENROL.map((item) => ({ ...item }))} /></div>
+      <details className="group-help"><summary>More choices</summary>
+        <div className="group-fields">
+          <Field label="Layer" htmlFor="test-layer"><input id="test-layer" maxLength={32} value={draft.layer} onChange={(event) => update({ layer: event.target.value })} /></Field>
+          <Field label="Kind" htmlFor="test-kind"><select id="test-kind" value={draft.kind} onChange={(event) => update({ kind: event.target.value as TestDraft['kind'] })}><option value="ab">A/B: fixed split</option><option value="bandit">Self-adjusting: more players to the better variant</option></select></Field>
+        </div>
+        <label className="xp-check"><input type="checkbox" checked={draft.removeProtected} onChange={(event) => update({ removeProtected: event.target.checked })} /> Take players out when they become protected</label>
+      </details>
+    </>
+  );
+}
+
+function GoalStep({ draft, update }: StepProps): ReactElement {
+  const options = (names: MetricName[]) => names.map((name) => ({ value: name, label: metricLabel(name) }));
+  const setGuard = (index: number, patch: Partial<TestDraft['guards'][number]>) => update({ guards: draft.guards.map((guard, position) => (position === index ? { ...guard, ...patch } : guard)) });
+  const unused = METRIC_NAMES.find((name) => name !== draft.goal && !draft.guards.some((guard) => guard.metric === name));
+  return (
+    <>
+      <div className="group-fields">
+        <Field label="Goal"><Pick<MetricName> label="Goal" field="goal" value={draft.goal} searchLabel="Search measures" options={options(GOAL_METRICS)} onChange={(goal) => update({ goal })} /></Field>
+        <Field label="Shortest (days)" htmlFor="test-min"><input id="test-min" type="number" min={1} max={90} value={draft.minDays} onChange={(event) => update({ minDays: event.target.value })} /></Field>
+        <Field label="Longest (days)" htmlFor="test-max"><input id="test-max" type="number" min={1} max={180} value={draft.maxDays} onChange={(event) => update({ maxDays: event.target.value })} /></Field>
+      </div>
+      <fieldset className="xp-fieldset"><legend title="The system stops a variant that is clearly worse than the current values on one of these.">Safety checks</legend>
+        {draft.guards.map((guard, index) => (
+          <div className="xp-guard" key={index}>
+            <Pick<MetricName> label={`Safety check ${index + 1}`} field="guard" value={guard.metric} searchLabel="Search measures" options={options(METRIC_NAMES)} onChange={(metric) => setGuard(index, { metric })} />
+            <label className="xp-inline-field" title="Stop the variant when it falls this far below the current values"><input aria-label={`Safety check ${index + 1}, stop at a drop of (%)`} type="number" min={1} max={100} value={guard.drop} onChange={(event) => setGuard(index, { drop: event.target.value })} /><span>% drop stops it</span></label>
+            <button type="button" className="icon-button" aria-label={`Remove safety check ${index + 1}`} onClick={() => update({ guards: draft.guards.filter((_, position) => position !== index) })}>×</button>
+          </div>
+        ))}
+        {unused && draft.guards.length < 6 ? <div><Button size="sm" icon="plus" onClick={() => update({ guards: [...draft.guards, { metric: unused, drop: '10' }] })}>Add safety check</Button></div> : null}
+      </fieldset>
+      <label className="xp-check"><input type="checkbox" checked={draft.useLearnings} onChange={(event) => update({ useLearnings: event.target.checked })} /> Start from what similar games’ tests found</label>
+    </>
+  );
+}
+
+function PlanStep({ game, draft, update }: StepProps & { game: Game }): ReactElement {
+  const change = Number(draft.change);
+  const body = useDebounced({ goal: draft.goal, change_percent: change > 0 ? change : 10, audience_id: draft.audience || null, share_percent: Number(draft.share) || 100, variants: draft.variants.length, enrol: draft.enrol });
+  const plan = useRead<Plan>(`${testsPath(game)}/plan`, { body });
+  return (
+    <>
+      <Field label={`Change to detect in ${metricLabel(draft.goal)} (%)`} htmlFor="plan-change"><input id="plan-change" type="number" min={1} max={500} value={draft.change} onChange={(event) => update({ change: event.target.value })} /></Field>
+      {plan.data ? (plan.data.available ? <>
+        <p className="answer-line">{plan.data.summary}</p>
+        {plan.data.days_needed != null && plan.data.days_needed > Number(draft.maxDays) ? <p className="xp-warning" role="alert"><Tag kind="warn">Too long</Tag> That is more than the longest length of {draft.maxDays} days, so the test would end undecided. Look for a bigger change, a bigger share or a longer length.</p> : null}
+        <Facts rows={[
+          ['New players a day', plan.data.new_players_per_day.toLocaleString(undefined, { maximumFractionDigits: 1 })],
+          ['Played this week', number(plan.data.active_players_7d)],
+        ]} />
+      </> : <p className="answer-line">{plan.data.reason}</p>)
+        : plan.isError ? <LoadError error={plan.error} onRetry={() => void plan.refetch()} /> : <Spinner label="Working out the plan…" />}
+    </>
+  );
+}

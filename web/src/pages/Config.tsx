@@ -1,0 +1,404 @@
+// Config (Remote Config): what players get now and what is waiting to be published first, then the views
+// as tabs: variables, overrides (first match wins), variable requests, version history with the change log,
+// delivery health, and the protection and kill-switch settings. Members edit the draft; a lead publishes.
+import { useState, type ReactElement } from 'react';
+import { Button, Segmented, Tag } from '@avn/ui';
+import { errorMessage, useRead, write } from '@/api';
+import { agoText, displayDate, number } from '@/lib/format';
+import type { Game } from '@/lib/types';
+import { ConfirmDelete, ConfirmDialog, DialogShell, Heading, QueryRegion, Skeleton, useNotify } from '@/components/feedback';
+import { Field, FormError } from '@/components/forms';
+import { Share } from '@/components/Share';
+import { actionWords, auditDetail, auditTarget, boundsText, changeWords, countriesFrom, serverMessage, targetingWords, TYPE_LABELS, valueText } from './experiments/model';
+import { Facts, LEAD_ONLY, Tabs, configPath, testsPath, useAudiences, useConfig, useRoles, useTab } from './experiments/parts';
+import type { Audience, AuditRow, ConfigHealth, ConfigOverview, ConfigSettings, ConfigVersion, ExperimentList, Override, Variable, VariableRequest } from './experiments/types';
+import { OverrideDrawer, VariableDrawer } from './config/editors';
+
+const TABS = ['variables', 'overrides', 'requests', 'history', 'delivery', 'settings'] as const;
+type Tab = (typeof TABS)[number];
+const SHOWN_CHANGES = 6;
+
+export function ConfigPage({ game }: { game: Game }): ReactElement {
+  const query = useConfig(game);
+  const audiences = useAudiences(game);
+  const [tab, setTab] = useTab<Tab>(game, 'config', TABS, 'variables');
+  return (
+    <>
+      <Heading title="Config" />
+      <QueryRegion query={query} path={configPath(game)} skeleton={<Skeleton rows={6} columns={5} />}>{(data) => {
+        const list = audiences.data?.audiences ?? [];
+        const pending = data.requests.filter((item) => item.status === 'requested').length;
+        return (
+          <>
+            <StatusPanel game={game} data={data} />
+            <Tabs label="Config" active={tab} onChange={setTab} tabs={[
+              { key: 'variables', title: 'Variables', count: data.variables.length },
+              { key: 'overrides', title: 'Overrides', count: data.overrides.length },
+              { key: 'requests', title: 'Requests', count: pending },
+              { key: 'history', title: 'History' },
+              { key: 'delivery', title: 'Delivery' },
+              { key: 'settings', title: 'Settings' },
+            ]} />
+            <div role="tabpanel" aria-labelledby={`tab-Config-${tab}`} className="xp-tabpanel">
+              {tab === 'variables' ? <Variables game={game} data={data} /> : null}
+              {tab === 'overrides' ? <Overrides game={game} data={data} audiences={list} /> : null}
+              {tab === 'requests' ? <Requests game={game} requests={data.requests} /> : null}
+              {tab === 'history' ? <History game={game} current={data.published_version} /> : null}
+              {tab === 'delivery' ? <Delivery game={game} /> : null}
+              {tab === 'settings' ? <Settings game={game} settings={data.settings} /> : null}
+            </div>
+          </>
+        );
+      }}</QueryRegion>
+    </>
+  );
+}
+
+/* ─── What players get now, and what is waiting to be published ─── */
+function StatusPanel({ game, data }: { game: Game; data: ConfigOverview }): ReactElement {
+  const { lead } = useRoles();
+  const { toast } = useNotify();
+  const [publishing, setPublishing] = useState(false);
+  const [all, setAll] = useState(false);
+  const [reviving, setReviving] = useState(false);
+  const versions = useRead<ConfigVersion[]>(`${configPath(game)}/versions`);
+  const live = versions.data?.find((item) => item.version === data.published_version);
+  const changes = data.unpublished;
+  const now = data.published_version
+    ? `Players get version ${data.published_version}${live ? `, published ${agoText(live.published_at)} by ${live.actor}` : ''}.`
+    : 'Nothing is published yet, so games use the values built into them.';
+  return (
+    <section className="panel xp-status" aria-label="Published config">
+      {data.settings.kill ? (
+        <div className="xp-kill" role="alert">
+          <span><Tag kind="bad">Config off</Tag> Every game uses its built-in values.</span>
+          {lead ? <Button onClick={() => setReviving(true)}>Send config again</Button> : null}
+        </div>
+      ) : null}
+      {changes.length ? <>
+        <div className="panel-header">
+          <h2>{number(changes.length)} unpublished change{changes.length === 1 ? '' : 's'}</h2>
+          {lead ? <Button variant="primary" onClick={() => setPublishing(true)}>Publish</Button> : <span className="muted small">{LEAD_ONLY.replace('does this', 'publishes')}</span>}
+        </div>
+        <div className="panel-body xp-status-body">
+          {all ? <ul className="xp-changes">{changes.map((change, index) => <li key={index}>{changeWords(change)}</li>)}</ul>
+            : <p className="xp-changes-line" title={changes.map(changeWords).join('\n')}>{changes.slice(0, SHOWN_CHANGES).map(changeWords).join(' · ')}</p>}
+          <p className="xp-now">{now} {changes.length > 1 ? <button type="button" className="link-button" onClick={() => setAll(!all)}>{all ? 'Show as one line' : 'List the changes'}</button> : null}</p>
+        </div>
+      </> : <p className="answer-line xp-answer">{now} Nothing is waiting to be published.</p>}
+      <PublishDialog game={game} open={publishing} data={data} onClose={() => setPublishing(false)} />
+      <ConfirmDialog open={reviving} onClose={() => setReviving(false)} title="Send config again?" label="Send config again"
+        message="Games get the published values again on their next fetch."
+        onConfirm={async () => { await write(`${configPath(game)}/settings`, { method: 'PUT', body: JSON.stringify({ kill: false }) }); toast('Config turned back on.'); }} />
+    </section>
+  );
+}
+
+function PublishDialog({ game, open, data, onClose }: { game: Game; open: boolean; data: ConfigOverview; onClose: () => void }): ReactElement {
+  const { toast } = useNotify();
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const publish = async () => {
+    setBusy(true); setError('');
+    try {
+      const result = await write<{ version: number }>(`${configPath(game)}/publish`, { method: 'POST', body: JSON.stringify({ note, expected_version: data.published_version ?? 0 }) });
+      toast(`Version ${result.version} published.`); setNote(''); onClose();
+    } catch (caught) { setError(serverMessage(errorMessage(caught))); }
+    finally { setBusy(false); }
+  };
+  return (
+    <DialogShell open={open} onOpenChange={(next) => { if (!next && !busy) onClose(); }} title={`Publish version ${(data.published_version ?? 0) + 1}`}>
+      <ul className="xp-changes">{data.unpublished.map((change, index) => <li key={index}>{changeWords(change)}</li>)}</ul>
+      <Field label="Note" htmlFor="publish-note"><input id="publish-note" maxLength={2000} value={note} placeholder="What and why" onChange={(event) => setNote(event.target.value)} /></Field>
+      {error ? <FormError error={error} /> : null}
+      <div className="modal-actions"><Button onClick={onClose} disabled={busy}>Cancel</Button><Button variant="primary" loading={busy} loadingLabel="Publishing…" onClick={() => void publish()}>Publish</Button></div>
+    </DialogShell>
+  );
+}
+
+/* ─── Variables ─── */
+function Variables({ game, data }: { game: Game; data: ConfigOverview }): ReactElement {
+  const { lead } = useRoles();
+  const [editing, setEditing] = useState<Variable | null | undefined>(undefined);
+  const builds = data.builds;
+  const knowing = (key: string) => builds.filter((build) => build.keys.includes(key));
+  const buildName = (build: ConfigOverview['builds'][number]) => [build.platform === 'ios' ? 'iOS' : build.platform === 'android' ? 'Android' : build.platform, build.app_version, build.build ? `(${build.build})` : ''].filter(Boolean).join(' ');
+  return (
+    <section className="panel">
+      <div className="panel-header"><h2>Variables</h2><Button icon="plus" onClick={() => setEditing(null)}>Add variable</Button></div>
+      {data.variables.length ? (
+        <div className="table-wrap"><table className="xp-table">
+          <thead><tr><th>Key</th><th>Default</th><th>Type</th><th>Bounds</th><th>Applies</th>{builds.length ? <th className="num" title="Builds whose manifest lists this key">Builds</th> : null}</tr></thead>
+          <tbody>{data.variables.map((variable) => {
+            const found = knowing(variable.key);
+            return (
+              <tr key={variable.key}>
+                <td><button type="button" className="link-button xp-key" title={variable.description || undefined} onClick={() => setEditing(variable)}>{variable.key}</button></td>
+                <td className="xp-value" title={valueText(variable.default)}>{valueText(variable.default)}</td>
+                <td>{TYPE_LABELS[variable.type]}</td>
+                <td>{boundsText(variable)}</td>
+                <td>{variable.live ? 'Live' : 'At launch'}</td>
+                {builds.length ? <td className="num" title={found.map(buildName).join(', ') || 'No build reads it yet'}>{number(found.length)} of {number(builds.length)}</td> : null}
+              </tr>
+            );
+          })}</tbody>
+        </table></div>
+      ) : <div className="panel-body"><p className="help">No variables yet. Add the values the game should read from here.</p></div>}
+      {data.variables.length && !builds.length ? <p className="help xp-foot">No build has reported which variables it reads yet.</p> : null}
+      <VariableDrawer game={game} open={editing !== undefined} variable={editing ?? null} lead={lead} onClose={() => setEditing(undefined)} />
+    </section>
+  );
+}
+
+/* ─── Overrides: ordered, the first that matches a player wins ─── */
+function Overrides({ game, data, audiences }: { game: Game; data: ConfigOverview; audiences: Audience[] }): ReactElement {
+  const { toast, toastError } = useNotify();
+  const [editing, setEditing] = useState<Override | null | undefined>(undefined);
+  const [moving, setMoving] = useState(false);
+  const names = Object.fromEntries(audiences.map((item) => [item.id, item.name]));
+  const move = async (index: number, step: number) => {
+    const ids = data.overrides.map((item) => item.id);
+    const [moved] = ids.splice(index, 1);
+    ids.splice(index + step, 0, moved!);
+    setMoving(true);
+    try { await write(`${configPath(game)}/override-order`, { method: 'PUT', body: JSON.stringify({ ids }) }); toast('Order saved. Publish to send it.'); }
+    catch (error) { toastError(error); }
+    finally { setMoving(false); }
+  };
+  return (
+    <section className="panel">
+      <div className="panel-header"><h2 title="Checked from the top. The first override that matches a player sets the value.">Overrides</h2><Button icon="plus" disabled={!data.variables.length} onClick={() => setEditing(null)}>Add override</Button></div>
+      {data.overrides.length ? (
+        <div className="table-wrap"><table className="xp-table">
+          <thead><tr><th className="num">Order</th><th>Variable</th><th>Value</th><th>Who gets it</th><th>State</th><th><span className="sr-only">Move</span></th></tr></thead>
+          <tbody>{data.overrides.map((override, index) => (
+            <tr key={override.id}>
+              <td className="num">{index + 1}</td>
+              <td><button type="button" className="link-button xp-key" title={override.note || undefined} onClick={() => setEditing(override)}>{override.key}</button></td>
+              <td className="xp-value" title={valueText(override.value)}>{valueText(override.value)}</td>
+              <td>{targetingWords(override, override.audience_id ? names[override.audience_id] : null)}</td>
+              <td>{override.enabled ? 'On' : <span className="muted">Off</span>}</td>
+              <td className="xp-move">
+                <button type="button" className="icon-button" aria-label={`Move ${override.key} up`} disabled={!index || moving} onClick={() => void move(index, -1)}>↑</button>
+                <button type="button" className="icon-button" aria-label={`Move ${override.key} down`} disabled={index === data.overrides.length - 1 || moving} onClick={() => void move(index, 1)}>↓</button>
+              </td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+      ) : <div className="panel-body"><p className="help">{data.variables.length ? 'No overrides. Give an audience, country or version its own value.' : 'Add a variable first.'}</p></div>}
+      <OverrideDrawer game={game} open={editing !== undefined} override={editing ?? null} variables={data.variables} audiences={audiences} onClose={() => setEditing(undefined)} />
+    </section>
+  );
+}
+
+/* ─── Variable requests: wanted by a person or the AI, not in a build yet ─── */
+const REQUEST_STATUS: Record<VariableRequest['status'], [string, 'info' | 'ok' | 'plain' | 'new']> = { requested: ['Waiting', 'new'], accepted: ['Accepted, not in a build yet', 'info'], live: ['In a build', 'ok'], declined: ['Declined', 'plain'] };
+
+function Requests({ game, requests }: { game: Game; requests: VariableRequest[] }): ReactElement {
+  const { lead } = useRoles();
+  const { toast, toastError } = useNotify();
+  const [asking, setAsking] = useState(false);
+  const [declining, setDeclining] = useState<VariableRequest | null>(null);
+  const [note, setNote] = useState('');
+  const decide = async (request: VariableRequest, status: 'accepted' | 'declined', reason = '') => {
+    await write(`${configPath(game)}/requests/${request.id}/decision`, { method: 'POST', body: JSON.stringify({ status, note: reason }) });
+    toast(status === 'accepted' ? `${request.key} accepted. It is in the draft now.` : `${request.key} declined.`);
+  };
+  return (
+    <section className="panel">
+      <div className="panel-header"><h2>Variable requests</h2><Button icon="plus" onClick={() => setAsking(true)}>Request a variable</Button></div>
+      {requests.length ? (
+        <ul className="xp-cards">{requests.map((request) => {
+          const [label, kind] = REQUEST_STATUS[request.status];
+          return (
+            <li key={request.id} className="xp-card">
+              <div className="xp-card-head"><code>{request.key}</code><Tag kind={kind}>{label}</Tag>{request.via === 'ai' ? <Tag kind="accent">AI</Tag> : null}<span className="muted small">{request.requested_by} · {agoText(request.created_at)}</span></div>
+              <p className="small">{TYPE_LABELS[request.spec.type]}, default {valueText(request.spec.default)}{request.spec.live ? ', live' : ''}</p>
+              {request.where_used ? <p className="small"><b>Where:</b> {request.where_used}</p> : null}
+              {request.why ? <p className="small"><b>Why:</b> {request.why}</p> : null}
+              {request.note ? <p className="small muted">{request.decided_by}: {request.note}</p> : null}
+              {request.status === 'requested' ? (lead
+                ? <div className="xp-card-actions"><Button onClick={() => setDeclining(request)}>Decline</Button><Button onClick={() => void decide(request, 'accepted').catch(toastError)}>Accept</Button></div>
+                : <p className="muted small">{LEAD_ONLY.replace('does this', 'accepts requests')}</p>) : null}
+            </li>
+          );
+        })}</ul>
+      ) : <div className="panel-body"><p className="help">No requests. Ask for a variable a build doesn’t have yet.</p></div>}
+      <VariableDrawer game={game} open={asking} variable={null} request lead={lead} onClose={() => setAsking(false)} />
+      <ConfirmDialog open={!!declining} onClose={() => { setDeclining(null); setNote(''); }} title={`Decline ${declining?.key ?? ''}?`} label="Decline"
+        message={<><label htmlFor="decline-note">Reason</label><input id="decline-note" className="xp-wide" value={note} maxLength={2000} onChange={(event) => setNote(event.target.value)} /></>}
+        onConfirm={async () => { await decide(declining!, 'declined', note); setNote(''); }} />
+    </section>
+  );
+}
+
+/* ─── Versions and the change log ─── */
+function History({ game, current }: { game: Game; current: number | null }): ReactElement {
+  const { lead } = useRoles();
+  const { toast } = useNotify();
+  const versions = useRead<ConfigVersion[]>(`${configPath(game)}/versions`);
+  const audit = useRead<AuditRow[]>(`${configPath(game)}/audit`);
+  const tests = useRead<ExperimentList>(testsPath(game));
+  const testNames = Object.fromEntries((tests.data?.experiments ?? []).map((test) => [test.id, test.name]));
+  const [restoring, setRestoring] = useState<ConfigVersion | null>(null);
+  return (
+    <>
+      <section className="panel">
+        <div className="panel-header"><h2>Versions</h2></div>
+        <QueryRegion query={versions} path={`${configPath(game)}/versions`} skeleton={<Skeleton rows={3} columns={4} />} note={false}>{(rows) => rows.length ? (
+          <div className="table-wrap"><table className="xp-table">
+            <thead><tr><th className="num">Version</th><th>Published</th><th>By</th><th>Note</th><th><span className="sr-only">Restore</span></th></tr></thead>
+            <tbody>{rows.map((row) => (
+              <tr key={row.version}>
+                <td className="num">{row.version}</td>
+                <td>{displayDate(row.published_at)}</td>
+                <td>{row.actor}</td>
+                <td>{row.note || '—'}</td>
+                <td className="xp-row-action">{row.version === current ? <Tag kind="ok">Live</Tag> : lead ? <Button size="sm" onClick={() => setRestoring(row)}>Restore</Button> : null}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        ) : <div className="panel-body"><p className="help">Nothing published yet.</p></div>}</QueryRegion>
+      </section>
+      <section className="panel">
+        <div className="panel-header"><h2>Change log</h2></div>
+        <QueryRegion query={audit} path={`${configPath(game)}/audit`} skeleton={<Skeleton rows={4} columns={4} />} note={false}>{(rows) => rows.length ? (
+          <div className="table-wrap"><table className="xp-table">
+            <thead><tr><th>When</th><th>Who</th><th>What</th><th>Details</th></tr></thead>
+            <tbody>{rows.map((row) => {
+              const detail = [auditTarget(row, testNames), auditDetail(row), row.reason].filter(Boolean).join(' · ');
+              return (
+                <tr key={row.id}>
+                  <td title={displayDate(row.at)}>{agoText(row.at)}</td>
+                  <td>{row.actor}{row.via === 'ai' ? <> <Tag kind="accent">AI</Tag></> : row.via === 'system' ? <> <Tag kind="plain">System</Tag></> : null}</td>
+                  <td>{actionWords(row.action)}</td>
+                  <td className="xp-detail" title={detail}>{detail || '—'}</td>
+                </tr>
+              );
+            })}</tbody>
+          </table></div>
+        ) : <div className="panel-body"><p className="help">No changes yet.</p></div>}</QueryRegion>
+      </section>
+      <ConfirmDialog open={!!restoring} onClose={() => setRestoring(null)} title={`Restore version ${restoring?.version ?? ''}?`} label="Restore"
+        message="Its values become a new version, and players get them on their next fetch. Your unpublished changes stay in the draft."
+        onConfirm={async () => { const result = await write<{ version: number }>(`${configPath(game)}/rollback`, { method: 'POST', body: JSON.stringify({ version: restoring!.version }) }); toast(`Version ${restoring!.version} restored as version ${result.version}.`); }} />
+    </>
+  );
+}
+
+/* ─── Delivery health ─── */
+const DAYS = [{ value: '7', label: '7 days' }, { value: '14', label: '14 days' }, { value: '30', label: '30 days' }];
+const SOURCE_WORDS: Record<string, string> = { fresh: 'Fresh from the server', cached: 'Cached on the device', default: 'Built-in defaults' };
+
+function Delivery({ game }: { game: Game }): ReactElement {
+  const [days, setDays] = useState('7');
+  const path = `${configPath(game)}/health?days=${days}`;
+  const query = useRead<ConfigHealth>(path);
+  return (
+    <QueryRegion query={query} path={path} skeleton={<Skeleton rows={4} columns={3} />}>{(health) => {
+      const sources = Object.entries(health.sources).sort((a, b) => b[1] - a[1]);
+      const reasons = Object.entries(health.failure_reasons).sort((a, b) => b[1] - a[1]);
+      const versions = Object.entries(health.by_app_version).sort((a, b) => (b[1].applied + b[1].failed) - (a[1].applied + a[1].failed));
+      return (
+        <>
+          <div className="xp-answer-row"><p className="answer-line">{health.summary}</p><Segmented label="Days" value={days} onChange={setDays} options={DAYS} /></div>
+          {health.tests_missing_keys.map((item) => <p key={item.experiment_id} className="xp-warning" role="alert"><Tag kind="warn">Test can’t reach every build</Tag> {item.keys.join(', ')} isn’t in version {item.versions_without_keys.join(', ')}.</p>)}
+          {health.reports && (sources.length > 1 || reasons.length || versions.length > 1) ? <div className="xp-grid">
+            {sources.length > 1 ? <section className="panel">
+              <div className="panel-header"><h2>Launches by where config came from</h2></div>
+              <table className="xp-table"><tbody>{sources.map(([source, count]) => <tr key={source}><td>{SOURCE_WORDS[source] ?? source}</td><td className="num"><Share part={count} whole={health.applied} unit="launches" /></td></tr>)}</tbody></table>
+            </section> : null}
+            {reasons.length ? <section className="panel">
+              <div className="panel-header"><h2>Failed fetches</h2></div>
+              <table className="xp-table"><tbody>{reasons.map(([reason, count]) => <tr key={reason}><td>{reason.replace(/_/g, ' ')}</td><td className="num"><Share part={count} whole={health.failed} unit="events" /></td></tr>)}</tbody></table>
+            </section> : null}
+            {versions.length > 1 ? <section className="panel">
+              <div className="panel-header"><h2>By app version</h2></div>
+              <table className="xp-table"><thead><tr><th>Version</th><th className="num">Launches with config</th><th className="num">Failed fetches</th></tr></thead>
+                <tbody>{versions.map(([version, row]) => <tr key={version}><td>{version}</td><td className="num">{number(row.applied)}</td><td className="num">{number(row.failed)}</td></tr>)}</tbody></table>
+            </section> : null}
+          </div> : null}
+        </>
+      );
+    }}</QueryRegion>
+  );
+}
+
+/* ─── Protection, holdout, refresh and the kill switch ─── */
+function Settings({ game, settings }: { game: Game; settings: ConfigSettings }): ReactElement {
+  const { lead } = useRoles();
+  const { toast } = useNotify();
+  const [payers, setPayers] = useState(settings.protect_payers);
+  const [paidDays, setPaidDays] = useState(String(settings.protect_new_paid_days));
+  const [countries, setCountries] = useState(settings.protect_countries.join(', '));
+  const [holdout, setHoldout] = useState(String(settings.holdout_percent));
+  const [refresh, setRefresh] = useState(String(Math.round(settings.refresh_seconds / 60)));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [killing, setKilling] = useState(false);
+  const [killBusy, setKillBusy] = useState(false);
+  const save = async () => {
+    const codes = countriesFrom(countries);
+    if (codes.error) { setError(codes.error); return; }
+    const body = { protect_payers: payers, protect_new_paid_days: Number(paidDays), protect_countries: codes.codes, holdout_percent: Number(holdout), refresh_seconds: Math.round(Number(refresh) * 60) };
+    if (![body.protect_new_paid_days, body.holdout_percent, body.refresh_seconds].every(Number.isFinite)) { setError('Use numbers.'); return; }
+    setBusy(true); setError('');
+    try { await write(`${configPath(game)}/settings`, { method: 'PUT', body: JSON.stringify(body) }); toast('Settings saved.'); }
+    catch (caught) { setError(serverMessage(errorMessage(caught))); }
+    finally { setBusy(false); }
+  };
+  const kill = async () => {
+    setKillBusy(true);
+    try { await write(`${configPath(game)}/settings`, { method: 'PUT', body: JSON.stringify({ kill: true }) }); toast('Config turned off. Games use their built-in values.'); setKilling(false); }
+    catch (caught) { toast(errorMessage(caught), null, 'error'); }
+    finally { setKillBusy(false); }
+  };
+  return (
+    <>
+      <section className="panel settings-section">
+        <div className="panel-header"><h2>Protection and holdout</h2></div>
+        {lead ? (
+          <form className="panel-body xp-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+            <label className="xp-check"><input type="checkbox" checked={payers} onChange={(event) => setPayers(event.target.checked)} /> Keep payers out of tests</label>
+            <div className="xp-pair">
+              <Field label="Keep paid installs out for (days)" htmlFor="protect-days"><input id="protect-days" type="number" min={0} max={60} value={paidDays} onChange={(event) => setPaidDays(event.target.value)} /></Field>
+              <Field label="Holdout (% never in a test)" htmlFor="holdout"><input id="holdout" type="number" min={0} max={20} step="0.5" value={holdout} onChange={(event) => setHoldout(event.target.value)} /></Field>
+            </div>
+            <div className="xp-pair">
+              <Field label="Keep these countries out" htmlFor="protect-countries"><input id="protect-countries" value={countries} placeholder="DE, FR" onChange={(event) => setCountries(event.target.value)} /></Field>
+              <Field label="Games ask again every (minutes)" htmlFor="refresh-minutes"><input id="refresh-minutes" type="number" min={1} max={1440} value={refresh} onChange={(event) => setRefresh(event.target.value)} /></Field>
+            </div>
+            {error ? <FormError error={error} /> : null}
+            <div><Button type="submit" variant="primary" loading={busy} loadingLabel="Saving…">Save settings</Button></div>
+          </form>
+        ) : (
+          <>
+            <Facts rows={[
+              ['Payers', settings.protect_payers ? 'Kept out of tests' : 'Can be tested'],
+              ['Paid installs', settings.protect_new_paid_days ? `Kept out for ${settings.protect_new_paid_days} days` : 'Can be tested'],
+              ['Countries kept out', settings.protect_countries.join(', ') || '—'],
+              ['Holdout', `${settings.holdout_percent}% never in a test`],
+              ['Games ask again', `every ${Math.round(settings.refresh_seconds / 60)} min`],
+            ]} />
+            <p className="help xp-foot">{LEAD_ONLY.replace('does this', 'changes these')}</p>
+          </>
+        )}
+      </section>
+      {lead ? (
+        <section className="panel settings-section settings-danger">
+          <div className="panel-header"><h2>Danger zone</h2></div>
+          <div className="panel-body">
+            <div className="danger-row">
+              <p>{settings.kill ? 'Config is off: games use their built-in values.' : 'Stop sending config. Every game falls back to its built-in values.'}</p>
+              {settings.kill ? null : <button type="button" className="button danger" onClick={() => setKilling(true)}>Turn config off</button>}
+            </div>
+          </div>
+        </section>
+      ) : null}
+      <ConfirmDelete open={killing} onClose={() => { if (!killBusy) setKilling(false); }} onConfirm={() => void kill()} busy={killBusy} name={game.name} title={`Turn config off for ${game.name}?`} confirmLabel="Turn config off"
+        consequences={['Every player gets the values built into their build on the next fetch.', 'Running tests stop reaching players until config is on again.', 'Nothing is deleted. Turn it back on from this page.']} />
+    </>
+  );
+}
+
