@@ -150,6 +150,8 @@ def test_summaries_take_turns_and_a_failing_one_does_not_block_the_others(monkey
     first, broken, last = module("a", True), module("b", RuntimeError("boom")), module("c", True)
     monkeypatch.setattr(summaries, "registered", lambda: (first, broken, last))
     monkeypatch.setattr(summaries, "_turn", 0)
+    # No database here: no layout migration is building the next facts table.
+    monkeypatch.setattr(summaries.analytics, "_exists", lambda connection, name: False)
     assert summaries.catch_up(None, lambda job: None)
     assert summaries.catch_up(None, lambda job: None)
     assert calls == ["a", "b", "c"]  # the second turn started after "a" and skipped "b"
