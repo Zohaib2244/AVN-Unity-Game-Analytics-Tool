@@ -307,7 +307,7 @@ body:has(.dlg > .player-view) { overflow: hidden; }
 .option-list-wrap { --row: 36px; padding: 0 0 2px; }
 .option-search { display: flex; align-items: center; gap: 8px; margin: 6px 4px 6px; padding: 0 10px; min-height: 34px; border-radius: var(--r-ctl); border: var(--bw) solid var(--line); background: var(--nested); color: var(--dim); transition: border-color .15s; }
 .option-search:focus-within { border-color: var(--accent); color: var(--text); }
-.option-search input { flex: 1; min-width: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 13px; outline: none; }
+.option-search input, .option-search input:focus { flex: 1; min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none; background: none; color: var(--text); font: inherit; font-size: 13px; outline: none; }
 .option-list { height: calc(var(--rows, 6) * var(--row)); overflow-y: auto; scroll-snap-type: y mandatory; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; scrollbar-gutter: stable; }
 .option-list .opt { margin: 0; height: var(--row); min-height: var(--row); scroll-snap-align: start; cursor: pointer; }
 .option-list .opt .cb-in { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); flex: 0 0 auto; }
@@ -1124,7 +1124,7 @@ th.sortable.num .sort-arrow { order: -1; }
 /* The Display popover: one bounded box with a search on top; it scrolls inside itself and never the page behind it. */
 .display-pop-body { display: flex; flex-direction: column; max-height: min(60vh, 520px); min-height: 0; }
 .display-pop-search { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
-.display-pop-search input { flex: 1; min-width: 0; font: inherit; color: var(--text); background: transparent; border: 0; outline: 0; }
+.display-pop-search input, .display-pop-search input:focus { flex: 1; min-width: 0; min-height: 0; padding: 0; font: inherit; color: var(--text); background: transparent; border: 0; border-radius: 0; box-shadow: none; outline: 0; }
 .display-pop-scroll { overflow-y: auto; overscroll-behavior: contain; padding: 8px 12px; min-height: 0; }
 .display-pop .param-group h4 { margin: 8px 0 2px; font-size: var(--fs-label); color: var(--text-muted); }
 .display-pop .types-foot { display: flex; gap: 8px; justify-content: space-between; padding: 8px 12px; border-top: 1px solid var(--border); }
