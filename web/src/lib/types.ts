@@ -91,9 +91,9 @@ export type McpKeyList = { enabled: boolean; keys: McpKey[] };
 
 export type SdkInfo = { filename: string; size: number; sha256: string };
 
-export type ProcessingPending = { facts_remaining?: number; views_waiting?: number; lag_seconds?: number };
+export type ProcessingPending = { facts_remaining?: number };
 export type ProcessingFacts = { ready: boolean; phase?: string; done?: number; total?: number };
-export type ProcessingGame = { name: string; facts: ProcessingFacts; views?: number };
+export type ProcessingGame = { name: string; facts: ProcessingFacts };
 export type ProcessingStatus = {
   state: 'running' | 'catching_up' | 'starting' | 'stopping' | 'stopped' | 'unavailable' | string;
   desired: 'running' | 'stopped' | string;

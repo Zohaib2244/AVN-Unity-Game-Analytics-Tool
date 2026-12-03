@@ -18,6 +18,10 @@ describe('format', () => {
   it('sizes, durations and countries', () => {
     expect(fileSize(1500)).toBe('1 KB');
     expect(fileSize(2.5 * 1048576)).toBe('2.5 MB');
+    expect(fileSize(0)).toBe('0 B');
+    expect(fileSize(500)).toBe('500 B');
+    expect(fileSize(1024 ** 3)).toBe('1.0 GB');
+    expect(fileSize(-1.5 * 1048576)).toBe('1.5 MB');
     expect(duration(59)).toBe('59s');
     expect(duration(61)).toBe('1m 01s');
     expect(duration(3700)).toBe('1h 01m');

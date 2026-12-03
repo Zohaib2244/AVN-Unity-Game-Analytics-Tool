@@ -3,12 +3,12 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Game, IngestMeterData } from '@/lib/types';
-import { ago, IngestMeter, meterState, size } from './IngestMeter';
+import { ago, IngestMeter, meterState } from './IngestMeter';
 
 const game: Game = { id: 'g1', name: 'Sand Smash', bundle_id: 'com.sand', platform: 'android', created_at: '' };
 const NOW = '2026-11-03T12:00:00.000000+00:00';
 const hours = Array.from({ length: 24 }, (_, index) => ({ hour: `2026-11-03T${String(index).padStart(2, '0')}`, events: index * 10 }));
-const base: IngestMeterData = { now: NOW, last_event_at: '2026-11-03T11:59:56.000000+00:00', recent_minutes: 5, recent_events: 190, per_minute: 38, players_now: 112, events_24h: 12480, hourly: hours, versions: [{ version: '0.0.4', events: 91 }, { version: '0.0.3', events: 9 }], stored_bytes: 2.1e9 };
+const base: IngestMeterData = { now: NOW, last_event_at: '2026-11-03T11:59:56.000000+00:00', recent_minutes: 5, recent_events: 190, per_minute: 38, players_now: 112, events_24h: 12480, hourly: hours, versions: [{ version: '0.0.4', events: 91 }, { version: '0.0.3', events: 9 }], stored_bytes: 2.1 * 1024 ** 3 };
 let data: IngestMeterData | undefined = base;
 vi.mock('@/api', () => ({ useRead: () => ({ data, dataUpdatedAt: Date.now() }) }));
 
@@ -23,14 +23,11 @@ describe('meter state', () => {
     expect(meterState(1800)).toBe('stale');
     expect(meterState(null)).toBe('empty');
   });
-  it('words ages and sizes plainly', () => {
+  it('words ages plainly', () => {
     expect(ago(4)).toBe('4s ago');
     expect(ago(8 * 60)).toBe('8 min ago');
     expect(ago(2 * 3600)).toBe('2 h ago');
     expect(ago(3 * 86400)).toBe('3 d ago');
-    expect(size(2.1e9)).toBe('2.1 GB');
-    expect(size(812e6)).toBe('812 MB');
-    expect(size(40_000)).toBe('40 KB');
   });
 });
 

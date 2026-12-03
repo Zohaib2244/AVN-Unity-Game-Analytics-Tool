@@ -3908,17 +3908,15 @@ def test_processing_hint_is_game_scoped_and_contains_no_global_details(team):
     assert client.get(f"/v1/games/{hidden}/insights/processing", headers=reader).status_code == 404
 
 
-@pytest.mark.parametrize("kind,expected_calls", [("summary", 2), ("players", 1), ("facets", 1)])
-def test_prepared_mode_keeps_the_cache_for_other_dashboard_families(
-    backend, monkeypatch, kind, expected_calls
-):
+@pytest.mark.parametrize("kind", ["summary", "players", "facets"])
+def test_facts_mode_keeps_the_cache_for_dashboard_families(backend, monkeypatch, kind):
     from avn_analytics import insights
 
     _, _, settings = backend
     with TestClient(
-        create_app(replace(settings, analytics_read_mode="prepared"), admin=True)
+        create_app(replace(settings, analytics_read_mode="facts"), admin=True)
     ) as admin:
-        game = register(admin, "com.avn.prepared-cache")
+        game = register(admin, "com.avn.facts-cache")
         calls = []
         original = getattr(insights, kind)
         monkeypatch.setattr(
@@ -3928,7 +3926,7 @@ def test_prepared_mode_keeps_the_cache_for_other_dashboard_families(
             assert (
                 admin.get(f"/v1/games/{game['id']}/insights/{kind}", params=DAY).status_code == 200
             )
-        assert len(calls) == expected_calls
+        assert len(calls) == 1
 
 
 def test_latest_build_is_the_newest_published_version_not_a_test_build(backend):
@@ -4154,3 +4152,18 @@ def test_workspace_totals_match_raw_events_and_verified_facts(backend, monkeypat
     result = admin.get(f"/v1/overview?tz_offset={offset}", headers=AUTH).json()
     assert result == expected
     assert result["totals_ready"] is True
+
+
+def test_database_health_is_only_available_to_global_admins(team):
+    client, as_user, _ = team
+    boss = as_user(ADMIN_EMAIL)
+    workspace = client.get("/v1/workspaces", headers=boss).json()[0]
+    url = "/v1/db-health"
+    for role in ("lead", "member"):
+        person = {"email": f"{role}@example.com", "role": role, "workspace_id": workspace["id"]}
+        assert client.post("/v1/team", headers=boss, json=person).status_code == 201
+        assert client.get(url, headers=as_user(person["email"])).status_code == 403
+    result = client.get(url, headers=boss)
+    assert result.status_code == 200
+    assert result.headers["Cache-Control"] == "no-store"
+    assert result.json()["games"] == []

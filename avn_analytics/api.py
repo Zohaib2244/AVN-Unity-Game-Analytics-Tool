@@ -5,7 +5,7 @@ import logging
 import signal
 import sqlite3
 import zlib
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from datetime import UTC, date, datetime, timedelta, timezone
 from threading import BoundedSemaphore
 from typing import Annotated, Literal
@@ -22,10 +22,12 @@ from fastapi import (
     Response,
 )
 from fastapi.concurrency import run_in_threadpool
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import Field
 from starlette.background import BackgroundTask
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 
 from . import (
@@ -56,6 +58,7 @@ from . import (
     segments,
     separators,
     session_report,
+    usage,
 )
 from .auth import AccessVerifier, Accounts, Principal
 from .config import Settings
@@ -114,6 +117,13 @@ from .website import add_website
 from .website import overview as website_overview
 
 logger = logging.getLogger(__name__)
+
+
+class _NutBotResponse(StreamingResponse):
+    async def stream_response(self, send):
+        # Close the answer even if sending a chunk fails while its generator is suspended.
+        async with aclosing(self.body_iterator):
+            await super().stream_response(send)
 
 
 class BodyLimit:
@@ -186,12 +196,6 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     def cached(game_id, kind, parts, compute):
         """The slow dashboard reads, kept for AVN_READ_CACHE_SECONDS (see readcache.py)."""
-        if settings.analytics_read_mode == "prepared" and kind == "summary":
-            from . import views
-
-            # Prepared answers enforce their own source freshness. Other dashboard families
-            # still benefit from the response cache; Levels handles its shared scan directly.
-            return views.answer(storage, str(game_id), kind, parts, compute)
         return storage.reads.get(storage, str(game_id), (kind, parts), compute)
 
     verifier = (
@@ -205,6 +209,19 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     mcp_server = McpServer(settings, accounts, nutbot, mcp_keys)
     export_slot = BoundedSemaphore(1)
 
+    async def usage_loop(stop):
+        """The app's own loop for the usage log: write the buffer, then a little upkeep."""
+        while not stop.is_set():
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=usage.FLUSH_SECONDS)
+                break
+            except TimeoutError:
+                pass
+            try:
+                await asyncio.to_thread(storage.usage.step)
+            except Exception:
+                logger.exception("Usage log step failed")
+
     @asynccontextmanager
     async def lifespan(app):
         storage.initialize()
@@ -212,7 +229,21 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         if admin:
             nutbot.initialize()
             mcp_keys.initialize()
-        yield
+            try:
+                storage.usage.initialize()
+            except Exception as error:
+                storage.usage.complain("initialize", error)
+            # Signal the loop and await any in-flight write before the shutdown flush.
+            stop = asyncio.Event()
+            flusher = asyncio.create_task(usage_loop(stop))
+            try:
+                yield
+            finally:
+                stop.set()
+                await flusher
+                await asyncio.to_thread(storage.usage.drain)
+        else:
+            yield
 
     def current(request: Request) -> Principal:
         """Who is calling; for game routes, also whether they may see that game."""
@@ -221,6 +252,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         game_id = request.path_params.get("game_id")
         if game_id and not accounts.can_see_game(principal, str(game_id)):
             raise HTTPException(404, "Game not found")  # same answer as for a game that isn't there
+        request.state.usage_game_id = game_id or ""
         return principal
 
     Current = Annotated[Principal, Depends(current)]
@@ -260,7 +292,14 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     app.state.storage = storage
     app.state.accounts = accounts
     app.state.nutbot = nutbot
+    if admin:
+        app.add_middleware(usage.UsageMiddleware, usage=storage.usage)
     app.add_middleware(BodyLimit, max_bytes=settings.max_body_bytes)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def usage_http_error(request, exception):
+        usage.note(outcome=usage.outcome_for(exception.status_code, exception.detail))
+        return await http_exception_handler(request, exception)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_payload(request, exception):
@@ -404,6 +443,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
                 401,
                 headers={"WWW-Authenticate": 'Bearer realm="avn-analytics"'},
             )
+        usage.note(actor=key["name"])
         try:
             payload = await request.json()
         except ValueError:
@@ -411,6 +451,8 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         if not isinstance(payload, dict):
             return JSONResponse({"error": "Batches are not supported"}, 400)
         status, reply = await asyncio.to_thread(mcp_server.handle, key, payload)
+        if reply and "error" in reply:
+            usage.note(outcome="error")
         return Response(status_code=202) if reply is None else JSONResponse(reply, status)
 
     @app.post("/mcp", include_in_schema=False)
@@ -556,10 +598,11 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         prepared = nutbot.prepare(principal, game, workspace_id, body.model_dump(mode="json"))
 
         async def lines():
-            async for event in nutbot.stream(prepared):
-                yield json.dumps(event, ensure_ascii=False, default=str) + "\n"
+            async with aclosing(nutbot.stream(prepared)) as events:
+                async for event in events:
+                    yield json.dumps(event, ensure_ascii=False, default=str) + "\n"
 
-        return StreamingResponse(
+        return _NutBotResponse(
             lines(),
             media_type="application/x-ndjson",
             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
@@ -640,6 +683,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     @admin_api.get("/v1/me")
     def me(principal: Current):
+        usage.mark("registry")
         return {
             "email": principal.email,
             "name": principal.name,
@@ -658,6 +702,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     ):
         workspace_id = accounts.pick_workspace(principal, str(workspace) if workspace else None)
         visible = {game["id"] for game in accounts.games_in(principal, workspace_id)}
+        usage.mark("raw" if totals and visible else "registry")
         result = website_overview(storage, visible, tz_offset, totals=totals)
         result["workspace"] = workspace_id
         result["analytics_thresholds"] = accounts.analytics_thresholds(workspace_id)
@@ -669,6 +714,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     @admin_api.get("/v1/games")
     def list_games(principal: Current, workspace: UUID | None = None):
+        usage.mark("registry")
         workspace_id = accounts.pick_workspace(principal, str(workspace) if workspace else None)
         return accounts.games_in(principal, workspace_id)
 
@@ -1089,18 +1135,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         days = day_range(start, end, tz_offset)
 
         def menus():
-            if settings.analytics_read_mode != "prepared":
-                return insights.facets_with_builds(storage, str(game_id), *days)
-            from . import views
-
-            # The worker keeps the menus of a range ready, like the pages (see views.py).
-            return views.answer(
-                storage,
-                str(game_id),
-                "facets",
-                (days, {}),
-                lambda: insights.facets_with_builds(storage, str(game_id), *days),
-            )
+            return insights.facets_with_builds(storage, str(game_id), *days)
 
         return cached(game_id, "facets", days, menus)
 
@@ -1596,7 +1631,6 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         scope: Literal["all", "first_session"] = "all",
         exclude_returners: bool = False,
         tz_offset: TimezoneOffset = 0,
-        prefer: Annotated[str | None, Header()] = None,
     ):
         return journeys.level_progress(
             storage,
@@ -1605,7 +1639,6 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             chosen,
             scope,
             exclude_returners=exclude_returners,
-            defer="respond-async" in {part.strip().lower() for part in (prefer or "").split(",")},
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/levels/difficulty")
@@ -1634,7 +1667,6 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         scope: Literal["all", "first_session"] = "all",
         exclude_returners: bool = False,
         tz_offset: TimezoneOffset = 0,
-        prefer: Annotated[str | None, Header()] = None,
     ):
         return journeys.level_features(
             storage,
@@ -1643,7 +1675,6 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             chosen,
             scope,
             exclude_returners=exclude_returners,
-            defer="respond-async" in {part.strip().lower() for part in (prefer or "").split(",")},
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/levels/players")
@@ -1678,7 +1709,6 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
         limit: Annotated[int, Query(ge=1, le=2000)] = 50,
         tz_offset: TimezoneOffset = 0,
-        prefer: Annotated[str | None, Header()] = None,
     ):
         return journeys.level_players(
             storage,
@@ -1695,7 +1725,6 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             exclude_returners=exclude_returners,
             cause=cause,
             ending=ending,
-            defer="respond-async" in {part.strip().lower() for part in (prefer or "").split(",")},
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/players")
@@ -1918,9 +1947,22 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     def remove_team_member(email: str, principal: TeamAdmin, workspace_id: UUID | None = None):
         accounts.remove_person(principal, email, str(workspace_id) if workspace_id else None)
 
+    @admin_api.get("/v1/usage")
+    def usage_report(response: Response, principal: TeamAdmin, days: int = Query(30, ge=1, le=365)):
+        """Who read what, how fast and how it ended (usage.py). Admins only."""
+        response.headers["Cache-Control"] = "no-store"
+        return storage.usage.report(days)
+
     @admin_api.get("/v1/audit")
     def audit_log(principal: TeamAdmin):
         return accounts.audit_log()
+
+    @admin_api.get("/v1/db-health")
+    def database_health(response: Response, principal: TeamAdmin):
+        from . import db_health
+
+        response.headers["Cache-Control"] = "no-store"
+        return db_health.describe(storage)
 
     # The analytics worker serves every game and workspace: only global admins see or change it.
     @admin_api.get("/v1/admin/analytics-worker")

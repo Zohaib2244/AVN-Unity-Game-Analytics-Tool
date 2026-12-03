@@ -137,17 +137,68 @@ The 3,813 session rows take 0.5 MB; the two new hourly columns about 0.1 MB more
 rows and sessions for all 250k facts took 2.6 s (from 0.8 s: each chunk replays the sessions it
 touches).
 
+## Integer times, November 30
+
+Facts layout 2 (`analytics.py`) keeps the client and server times as integer microseconds
+(`client_us`, `server_us`) with the ISO text as virtual columns decoded on read, and indexes the
+integers; the game moves to it in the background (docs/analytics-pipeline.md). Same 250,081-event
+game, `VACUUM INTO` copies (no free pages):
+
+| | Layout 1 (text times) | Layout 2 (integer times) |
+| --- | ---: | ---: |
+| Facts and their indexes | 163.2 MB, 653 B/event | 136.0 MB, 544 B/event (-17%) |
+| Whole database | 373.7 MB, 1,494 B/event | 335.1 MB, 1,340 B/event (-10%) |
+
+Pages, facts read mode, cache off, warm, median of three (same answers):
+
+| Request | Layout 1 | Layout 2 |
+| --- | ---: | ---: |
+| Overview, 7 / 30 days | 210 / 390 ms | 181 / 364 ms |
+| Players, 7 / 30 days | 102 / 223 ms | 88 / 210 ms |
+| Events, 7 / 30 days | 53 / 153 ms | 57 / 158 ms |
+| Levels, 7 / 30 days | 1.54 / 5.54 s | 1.73 / 6.18 s |
+
+Range tests and per-player order now use the smaller integer indexes. Reading the text costs a
+decode per row (about 0.9 µs per value, against 0.04 µs for stored text): Levels read both times
+of every history row, which was its 12% here.
+
+Levels now reads the integers instead (`journeys._level_columns`): `client_ts` / `server_ts` in
+its rows hold microseconds on layout 2 and text otherwise, and nothing else changes for
+`FACTS_TEXT`, layout 1 or the raw events. Each use is exact:
+
+- ordering, ranges and ties compare the integers (integer order is text order for stored
+  times); the range start becomes `analytics.bound_us(start)`;
+- differences: `session_state.seconds_between` and `journeys._moment` divide microseconds by
+  10**6, which is what `timedelta.total_seconds()` / `datetime.timestamp()` compute;
+- the shown times (exit, last seen, about one per started level) are written by
+  `journeys._time_text` (each day's date once, then fixed-width digits; 0.9 µs against 2.6 µs
+  for `text_of_us`);
+- the client time in seconds (`ts`) is no longer selected: `level_exits.seconds` works it out
+  with `analytics.seconds_of_us` (the Python twin of `seconds_sql`) for the level starts,
+  completions and session endings that use it.
+
+Tests compare these with the text on random and edge times and with SQLite itself, and the
+answers (tables, features, every group's player records, prepared contributions) were compared
+byte for byte with the branch before this change on layout 1 and layout 2 copies of the 250k
+game, with and without a dictionary. Same game, fresh process per run, implementations
+alternated, median of 3 (30 days: of 6); runs vary by about 2%:
+
+| Levels (all players unless noted) | Layout 1 | Layout 2, decoding | Layout 2, integers |
+| --- | ---: | ---: | ---: |
+| Live, 7 days | 1.73 s | 1.91 s | 1.73 s |
+| Live, 30 days | 5.42 s | 5.95 s | 5.42 s |
+| Live, 60 days | 7.76 s | 8.44 s | 7.78 s |
+| Live, 30 days, first session | 3.04 s | 3.48 s | 3.03 s |
+| Prepared contributions, 30 days | 221 players/s | 205 players/s | 221 players/s |
+| Prepared contributions, 60 days | 216 players/s | 201 players/s | 217 players/s |
+
 ## Looked at and not done, November 30
 
 Where an event's bytes are on the SDK-shaped game (average stored length): the raw row about 530
 (`payload` 415, `event_id` 36, both times 32 each, name 14); the facts row about 380 (`params`
 151, `session_id` 36, `event_id` 36, both times 32 each, `device_id` 32); the rest is indexes.
 
-- **Integer times and IDs in the facts** (about 10% smaller). Every read compares stored ISO text
-  with range bounds and orders a player's events by `(client_ts, event_id)`; about 30 modules and
-  the reference parity would change, and the facts schema would have to be rebuilt in place on
-  every game, which is what broke a deploy before. Worth it only as its own project with a
-  background rebuild (a second facts table filled in short steps, then renamed).
+- **Integer IDs in the facts**: integer times are done (below); `event_id` stays text.
 - **Facts keyed by the raw row instead of `event_id`** (about 5%): `event_id` is the tie-break
   for events with the same time in about 25 queries, so answers would change.
 - **Binary JSON for the facts' parameters** (about 1%): too small for a facts rebuild.
@@ -161,5 +212,4 @@ Where an event's bytes are on the SDK-shaped game (average stored length): the r
 ```bash
 . scripts/_env.sh
 .venv/bin/python scripts/benchmark.py generate --shape sdk --events 250000 --days 60 --dir <scratch>
-.venv/bin/python scripts/benchmark_prepared.py --dir <scratch>
 ```

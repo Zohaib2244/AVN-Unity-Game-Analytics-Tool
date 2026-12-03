@@ -18,7 +18,7 @@ NOW = datetime(2026, 10, 6, 12, tzinfo=UTC)
 BASE = datetime(2026, 10, 4, 10, tzinfo=UTC)
 
 
-@pytest.fixture(params=["legacy", "facts", "prepared"])
+@pytest.fixture(params=["legacy", "facts"])
 def backend(tmp_path, monkeypatch, request):
     class Clock(datetime):
         @classmethod

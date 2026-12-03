@@ -2,7 +2,7 @@
 // Asks for new events every 2 seconds while the tab is visible and not paused; catches up when the tab
 // comes back; says Paused or Offline (with the time of the last answer) rather than going quietly stale.
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
-import { request } from '@/api';
+import { BACKGROUND_HEADER, request } from '@/api';
 import { gameURL } from '@/lib/games';
 import { clock, number, shortId } from '@/lib/format';
 import { copyText } from '@/lib/store';
@@ -53,7 +53,8 @@ export function LiveEventsPage({ game }: { game: Game }): ReactElement {
       const query = new URLSearchParams({ limit: String(cursor.current == null ? 50 : 200) });
       if (cursor.current != null) query.set('after', String(cursor.current));
       if (player) query.set('player', player);
-      const page = await request<LivePage>(`${gameURL(game)}/events/live?${query}`);
+      // Every answer after the first is the page polling by itself, not the person asking (Usage leaves it out).
+      const page = await request<LivePage>(`${gameURL(game)}/events/live?${query}`, cursor.current == null ? {} : { headers: { [BACKGROUND_HEADER]: '1' } });
       if (asked !== generation.current) return;
       cursor.current = page.cursor;
       setEvents((shown) => mergeLive(shown, page.events));

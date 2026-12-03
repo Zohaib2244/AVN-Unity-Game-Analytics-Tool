@@ -42,7 +42,7 @@ def _field_param(key):
     return f"param:{key}"
 
 
-def _read(connection):
+def _read(connection, *, use_totals):
     """The live state an import is judged against."""
     definitions = {
         row["name"]: json.loads(row["definition"])
@@ -55,7 +55,11 @@ def _read(connection):
             "confidence": row["confidence"],
             "source": row["source"],
         }
-    totals = event_stats.name_totals(connection) if analytics.facts_ready(connection) else None
+    totals = (
+        event_stats.name_totals(connection)
+        if use_totals and analytics.facts_ready(connection)
+        else None
+    )
     if totals is not None:  # the kept all-time totals (event_stats.py): same numbers, no scan
         ever = {
             name: {"events": item["events"], "last_seen": item["last_server"]}
@@ -137,7 +141,7 @@ def prepare(storage, game_id, options: ImportOptions):
     """The template file and the agent prompt for a set of import options."""
     game = storage.get_game(game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
-        state = _read(connection)
+        state = _read(connection, use_totals=event_stats.enabled(storage.settings))
     names = _template_events(state, options)
     truncated = len(names) > MAX_TEMPLATE_EVENTS
     events = {}
@@ -486,7 +490,7 @@ def run(storage, game_id, request, actor):
     options = request.options or request.file.options
     with storage.connect(storage.game_path(game_id)) as connection:
         connection.execute("BEGIN IMMEDIATE")
-        state = _read(connection)
+        state = _read(connection, use_totals=event_stats.enabled(storage.settings))
         result = plan(state, game_id, request.file, options, request.exclude)
         if request.preview is None:
             return result | {"applied": False, "batch_id": None}

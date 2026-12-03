@@ -8,7 +8,7 @@ type Finding = { rule: string; page: string; where: string; detail: string };
 
 const TOKEN = process.env.AVN_ADMIN_TOKEN || 'local-dev-token-not-a-secret-0123456789';
 const SECTIONS = ['overview', 'levels', 'players', 'sessions', 'ads', 'acquisition', 'performance', 'stay', 'risk', 'exports', 'dictionary', 'event-setup', 'live', 'keys', 'settings'];
-const WORKSPACE_PAGES = ['/', '/status', '/settings', '/team', '/workspaces', '/agent-access'];
+const WORKSPACE_PAGES = ['/', '/status', '/usage', '/settings', '/team', '/workspaces', '/agent-access'];
 
 test.use({ launchOptions: { args: ['--js-flags=--max-old-space-size=1536'] }, extraHTTPHeaders: { Authorization: `Bearer ${TOKEN}` }, viewport: { width: 1440, height: 900 } });
 
@@ -146,6 +146,10 @@ function staticChecks(): Array<Omit<Finding, 'page'>> {
     if (/\d%/.test(value) && numbers.length === 1) add('R2.4', label(el), `“${value.slice(0, 30)}” is a percentage with no count beside it`);
   }
 
+  // R1.5 one unit system: sizes come from fileSize (KB/MB/GB), never binary unit names
+  const units = (document.querySelector('#main')?.textContent || '').match(/\d\s?(KiB|MiB|GiB|TiB)\b/);
+  if (units) add('R1.5', 'page', `“${units[0]}”: sizes use fileSize (KB, MB, GB), not ${units[1]}`);
+
   // R5.6 the first data row is in the top half of the first screen
   // Data is a table row, a number tile or a chart: a page that leads with tiles has its data on top.
   const firstRow = [...document.querySelectorAll('tbody tr, ol.journey-events li, [role=row], .kpis > *, .metric, .tiles > *, .game-card, svg[role=img], canvas')]
@@ -172,7 +176,10 @@ async function popoverChecks(page: Page, path: string): Promise<Finding[]> {
     await page.evaluate(() => window.scrollTo(0, 0));
     try { await trigger.click({ timeout: 1500 }); } catch { continue; }
     await page.waitForTimeout(350);
-    const popover = page.locator('[role=dialog]:visible, [role=menu]:visible, [role=listbox]:visible, [role=tooltip]:visible, .popover:visible, [data-radix-popper-content-wrapper]:visible, details[open] > :not(summary):visible').last();
+    // A shared Popover can contain a menu with a sibling search field. Measure the
+    // enclosing surface so the search and the scroll boundary belong to the same picker.
+    const shared = page.locator('.pop:visible').last();
+    const popover = await shared.count() ? shared : page.locator('[role=dialog]:visible, [role=menu]:visible, [role=listbox]:visible, [role=tooltip]:visible, .popover:visible, [data-radix-popper-content-wrapper]:visible, details[open] > :not(summary):visible').last();
     if (await popover.count()) {
       const box = await popover.boundingBox();
       const view = page.viewportSize()!;
@@ -258,6 +265,24 @@ async function blockerChecks(page: Page, name: string, selectors: string[]): Pro
   return hits.map((hit) => ({ rule: 'R8.4', page: name, where: hit.split(' ← ')[0]!, detail: `ad blockers hide it (EasyList ${hit.split(' ← ')[1]}); rename the class or id` }));
 }
 
+/** R7.2: loading Games adds no page reads to any game (live state, icons and the account are background). */
+async function usageChecks(page: Page): Promise<Finding[]> {
+  const perGame = async (): Promise<Map<string, number> | null> => {
+    const response = await page.request.get('/v1/usage?days=1');
+    if (!response.ok()) return null;
+    const report = (await response.json()) as { by_game: Array<{ game_id: string; name: string; count: number }> };
+    return new Map(report.by_game.filter((row) => row.game_id).map((row) => [`${row.name} (${row.game_id})`, row.count]));
+  };
+  const before = await perGame();
+  if (!before) return [];
+  await page.goto('/');
+  await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => undefined);
+  await page.waitForTimeout(7000); // the server writes its usage buffer every 5 s
+  const after = (await perGame()) ?? new Map<string, number>();
+  return [...after].filter(([game, count]) => count > (before.get(game) ?? 0))
+    .map(([game, count]) => ({ rule: 'R7.2', page: '/', where: game, detail: `loading Games added ${count - (before.get(game) ?? 0)} page reads` }));
+}
+
 const findings: Finding[] = [];
 
 test.describe.configure({ mode: 'serial' });
@@ -270,6 +295,7 @@ test('UX lint', async ({ page: first, context }) => {
   const paths = [...WORKSPACE_PAGES, ...SECTIONS.map((section) => `/games/${id}/${section}`), ...heavy.map((player) => `/games/${id}/players?player=${player}`)];
   await page.addInitScript(() => { localStorage.setItem('avn-boot-day', new Date().toISOString().slice(0, 10)); });
   const blocked = await blockerSelectors();
+  findings.push(...(await usageChecks(page)));
   for (const path of paths) {
     const name = path.replace(id, ':game');
     mkdirSync('test-results', { recursive: true });

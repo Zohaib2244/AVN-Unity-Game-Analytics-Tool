@@ -201,13 +201,14 @@ def lookup(model):
 def for_player(storage, game_id, player):
     storage.get_game(game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
-        if insights.read_source(storage, connection).facts:
+        source = insights.read_source(storage, connection)
+        if source.facts:
             # The player's own events through the facts' player index, not a scan of every event.
             row = connection.execute(
-                """SELECT json_extract(params, '$.device_model') AS model
+                f"""SELECT json_extract(params, '$.device_model') AS model
                    FROM analytics_facts WHERE player=? AND name='session_start'
                    AND json_extract(params, '$.device_model') IS NOT NULL
-                   ORDER BY client_ts DESC, event_id DESC LIMIT 1""",
+                   ORDER BY {source.time} DESC, event_id DESC LIMIT 1""",
                 (player,),
             ).fetchone()
         else:

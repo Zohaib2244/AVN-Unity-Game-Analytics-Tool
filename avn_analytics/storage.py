@@ -11,18 +11,19 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from . import (
-    activity,
     analytics,
     avn_events_standard,
-    event_stats,
+    db_health,
     insights,
+    longreads,
     materialize,
     readbudget,
-    views,
+    summaries,
 )
 from .config import Settings
 from .models import Batch, EventDefinition, GameCreate, GameUpdate, timestamp
 from .readcache import ReadCache
+from .usage import UsageLog
 
 # Normalizes a stored environment string (production, Editor, DEVELOPMENT...) to lower case.
 ENVIRONMENT_VALUE = "lower(substr(trim({column}), 1, 64))"
@@ -63,14 +64,16 @@ class Storage:
         self.root = settings.data_dir
         # Slow dashboard reads, and the larger scans behind the level pages (see readcache.py).
         self.reads = ReadCache(settings.read_cache_seconds, 300)
+        self.usage = UsageLog(self)  # who read what (usage.py)
         self._levels_mapped = set()  # games whose standard level mappings were already looked at
         self.scans = ReadCache(settings.read_cache_seconds, 12)
 
     @contextmanager
-    def connect(self, path):
-        connection = sqlite3.connect(path, timeout=5)
+    def connect(self, path, *, timeout=5):
+        connection = sqlite3.connect(path, timeout=timeout)
         connection.row_factory = sqlite3.Row
         budget = readbudget.watch(connection)
+        watched = longreads.opened(path, self.settings.long_read_seconds)
         try:
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute("PRAGMA synchronous=FULL")
@@ -87,10 +90,13 @@ class Storage:
                 yield connection
         except sqlite3.OperationalError as error:
             if budget is not None and budget.spent() and "interrupted" in str(error):
-                raise HTTPException(504, "This took too long. Try fewer days or retry.") from None
+                raise HTTPException(504, readbudget.TIMEOUT) from None
             raise
         finally:
-            connection.close()
+            try:
+                connection.close()
+            finally:
+                longreads.closed(watched)
 
     def initialize(self):
         version = sqlite3.sqlite_version_info
@@ -160,6 +166,7 @@ class Storage:
                 if column not in game_columns:
                     connection.execute(f"ALTER TABLE games ADD COLUMN {column} INTEGER")
             materialize.install_control(connection, self.settings.analytics_worker_default_enabled)
+            db_health.install(connection)
             game_ids = [row["id"] for row in connection.execute("SELECT id FROM games")]
         for game_id in game_ids:
             if self.game_path(game_id).exists():
@@ -269,9 +276,7 @@ class Storage:
                 ORDER BY client_ts
             """)
         analytics.install(connection)
-        views.install(connection)
-        event_stats.install(connection)
-        activity.install(connection)
+        summaries.install(connection)
 
     def game_path(self, game_id):
         return self.root / "games" / f"{game_id}.sqlite3"

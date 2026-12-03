@@ -9,7 +9,17 @@ export const shareText = (part: number, share: number): string => `${Number(part
 /** One written form for a date with its time on every page: day, short month, year, then the time. */
 const DATE_TIME = { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' } as const;
 export const displayDate = (value: string | null | undefined): string => (value ? new Date(value).toLocaleString(undefined, DATE_TIME) : 'No events yet');
-export const fileSize = (value: number): string => (value >= 1073741824 ? `${(value / 1073741824).toFixed(1)} GB` : value >= 1048576 ? `${(value / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round((value || 0) / 1024))} KB`);
+/** Bytes on disk, written one way on every page: "812 B", "40 KB", "2.5 MB", "1.4 GB" (1 KB = 1,024 bytes; the sign is the caller's). */
+export function fileSize(value: number): string {
+  const bytes = Math.abs(value || 0);
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 ** 2) return `${number(Math.round(bytes / 1024))} KB`;
+  const units = ['MB', 'GB', 'TB', 'PB'];
+  let scaled = bytes / 1024 ** 2;
+  let unit = 0;
+  while (scaled >= 1024 && unit < units.length - 1) { scaled /= 1024; unit += 1; }
+  return `${scaled.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ${units[unit]}`;
+}
 export const platformLabel = (platform: string): string => ({ android: 'Android', ios: 'iOS' } as Record<string, string>)[platform] || platform;
 export const plural = (count: number, word: string, many = `${word}s`): string => `${number(count)} ${count === 1 ? word : many}`;
 

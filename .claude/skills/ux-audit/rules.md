@@ -29,6 +29,12 @@ behaviour, missing search) · **S3** polish (stray lines, uneven heights).
 - **R1.4 One measure, one name; one fact, one place.** Don't show the date range, build,
   count or panel title twice on one screen. **look**.
 
+- **R1.5 One unit system.** Every byte size goes through the one formatter (`fileSize` in
+  `web/src/lib/format.ts`: B, KB, MB, GB with 1 KB = 1,024 bytes, one decimal from MB up). Never
+  mix MB and MiB, or decimal and binary sizes, across pages. (*Games said "52 MB / 279 KB" while
+  Databases said "49.1 MiB / 272.0 KiB" for the same files.*) **auto**: no visible text matches
+  `KiB|MiB|GiB|TiB`; **look**: the same database shows the same size on Games and Server status.
+
 ## R2 Every visual difference means something
 
 - **R2.1 No unexplained emphasis.** A tint, badge, icon, bold value or coloured cell must
@@ -142,6 +148,16 @@ behaviour, missing search) · **S3** polish (stray lines, uneven heights).
   were still arriving.*) **auto**: a long test keeps the page open 10+ minutes (using a fake
   clock where possible), sends events, and asserts the numbers change and requests keep
   firing.
+
+- **R7.2 Usage counts only what a person did.** Reads a page repeats by itself (polling, focus
+  refetches), reads it makes for every item of a list (each game's live state and icon) and
+  reads made on every page load (the account) are background: the web query layer marks them
+  (`X-AVN-Background`, `readFn` in `web/src/api/queries.ts`) and the server treats the per-item
+  and every-load routes as background whatever the client sends (`usage.ALWAYS_BACKGROUND`).
+  They never count as use on Usage. (*Opening Games recorded one "Live state" read per game, so a
+  game nobody opened showed 84 page reads.*) **auto**: read `/v1/usage`, load Games with N games,
+  wait for the usage flush and read it again: no game gains page reads (`web/e2e/ux-lint.spec.ts`,
+  `tests/test_usage.py`).
 
 ## R8 Nothing broken-looking
 

@@ -23,7 +23,8 @@ from collections import defaultdict
 from contextlib import contextmanager
 from statistics import median
 
-from . import insights
+from . import activity as hourly_rows
+from . import event_days, insights, player_lifetime, player_reads
 from .acquisition import _day_after, _over
 
 AD_EVENT = "AD_ANALYSIS"
@@ -41,20 +42,7 @@ REVENUE_GROUPS = (
 )
 HEALTH_GROUPS = ("format", "country", "platform", "app_version", "day")
 SERVING_GROUPS = ("placement", "format")
-HEALTH_COUNTERS = (
-    "load_requests",
-    "loaded",
-    "load_failed",
-    "requests",
-    "not_ready",
-    "blocked",
-    "show_calls",
-    "show_calls_failed",
-    "displayed",
-    "impressions",
-    "recovered",
-    "timeouts",
-)
+HEALTH_COUNTERS = event_days.HEALTH_COUNTERS  # the kept rows' sums (event_days.SUMS)
 # The newer plugin also reports each load (LoadSent, Loaded, LoadFailed) and the creative shown;
 # those are not requests to show an ad, so "wanted" leaves them out.
 LOAD_STATES = "('LoadSent', 'Loaded', 'LoadFailed', 'Creative')"
@@ -145,6 +133,141 @@ def _absent(what, sends):
     }
 
 
+def _revenue_live(connection, source, start, end, filters, player, group_by, then_by):
+    """What revenue() reads, from every AD_ANALYSIS event of the range (None if there is none)."""
+    _ad_events(connection, source, start, end, filters, player)
+    counts = dict(
+        connection.execute(
+            """SELECT count(DISTINCT CASE WHEN state='Show' THEN ad_id END) AS shown,
+                      count(DISTINCT CASE WHEN state='Revenue' THEN ad_id END) AS paid,
+                      count(*) FILTER (WHERE state='Revenue') AS impressions,
+                      sum(revenue) FILTER (WHERE state='Revenue') AS revenue,
+                      count(DISTINCT CASE WHEN state='Revenue' THEN player END) AS players
+               FROM ad_events"""
+        ).fetchone()
+    )
+    if not connection.execute("SELECT 1 FROM ad_events LIMIT 1").fetchone():
+        return None
+    condition, args = insights.where(start, end, filters, source=source)
+    param = source.param
+    banner = dict(
+        connection.execute(
+            f"""SELECT sum(CAST({param("BANNER_IMPRESSIONS")} AS INTEGER)) AS impressions,
+                       sum(CAST({param("BANNER_REVENUE")} AS REAL)) AS revenue
+                FROM {source.table} WHERE name=? AND {condition}""",
+            [LEVEL_EVENT, *args],
+        ).fetchone()
+    )
+    active = dict(
+        connection.execute(
+            f"""SELECT count(DISTINCT player) AS players, count(*) AS player_days FROM (
+                    SELECT DISTINCT substr(client_ts, 1, 10) AS day, {source.player} AS player
+                    FROM {source.table} WHERE {condition} AND {source.player} IS NOT NULL)""",
+            args,
+        ).fetchone()
+    )
+    groups = [
+        dict(row)
+        for row in connection.execute(
+            f"""SELECT {group_by} AS value, count(*) AS impressions, sum(revenue) AS revenue,
+                       count(DISTINCT player) AS players
+                FROM ad_events WHERE state='Revenue' GROUP BY value
+                ORDER BY {"value" if group_by == "day" else "revenue DESC"} LIMIT 40"""
+        )
+    ]
+    matrix = (
+        [
+            dict(row)
+            for row in connection.execute(
+                f"""SELECT {group_by} AS value, {then_by} AS then_value,
+                           count(*) AS impressions, sum(revenue) AS revenue
+                    FROM ad_events WHERE state='Revenue' GROUP BY 1, 2"""
+            )
+        ]
+        if then_by
+        else []
+    )
+    return counts, banner, active, groups, matrix
+
+
+def _revenue_kept(storage, connection, source, start, end, filters, group_by, then_by):
+    """The same from the kept per-player-day rows (event_days.py): the money, the groups, the banner
+    sums and the active players. Only how many different ads were shown and paid (count of
+    distinct AD_ID) needs each event, so that is counted from the events themselves, narrowly.
+    Returns None when the kept rows can't answer (the caller reads the events), or has no ads."""
+    if not event_days.scoped(storage, connection, source, start, end, filters, [AD_EVENT]):
+        return None
+    connection.execute("DROP TABLE IF EXISTS temp.ad_money")
+    connection.execute(
+        """CREATE TEMP TABLE ad_money AS
+           SELECT player, country, platform, app_version, day, state, format, placement, network,
+                  ad_unit, events, revenue FROM temp.day_events"""
+    )
+    if not connection.execute("SELECT 1 FROM ad_money LIMIT 1").fetchone():
+        return False
+    banner = event_days.scoped(storage, connection, source, start, end, filters, [LEVEL_EVENT])
+    if not banner:
+        return None
+    banner = dict(
+        connection.execute(
+            "SELECT sum(banner_impressions) AS impressions, sum(banner_revenue) AS revenue"
+            " FROM temp.day_events"
+        ).fetchone()
+    )
+    table = insights.scope_events(
+        connection, start, end, filters, table="ad_active", source=source, rollup=True
+    )
+    active = dict(
+        connection.execute(
+            f"""SELECT count(DISTINCT player) AS players, count(*) AS player_days FROM (
+                    SELECT DISTINCT substr(client_ts, 1, 10) AS day, player
+                    FROM {table} WHERE player IS NOT NULL)"""
+        ).fetchone()
+    )
+    condition, args = insights.where(start, end, filters, source=source)
+    param = source.param
+    counts = dict(
+        connection.execute(
+            f"""SELECT count(DISTINCT CASE WHEN {param("STATE")}='Show' THEN {param("AD_ID")} END)
+                           AS shown,
+                       count(DISTINCT CASE WHEN {param("STATE")}='Revenue' THEN {param("AD_ID")}
+                           END) AS paid
+                FROM {source.table} WHERE name=? AND {condition}""",
+            [AD_EVENT, *args],
+        ).fetchone()
+    )
+    counts.update(
+        connection.execute(
+            """SELECT coalesce(sum(events) FILTER (WHERE state='Revenue'), 0) AS impressions,
+                      sum(revenue) FILTER (WHERE state='Revenue') AS revenue,
+                      count(DISTINCT CASE WHEN state='Revenue' THEN player END) AS players
+               FROM ad_money"""
+        ).fetchone()
+    )
+    groups = [
+        dict(row)
+        for row in connection.execute(
+            f"""SELECT {group_by} AS value, sum(events) AS impressions, sum(revenue) AS revenue,
+                       count(DISTINCT player) AS players
+                FROM ad_money WHERE state='Revenue' GROUP BY value
+                ORDER BY {"value" if group_by == "day" else "revenue DESC"} LIMIT 40"""
+        )
+    ]
+    matrix = (
+        [
+            dict(row)
+            for row in connection.execute(
+                f"""SELECT {group_by} AS value, {then_by} AS then_value,
+                           sum(events) AS impressions, sum(revenue) AS revenue
+                    FROM ad_money WHERE state='Revenue' GROUP BY 1, 2"""
+            )
+        ]
+        if then_by
+        else []
+    )
+    return counts, banner, active, groups, matrix
+
+
 def revenue(
     storage,
     game_id,
@@ -167,61 +290,24 @@ def revenue(
         then_by = _choice(then_by, REVENUE_GROUPS, "format", "then_by")
         then_by = None if then_by == group_by else then_by
     storage.get_game(game_id)
+    if player is None:
+        event_days.refreshed(storage, game_id)
+        if storage.settings.activity_rollup:
+            hourly_rows.refreshed(storage, game_id)
     with _connected(storage, game_id, connection) as connection:
         source = insights.read_source(storage, connection)
-        _ad_events(connection, source, start, end, filters, player)
-        counts = dict(
-            connection.execute(
-                """SELECT count(DISTINCT CASE WHEN state='Show' THEN ad_id END) AS shown,
-                          count(DISTINCT CASE WHEN state='Revenue' THEN ad_id END) AS paid,
-                          count(*) FILTER (WHERE state='Revenue') AS impressions,
-                          sum(revenue) FILTER (WHERE state='Revenue') AS revenue,
-                          count(DISTINCT CASE WHEN state='Revenue' THEN player END) AS players
-                   FROM ad_events"""
-            ).fetchone()
-        )
-        if not connection.execute("SELECT 1 FROM ad_events LIMIT 1").fetchone():
-            return _absent("ad events", "AD_ANALYSIS")
-        condition, args = insights.where(start, end, filters, source=source)
-        param = source.param
-        banner = dict(
-            connection.execute(
-                f"""SELECT sum(CAST({param("BANNER_IMPRESSIONS")} AS INTEGER)) AS impressions,
-                           sum(CAST({param("BANNER_REVENUE")} AS REAL)) AS revenue
-                    FROM {source.table} WHERE name=? AND {condition}""",
-                [LEVEL_EVENT, *args],
-            ).fetchone()
-        )
-        activity = dict(
-            connection.execute(
-                f"""SELECT count(DISTINCT player) AS players, count(*) AS player_days FROM (
-                        SELECT DISTINCT substr(client_ts, 1, 10) AS day, {source.player} AS player
-                        FROM {source.table} WHERE {condition} AND {source.player} IS NOT NULL)""",
-                args,
-            ).fetchone()
-        )
-        groups = [
-            dict(row)
-            for row in connection.execute(
-                f"""SELECT {group_by} AS value, count(*) AS impressions, sum(revenue) AS revenue,
-                           count(DISTINCT player) AS players
-                    FROM ad_events WHERE state='Revenue' GROUP BY value
-                    ORDER BY {"value" if group_by == "day" else "revenue DESC"} LIMIT ?""",
-                (max(1, min(int(limit), 40)),),
+        data = None
+        if player is None:
+            data = _revenue_kept(
+                storage, connection, source, start, end, filters, group_by, then_by
             )
-        ]
-        matrix = (
-            [
-                dict(row)
-                for row in connection.execute(
-                    f"""SELECT {group_by} AS value, {then_by} AS then_value,
-                               count(*) AS impressions, sum(revenue) AS revenue
-                        FROM ad_events WHERE state='Revenue' GROUP BY 1, 2"""
-                )
-            ]
-            if then_by
-            else []
-        )
+        if data is None:
+            data = _revenue_live(connection, source, start, end, filters, player, group_by, then_by)
+        if not data:
+            return _absent("ad events", "AD_ANALYSIS")
+        counts, banner, active, groups, matrix = data
+        groups = groups[: max(1, min(int(limit), 40))]
+        activity = active
     full = counts["revenue"] or 0.0
     banner_money = banner["revenue"] or 0.0
     total = full + banner_money
@@ -296,20 +382,33 @@ def revenue(
     return result
 
 
-def _health_table(connection, source, start, end, filters):
+def _health_table(storage, connection, source, start, end, filters):
+    """The range's AD_HEALTH_ANALYSIS snapshots as temp.ad_health: one row stands for `events`
+    snapshots (the kept per-player-day rows, event_days.py) or is one snapshot (events = 1);
+    every count below adds `events` up and every counter is a sum."""
+    connection.execute("DROP TABLE IF EXISTS temp.ad_health")
+    if event_days.scoped(storage, connection, source, start, end, filters, [HEALTH_EVENT]):
+        counters = ", ".join(f"health_{name} AS {name}" for name in HEALTH_COUNTERS)
+        connection.execute(
+            f"""CREATE TEMP TABLE ad_health AS
+                SELECT day, player, country, platform, app_version, format, load_error AS error,
+                       events, {counters}
+                FROM temp.day_events"""
+        )
+        return
     condition, args = insights.where(start, end, filters, source=source)
     param = source.param
     dimensions = _dimensions(source)
     counters = ", ".join(
         f"coalesce(CAST({param(name.upper())} AS INTEGER), 0) AS {name}" for name in HEALTH_COUNTERS
     )
-    connection.execute("DROP TABLE IF EXISTS temp.ad_health")
     connection.execute(
         f"""CREATE TEMP TABLE ad_health AS
             SELECT substr(client_ts, 1, 10) AS day, {source.player} AS player,
                    {dimensions["country"]} AS country, {dimensions["platform"]} AS platform,
                    {dimensions["app_version"]} AS app_version,
-                   {param("FORMAT")} AS format, {param("LAST_LOAD_ERROR")} AS error, {counters}
+                   {param("FORMAT")} AS format, {param("LAST_LOAD_ERROR")} AS error,
+                   1 AS events, {counters}
             FROM {source.table} WHERE name=? AND {condition}""",
         [HEALTH_EVENT, *args],
     )
@@ -344,24 +443,25 @@ def health(storage, game_id, start, end, filters, group_by=None, limit=15, conne
     group_by = _choice(group_by, HEALTH_GROUPS, "format", "group_by")
     storage.get_game(game_id)
     sums = ", ".join(f"sum({name}) AS {name}" for name in HEALTH_COUNTERS)
+    event_days.refreshed(storage, game_id)
     with _connected(storage, game_id, connection) as connection:
         source = insights.read_source(storage, connection)
-        _health_table(connection, source, start, end, filters)
+        _health_table(storage, connection, source, start, end, filters)
         if not connection.execute("SELECT 1 FROM ad_health LIMIT 1").fetchone():
             return _absent("ad health snapshots", "AD_HEALTH_ANALYSIS")
         total = connection.execute(
-            "SELECT count(*) AS snapshots, count(DISTINCT player) AS players, "
+            "SELECT sum(events) AS snapshots, count(DISTINCT player) AS players, "
             f"{sums} FROM ad_health"
         ).fetchone()
         groups = connection.execute(
-            f"""SELECT {group_by} AS value, count(*) AS snapshots,
+            f"""SELECT {group_by} AS value, sum(events) AS snapshots,
                        count(DISTINCT player) AS players, {sums}
                 FROM ad_health GROUP BY value
                 ORDER BY {"value" if group_by == "day" else "load_requests DESC"} LIMIT ?""",
             (max(1, min(int(limit), 40)),),
         ).fetchall()
         errors = connection.execute(
-            f"""SELECT substr(error, 1, {ERROR_TEXT}) AS error, format, count(*) AS snapshots,
+            f"""SELECT substr(error, 1, {ERROR_TEXT}) AS error, format, sum(events) AS snapshots,
                        count(DISTINCT player) AS players
                 FROM ad_health WHERE error IS NOT NULL AND error != ''
                 GROUP BY 1, 2 ORDER BY snapshots DESC LIMIT 10"""
@@ -562,14 +662,28 @@ def _first_day_retention(connection, source, start, end, filters):
     """Day 1 and day 7 retention of new players by how many ads they saw on their first day."""
     condition, args = insights.where(start, end, filters, source=source)
     table, player, param = source.table, source.player, source.param
-    connection.execute("DROP TABLE IF EXISTS temp.impact_cohort")
-    connection.execute(
-        f"""CREATE TEMP TABLE impact_cohort AS
-            SELECT {player} AS pid, substr(min(client_ts), 1, 10) AS cday
-            FROM {table} WHERE name=? AND {condition} AND {player} IS NOT NULL
-            GROUP BY pid LIMIT {MAX_IMPACT_PLAYERS}""",
-        [FIRST_OPEN, *args],
+    # The kept player rows (player_lifetime.py) give the cohort and the days each player was
+    # active; the ads shown on the first day are then read through the player index.
+    kept_days = (
+        player_reads.impact_cohort(connection, source, start, end, filters, MAX_IMPACT_PLAYERS)
+        if source.players_kept
+        else None
     )
+    first_day_only = (
+        f"AND {source.time} >= impact_cohort.cday_us"
+        f" AND {source.time} < impact_cohort.cday_us + {player_lifetime.D}"
+        if kept_days is not None
+        else "AND substr(client_ts, 1, 10) = impact_cohort.cday"
+    )
+    if kept_days is None:
+        connection.execute("DROP TABLE IF EXISTS temp.impact_cohort")
+        connection.execute(
+            f"""CREATE TEMP TABLE impact_cohort AS
+                SELECT {player} AS pid, substr(min(client_ts), 1, 10) AS cday
+                FROM {table} WHERE name=? AND {condition} AND {player} IS NOT NULL
+                GROUP BY pid LIMIT {MAX_IMPACT_PLAYERS}""",
+            [FIRST_OPEN, *args],
+        )
     if not connection.execute("SELECT 1 FROM impact_cohort LIMIT 1").fetchone():
         return _absent("first opens", "first_open (sent by the SDK)")
     cohort = [dict(row) for row in connection.execute("SELECT pid, cday FROM impact_cohort")]
@@ -577,21 +691,22 @@ def _first_day_retention(connection, source, start, end, filters):
         connection.execute(
             f"""SELECT impact_cohort.pid, count(DISTINCT {param("AD_ID")})
                 FROM {table} JOIN impact_cohort ON {player} = impact_cohort.pid
-                WHERE name=? AND {param("STATE")}='Show'
-                      AND substr(client_ts, 1, 10) = impact_cohort.cday
+                WHERE name=? AND {param("STATE")}='Show' {first_day_only}
                 GROUP BY impact_cohort.pid""",
             [AD_EVENT],
         ).fetchall()
     )
     days = defaultdict(set)
-    for pid, day in connection.execute(
-        f"""SELECT DISTINCT impact_cohort.pid, substr(client_ts, 1, 10)
-            FROM {table} JOIN impact_cohort ON {player} = impact_cohort.pid"""
-    ):
-        days[pid].add(day)
-    last_day = connection.execute(f"SELECT max(substr(client_ts, 1, 10)) FROM {table}").fetchone()[
-        0
-    ]
+    if kept_days is not None:
+        days.update(kept_days)
+    else:
+        for pid, day in connection.execute(
+            f"""SELECT DISTINCT impact_cohort.pid, substr(client_ts, 1, 10)
+                FROM {table} JOIN impact_cohort ON {player} = impact_cohort.pid"""
+        ):
+            days[pid].add(day)
+    newest = source.text(f"max({source.time})")  # through the time index, not every row
+    last_day = connection.execute(f"SELECT substr({newest}, 1, 10) FROM {table}").fetchone()[0]
     for item in cohort:
         item["ads"] = shown.get(item["pid"], 0)
     buckets = []
@@ -628,6 +743,7 @@ def _first_day_retention(connection, source, start, end, filters):
 def impact(storage, game_id, start, end, filters):
     """Whether ads cost players: leaving the app on an ad, and first-day ads against retention."""
     storage.get_game(game_id)
+    player_lifetime.refreshed(storage, game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
         source = insights.read_source(storage, connection)
         leaving = _leaving_on_ads(connection, source, start, end, filters)

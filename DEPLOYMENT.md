@@ -40,8 +40,11 @@ Edit `.env`:
 | `SQLITE_TMPDIR` | SQLite query scratch directory **inside** the containers. Defaults to `/data/sqlite-tmp` on the disk-backed data mount; startup creates and write-checks it. If changed, mount a writable local disk at that location too. |
 | `AVN_REQUESTS_PER_MINUTE` | Per-API-key rate limit. Default 120; raise it if many players share one key. |
 | `AVN_READ_CACHE_SECONDS` | How long the dashboard reuses a slow answer. Default 60; `0` turns it off. New events appear once it has passed. |
-| `AVN_READ_DEADLINE_SECONDS` | Time limit for dashboard and external MCP reads. Default 120 seconds. Set `0` for no time limit. Reads are also interrupted when the HTTP client disconnects. |
-| `AVN_ANALYTICS_READ_MODE` | `legacy` (default) reads the raw events; `facts` reads the analytics facts of each game whose facts are complete, with the same answers, faster; `prepared` also reuses fresh exact worker answers. See [the analytics pipeline](docs/analytics-pipeline.md) for the rollout. |
+| `AVN_READ_DEADLINE_SECONDS` | Time limit for dashboard reads and MCP/NutBot tool calls. Default 120 seconds. Set `0` to disable the per-read deadline. NutBot tools also stop when the answer ends. |
+| `AVN_WAL_CHECKPOINT_SECONDS` / `AVN_WAL_CHECKPOINT_MB` / `AVN_WORKER_REST_MS` | The worker attempts a checkpoint every 300 seconds or when a write-ahead log (`-wal`) exceeds 256 MiB. It rests 100 ms after each piece of work so readers have time to finish. |
+| `AVN_WORKER_SNAPSHOT_SECONDS` | Caps individual worker read snapshots. Default 30 seconds. |
+| `AVN_LONG_READ_SECONDS` | Logs each database connection open longer than this once, with its route, tool name or opening stack. It measures how long the connection has been open, not how long a read transaction lasted. Default 60 seconds. `0` turns it off. |
+| `AVN_ANALYTICS_READ_MODE` | `facts` (default) reads checked facts and falls back to raw events for incomplete games. `legacy` always uses raw events. Set `AVN_ANALYTICS_READ_MODE=facts` in `.env` before deploying this release if you used `prepared`. A leftover `prepared` setting uses `facts` and logs one warning per process. |
 | `AVN_BIND_HOST` | Address the ports bind to. Default `127.0.0.1` (this machine only); use `0.0.0.0` to listen on all interfaces, for example when a proxy on another host forwards to it. |
 | `AVN_INGEST_PORT` / `AVN_ADMIN_PORT` | Host ports. Defaults 8100 and 8101. |
 | `AVN_MAX_EXPORT_BYTES` | Largest raw export. Default 256 MiB. |
@@ -300,8 +303,7 @@ An absent heartbeat is shown as Unavailable, never as an acknowledged Stop.
 
 Set `AVN_ANALYTICS_WORKER_DEFAULT_ENABLED` consistently on all services: it initializes
 the choice once, and cannot override a stored Stop. `AVN_ANALYTICS_BATCH_ROWS` bounds
-backfill transactions; `AVN_ANALYTICS_REFRESH_SECONDS` controls prepared refreshes and
-`AVN_ANALYTICS_FRESHNESS_SECONDS` bounds freshness (use the same value on admin and worker).
+backfill transactions.
 See the README Configuration table for defaults and valid ranges.
 
 #### Staged rollout and rollback
@@ -314,24 +316,18 @@ See the README Configuration table for defaults and valid ranges.
    processing if catch-up needs to wait; event ingestion remains available.
 3. Check `python -m avn_analytics.analytics status` inside the worker. Facts must be ready and
    checked before relying on their read path. `prepare --dry-run` reports without backfilling.
-4. Select `facts` reads, then `prepared` after synthetic parity and the operating-cost review.
-   Restart admin when changing its read mode. The first specification is computed live while
-   its generation builds; a restart can reuse a fresh published generation.
+4. Select `facts` reads and restart admin.
 5. Exercise Stop while work is active, ingest synthetic events, restart with Off still stored,
    Start, and check that it catches up. Observe errors, pending work and the last successful update.
 
-`AVN_ANALYTICS_ACTIVE_VIEWS` bounds recently used specifications per game;
-`AVN_ANALYTICS_STORAGE_BYTES` bounds logical prepared rows globally. Pass both to admin and worker.
-See [the implementation record](docs/analytics-pipeline.md) for memory limits, measured latency,
-disk expansion, the ingest regression, and the currently unvalidated capacity/freshness targets.
-The current measurements do **not** constitute an unconditional production rollout recommendation.
+The worker invalidates prepared answers and removes their tables in short transactions
+when a game has caught up. The session-change log and its triggers remain for rollback.
+SQLite can reuse the freed pages. Raw events and facts are retained.
 
-On a problem, request Stop and switch admin back to `facts` or `legacy`. Retain the raw data,
+On a problem, request Stop and switch admin to `legacy`. Retain the raw data,
 additive schema and sidecars; do not run a destructive down migration or restore an old backup over
 newly accepted events. The additive triggers continue to populate facts when a compatible older
-binary inserts raw events. Before re-enabling prepared reads after any older binary, verify coverage
-and extraction and let the worker rebuild; do not assume all historical application versions have
-identical context behavior. Release and live deployment commands remain owner operations.
+binary inserts raw events. Release and live deployment commands remain owner operations.
 
 ## Deploy from a development checkout over SSH
 

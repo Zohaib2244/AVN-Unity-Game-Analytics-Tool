@@ -17,7 +17,7 @@ from collections import defaultdict, deque
 
 from fastapi import HTTPException
 
-from . import mcp_protocol, readbudget
+from . import mcp_protocol, readbudget, usage
 from .nutbot import TOOLS, Run
 from .nutbot_extras import EXTRA_READ_ONLY
 from .nutbot_playertools import PLAYER_READ_ONLY
@@ -147,6 +147,14 @@ class McpServer:
         return True
 
     def _call(self, key, name, arguments):
+        if name in (*LOCAL_TOOLS, *READ_ONLY_TOOLS):
+            usage.note(what=name, shape=usage.argument_shape(arguments))
+        text, error = self._call_tool(key, name, arguments)
+        if error:
+            usage.note(outcome=usage.outcome_for(400, text))
+        return text, error
+
+    def _call_tool(self, key, name, arguments):
         if not isinstance(arguments, dict) or name not in (*LOCAL_TOOLS, *READ_ONLY_TOOLS):
             return f"There is no tool called {name}.", True
         needs_slot = name != "list_games"
@@ -164,12 +172,14 @@ class McpServer:
                 self._query_slots.release()
 
     def _run_tool(self, key, name, arguments):
+        readbudget.name(f"mcp {name}")
         readbudget.check()
         if not self._within_rate(key["id"]):
             return "Too many calls this minute. Wait a little and try again.", True
         self.keys.used(key["id"])
         games = self.keys.games(key)
         if name == "list_games":
+            usage.mark("registry")
             return self._list_games(games)
         game_id = str(arguments.get("game_id") or "")
         if not game_id and len(games) == 1:
@@ -178,6 +188,7 @@ class McpServer:
             return "Pass game_id. list_games shows the ids you can use.", True
         if game_id not in {game["id"] for game in games}:
             return "You can't look at that game.", True
+        usage.note(game_id=game_id)
         run = Run(
             token="mcp",
             principal=self.keys.principal(key),

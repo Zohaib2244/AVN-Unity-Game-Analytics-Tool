@@ -11,7 +11,7 @@ player's swipe-away can both look like it). Level exits that were Killed (`LEVEL
 STATE Left, REASON Killed) are counted apart, with how many were recovered.
 """
 
-from . import insights
+from . import event_days, insights
 from .ads import _absent, _choice, _ratio
 from .systems import _limit, scoped
 
@@ -54,7 +54,7 @@ def _device_tables(connection, source, players="launches", column="player"):
         f"""CREATE TEMP TABLE launch_device AS
             SELECT pid, lower(tier) AS tier, {RAM_CASE} AS ram_band FROM (
                 SELECT {player} AS pid, {param("TIER")} AS tier,
-                       CAST({param("RAM_MB")} AS REAL) AS ram, max(client_ts)
+                       CAST({param("RAM_MB")} AS REAL) AS ram, max({source.time})
                 FROM {table}
                 WHERE name=? AND coalesce({param("STATE")}, 'Snapshot')='Snapshot'
                       AND {player} IN (SELECT {column} FROM {players})
@@ -66,7 +66,7 @@ def _device_tables(connection, source, players="launches", column="player"):
         f"""CREATE TEMP TABLE launch_model AS
             SELECT pid, model, os_version FROM (
                 SELECT {player} AS pid, {param("device_model")} AS model,
-                       {param("os_version")} AS os_version, max(client_ts)
+                       {param("os_version")} AS os_version, max({source.time})
                 FROM {table}
                 WHERE name=? AND {param("device_model")} IS NOT NULL
                       AND {player} IN (SELECT {column} FROM {players})
@@ -91,7 +91,8 @@ def _grouped_table(connection, source, group_by):
     connection.execute("DROP TABLE IF EXISTS temp.launch_groups")
     connection.execute(
         f"""CREATE TEMP TABLE launch_groups AS
-            SELECT l.reason AS reason, l.exit_ad AS exit_ad, {expression} AS grp
+            SELECT l.reason AS reason, l.exit_ad AS exit_ad, l.events AS events,
+                   {expression} AS grp
             FROM launches l {joins}"""
     )
 
@@ -108,9 +109,12 @@ def _row(row, reasons):
     }
 
 
-COUNTS = f"""count(*) AS launches, count(reason) AS known,
-             count(*) FILTER (WHERE reason IN ({MARKS})) AS problems,
-             count(*) FILTER (WHERE reason IN ({MARKS}) AND {ON_AD}) AS problems_on_ad"""
+# Each launches row stands for `events` launches (the kept rows, event_days.py) or is one launch.
+COUNTS = f"""coalesce(sum(events), 0) AS launches,
+             coalesce(sum(events) FILTER (WHERE reason IS NOT NULL), 0) AS known,
+             coalesce(sum(events) FILTER (WHERE reason IN ({MARKS})), 0) AS problems,
+             coalesce(sum(events) FILTER (WHERE reason IN ({MARKS}) AND {ON_AD}), 0)
+                 AS problems_on_ad"""
 PROBLEMS = [*PROBLEM_REASONS, *PROBLEM_REASONS]
 
 
@@ -120,18 +124,28 @@ def _reasons(rows, known, top=None):
     return {reason: {"launches": n, "share": _ratio(n, known)} for reason, n in ranked}
 
 
-def _killed_levels(connection, source, start, end, filters):
-    columns = {
-        "state": ("STATE", "text"),
-        "reason": ("REASON", "text"),
-        "recovered": ("RECOVERED", "int"),
-    }
-    scoped(connection, source, start, end, filters, LEVEL_EVENT, "level_exits", columns)
+def _killed_levels(storage, connection, source, start, end, filters):
+    connection.execute("DROP TABLE IF EXISTS temp.level_exits")
+    if event_days.scoped(storage, connection, source, start, end, filters, [LEVEL_EVENT]):
+        connection.execute(
+            """CREATE TEMP TABLE level_exits AS
+               SELECT events, state, reason, CAST(recovered AS INTEGER) AS recovered
+               FROM temp.day_events"""
+        )
+    else:
+        columns = {
+            "state": ("STATE", "text"),
+            "reason": ("REASON", "text"),
+            "recovered": ("RECOVERED", "int"),
+        }
+        scoped(connection, source, start, end, filters, LEVEL_EVENT, "level_exits", columns)
+        connection.execute("ALTER TABLE level_exits ADD COLUMN events INTEGER DEFAULT 1")
     row = connection.execute(
-        """SELECT count(*) FILTER (WHERE state='Left') AS left_events,
-                  count(*) FILTER (WHERE state='Left' AND reason='Killed') AS killed,
-                  count(*) FILTER (WHERE state='Left' AND reason='Killed' AND recovered=1)
-                      AS recovered
+        """SELECT coalesce(sum(events) FILTER (WHERE state='Left'), 0) AS left_events,
+                  coalesce(sum(events) FILTER (WHERE state='Left' AND reason='Killed'), 0)
+                      AS killed,
+                  coalesce(sum(events) FILTER (WHERE state='Left' AND reason='Killed'
+                                                     AND recovered=1), 0) AS recovered
            FROM level_exits"""
     ).fetchone()
     if not row["left_events"]:
@@ -148,15 +162,25 @@ def _killed_levels(connection, source, start, end, filters):
     }
 
 
-def _launches(connection, source, start, end, filters):
-    """The range's app launches as a temp table `launches` of plain columns."""
+def _launches(storage, connection, source, start, end, filters):
+    """The range's app launches as a temp table `launches` of plain columns: one row stands for
+    `events` launches (the kept per-player-day rows, event_days.py) or is one launch."""
+    connection.execute("DROP TABLE IF EXISTS temp.launches")
+    if event_days.scoped(storage, connection, source, start, end, filters, [APP_EVENT]):
+        connection.execute(
+            """CREATE TEMP TABLE launches AS
+               SELECT player, app_version, country, platform, events,
+                      nullif(prev_exit_reason, '') AS reason, prev_exit AS exit_kind,
+                      prev_exit_ad AS exit_ad
+               FROM temp.day_events WHERE state='Launch'"""
+        )
+        return
     dimensions = {name: source.dimensions[name] for name in ("app_version", "country", "platform")}
     condition, args = insights.where(start, end, filters, source=source)
     extra = ", ".join(f"{expr} AS {name}" for name, expr in dimensions.items())
-    connection.execute("DROP TABLE IF EXISTS temp.launches")
     connection.execute(
         f"""CREATE TEMP TABLE launches AS
-            SELECT {source.player} AS player, {extra},
+            SELECT {source.player} AS player, {extra}, 1 AS events,
                    nullif({source.param("PREV_EXIT_REASON")}, '') AS reason,
                    {source.param("PREV_EXIT")} AS exit_kind,
                    {source.param("PREV_EXIT_AD")} AS exit_ad
@@ -171,26 +195,27 @@ def stability(storage, game_id, start, end, filters, group_by=None, limit=15):
     group_by = _choice(group_by, GROUPS, "none", "group_by")
     limit = _limit(limit)
     storage.get_game(game_id)
+    event_days.refreshed(storage, game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
         source = insights.read_source(storage, connection)
-        _launches(connection, source, start, end, filters)
+        _launches(storage, connection, source, start, end, filters)
         if not connection.execute("SELECT 1 FROM launches LIMIT 1").fetchone():
             return _absent("app launches", "APP_ANALYSIS Launch events")
         total = connection.execute(f"SELECT {COUNTS} FROM launches", PROBLEMS).fetchone()
         by_reason = [
             tuple(row)
             for row in connection.execute(
-                "SELECT reason, count(*) FROM launches WHERE reason IS NOT NULL GROUP BY 1"
+                "SELECT reason, sum(events) FROM launches WHERE reason IS NOT NULL GROUP BY 1"
             )
         ]
         by_exit = {
             row[0]: row[1]
             for row in connection.execute(
-                "SELECT exit_kind, count(*) FROM launches WHERE exit_kind IS NOT NULL "
+                "SELECT exit_kind, sum(events) FROM launches WHERE exit_kind IS NOT NULL "
                 "GROUP BY 1 ORDER BY 2 DESC, 1"
             )
         }
-        killed = _killed_levels(connection, source, start, end, filters)
+        killed = _killed_levels(storage, connection, source, start, end, filters)
         groups = []
         if group_by != "none":
             _grouped_table(connection, source, group_by)
@@ -201,7 +226,7 @@ def stability(storage, game_id, start, end, filters, group_by=None, limit=15):
             ).fetchall()
             per_group = {}
             for grp, reason, n in connection.execute(
-                "SELECT grp, reason, count(*) FROM launch_groups WHERE reason IS NOT NULL "
+                "SELECT grp, reason, sum(events) FROM launch_groups WHERE reason IS NOT NULL "
                 "GROUP BY 1, 2"
             ):
                 per_group.setdefault(grp, []).append((reason, n))

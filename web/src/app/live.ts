@@ -3,8 +3,7 @@
 // screen's own clock in between. One place, so a card, the status page and the sidebar always use the same words.
 import { useEffect, useState } from 'react';
 import { useQueries } from '@tanstack/react-query';
-import { request } from '@/api/client';
-import { readKey } from '@/api/queries';
+import { readFn, readKey } from '@/api/queries';
 import { gameURL } from '@/lib/games';
 import type { Game, IngestMeterData } from '@/lib/types';
 import { meterState, type MeterState } from '@/app/IngestMeter';
@@ -19,7 +18,7 @@ export function useLive(games: Array<Pick<Game, 'id'>>): Map<string, Live> {
   const results = useQueries({
     queries: games.map((game) => {
       const path = `${gameURL(game)}/health/live`;
-      return { queryKey: readKey(path), queryFn: ({ signal }: { signal: AbortSignal }) => request<IngestMeterData>(path, { signal }), refetchInterval: POLL_MS, staleTime: POLL_MS / 2 };
+      return { queryKey: readKey(path), queryFn: readFn<IngestMeterData>(path, undefined, true), refetchInterval: POLL_MS, staleTime: POLL_MS / 2 };
     }),
   });
   const live = new Map<string, Live>();

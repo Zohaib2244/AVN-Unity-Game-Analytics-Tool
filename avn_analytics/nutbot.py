@@ -16,6 +16,7 @@ import contextlib
 import json
 import re
 import secrets
+import threading
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
@@ -24,7 +25,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import insights, journeys, mcp_protocol, nutbot_commands
+from . import bounded, insights, journeys, mcp_protocol, nutbot_commands, readbudget, usage
 from .exports import period_bounds
 from .models import (
     EventDefinition,
@@ -219,7 +220,7 @@ TOOLS = [
             "limit": {"type": "integer", "minimum": 1, "maximum": 25},
             "sort": {
                 "type": "string",
-                "description": "last_seen (default), first_seen, events, sessions, session_length (average duration per session, using its final event when no end was reported), playtime (total session duration in the selected days and filters), version (newest app version first, ordered by number), or metric0..metric2 for one of the columns below.",
+                "description": "last_seen (default), first_seen, events, sessions, session_length (average duration per session, using its final event when no end was reported), playtime (total session duration in the selected days and filters), version (newest app version first, ordered by number), level (highest level reached), country, campaign / earned / paid_back (what the player's install source cost, what they earned in ads and purchases, and the share paid back), or metric0..metric2 for one of the columns below. campaign, earned and paid_back read every matching player's history one by one, so they answer available=false when too many players match; the other sorts are fast.",
             },
             "order": {"type": "string", "enum": ["asc", "desc"]},
             "conditions": {
@@ -349,6 +350,33 @@ TOOLS = [
         ["page", "title"],
     ),
 ]
+# Tools that change something (saved data, or a card or button added to the answer). Once one has
+# run, its change stands, so the read budget is not checked after it: a timeout reported then
+# would tell the agent it failed and it could make the change twice.
+WRITING_TOOLS = frozenset(
+    tool["name"]
+    for tool in TOOLS
+    if tool["name"].startswith("propose_")
+    or tool["name"] in ("save_funnel", "set_event_label", "show_in_dashboard")
+)
+# Said once in the description of every tool that is bounded (see bounded.py). A tool that is only
+# sometimes bounded says when.
+BOUNDED_NOTE = (
+    "{lead} so it is bounded: a long range is cut to the last few days (the answer then has "
+    "range_cut), and when it can't finish it answers available=false with a reason and a hint "
+    "to narrow the range or add a filter. Pass that on in words and ask again narrower; don't "
+    "retry the same call."
+)
+for _spec in TOOLS:
+    if _spec["name"] in bounded.ALWAYS:
+        _spec["description"] += " " + BOUNDED_NOTE.format(
+            lead="This one needs ordered raw events across many players,"
+        )
+    elif _spec["name"] in bounded.WHEN:
+        _spec["description"] += " " + BOUNDED_NOTE.format(
+            lead=f"When it uses {bounded.WHEN[_spec['name']]}, it needs ordered raw events "
+            "across many players,"
+        )
 
 
 @dataclass
@@ -366,6 +394,10 @@ class Run:
     calls: int = 0
     actions: deque = field(default_factory=deque)
     fetches: list = field(default_factory=list)  # what each tool really took, see merge_fetches
+    # Set when the answer is over (finished, stopped at its time limit, or never started): a tool
+    # still running then stops at its next check instead of outliving the answer.
+    ended: threading.Event = field(default_factory=threading.Event)
+    deadline: float | None = None
 
 
 def merge_fetches(log, fetches):
@@ -452,13 +484,18 @@ class NutBot(
         for email, (token, since) in list(self.active.items()):
             if token not in self.runs or now - since > limit:
                 self.active.pop(email, None)
-                self.runs.pop(token, None)
+                self._end(self.runs.pop(token, None))
         return dict(self.active)
 
     def _prune(self):
         now = time.time()
         for token in [t for t, run in self.runs.items() if now - run.created > RUN_TTL]:
-            self.runs.pop(token, None)
+            self._end(self.runs.pop(token, None))
+
+    @staticmethod
+    def _end(run):
+        if run is not None:
+            run.ended.set()
 
     def _spec(self, harness_id):
         spec = self.harness.specs.get(harness_id or self.settings.nutbot_default_harness)
@@ -549,7 +586,8 @@ class NutBot(
         """Yields the events of one answer (dicts); the API layer turns them into NDJSON."""
         run, spec, chat, turn = prep["run"], prep["spec"], prep["chat"], prep["turn"]
         principal = run.principal
-        started = time.time()
+        started = time.monotonic()
+        run.deadline = started + self.settings.nutbot_run_seconds
         queue = asyncio.Queue()
         log = []
         answer = {
@@ -561,14 +599,17 @@ class NutBot(
             "harness": spec.id,
             "model": turn.model,
         }
-        yield {"type": "chat", "id": chat["id"], "title": chat["title"], "harness": spec.id}
-        for notice in await self._limit_notices(spec):
-            yield notice
-        task = asyncio.create_task(self.harness.run(spec, turn, queue, log))
+        task = None
         try:
+            yield {"type": "chat", "id": chat["id"], "title": chat["title"], "harness": spec.id}
+            for notice in await self._limit_notices(spec):
+                yield notice
+            task = asyncio.create_task(self.harness.run(spec, turn, queue, log))
+            task.add_done_callback(lambda _: run.ended.set())
             while True:
-                remaining = self.settings.nutbot_run_seconds - (time.time() - started)
+                remaining = run.deadline - time.monotonic()
                 if remaining <= 0:
+                    run.ended.set()  # a tool call still reading stops at its next check
                     task.cancel()
                     answer["error"] = "That took too long, so I stopped. Try a narrower question."
                     yield {"type": "error", "message": answer["error"]}
@@ -591,12 +632,14 @@ class NutBot(
                     answer["text"] += event["text"]
                 yield event
         finally:
-            if not task.done():
+            run.ended.set()
+            if task is not None and not task.done():
                 task.cancel()
                 with contextlib.suppress(BaseException):
                     await task
             self.runs.pop(run.token, None)
-            self.active.pop(principal.email, None)
+            if self.active.get(principal.email, (None,))[0] == run.token:
+                self.active.pop(principal.email, None)
             while run.actions:
                 action = run.actions.popleft()
                 answer["actions"].append(action)
@@ -604,7 +647,7 @@ class NutBot(
             usage = {**turn.usage, "cost_usd": turn.context.get("cost_usd")}
             answer["usage"] = usage
             answer["context"] = {"used": turn.context.get("used"), "size": turn.context.get("size")}
-            answer["seconds"] = round(time.time() - started, 1)
+            answer["seconds"] = round(time.monotonic() - started, 1)
             if turn.error and not answer["error"]:
                 answer["error"] = scrub(turn.error)
             self.chats.add_assistant(chat["id"], answer)
@@ -733,10 +776,23 @@ Analysis guide
             return 401, {"error": "This NutBot session has ended"}
 
         def call(name, arguments):
-            run.calls += 1
-            if run.calls > MAX_TOOL_CALLS:
-                return "Too many tool calls in one answer. Summarise what you have.", True
-            return self._call(run, name, arguments)
+            label = next((tool["name"] for tool in TOOLS if tool["name"] == name), "unknown tool")
+            with usage.nutbot_call(self.storage.usage, run.principal, label, arguments):
+                run.calls += 1
+                if run.calls > MAX_TOOL_CALLS:
+                    usage.note(outcome="too_many")
+                    return "Too many tool calls in one answer. Summarise what you have.", True
+                # The same budget MCP calls and pages have: AVN_READ_DEADLINE_SECONDS for this
+                # call, and it is spent as soon as the answer ends (the agent's own timeout does not
+                # stop a tool thread, and Python loops can't be interrupted from outside).
+                budget = readbudget.Budget(
+                    self.settings.read_deadline_seconds, run.ended, deadline=run.deadline
+                )
+                with readbudget.use(budget, f"nutbot {name}"):
+                    text, error = self._call(run, name, arguments)
+                if error:
+                    usage.note(outcome=usage.outcome_for(400, text))
+                return text, error
 
         return mcp_protocol.handle(payload, tools=TOOLS, call=call, name="avn-analytics")
 
@@ -759,13 +815,26 @@ Analysis guide
         if handler is None or not isinstance(arguments, dict):
             return f"There is no tool called {name}.", True
         try:
+            readbudget.check()
             game_id = arguments.get("game_id") or run.game_id
             if game_id != run.game_id and not self.accounts.can_see_game(
                 run.principal, str(game_id)
             ):
                 raise ToolError("You can't look at that game.")
-            result = handler(run, str(game_id), arguments)
+            usage.note(game_id=str(game_id))
+            result = bounded.answer(
+                self.settings,
+                name,
+                arguments,
+                run.defaults,
+                lambda chosen: handler(run, str(game_id), chosen),
+            )
+            writes = name in WRITING_TOOLS
+            if not writes:
+                readbudget.check()
             text = json.dumps(result, ensure_ascii=False, default=str)
+            if not writes:
+                readbudget.check()
         except ToolError as error:
             return str(error), True
         except HTTPException as error:
@@ -785,6 +854,7 @@ Analysis guide
             raise ToolError("The end date is before the start date.")
         if (end - start).days > 365:
             raise ToolError("Pick a range of 366 days or fewer.")
+        usage.note(shape={"range_days": (end - start).days + 1})
         return period_bounds("custom", start, end)
 
     def _filters(self, run, args):
@@ -855,17 +925,6 @@ Analysis guide
     def tool_get_overview(self, run, game_id, args):
         start, end = self._range(run, args)
         filters = self._filters(run, args)
-        if self.storage.settings.analytics_read_mode == "prepared":
-            from . import views
-
-            # The same prepared Overview the website reads (kept fresh by the worker).
-            return views.answer(
-                self.storage,
-                game_id,
-                "summary",
-                ((start, end), filters, 0),
-                lambda: insights.summary(self.storage, game_id, start, end, filters),
-            )
         return insights.summary(self.storage, game_id, start, end, filters)
 
     def tool_run_funnel(self, run, game_id, args):
@@ -937,6 +996,21 @@ Analysis guide
         start, end = self._range(run, args)
         limit = min(int(args.get("limit") or 15), 25)
         parsed = player_rules(args.get("conditions"), args.get("metrics"))
+        sort = str(args.get("sort") or "last_seen")
+        if sort in bounded.VALUE_SORTS:
+            # These sorts read every matching player's history one by one: count them first.
+            matching = insights.players(
+                self.storage,
+                game_id,
+                start,
+                end,
+                self._filters(run, args),
+                search=str(args.get("search") or "")[:128],
+                limit=1,
+                conditions=[item.model_dump() for item in parsed.conditions],
+            )["total"]
+            if matching > bounded.MAX_VALUE_SORT_PLAYERS:
+                return bounded.too_many_for_value_sort(matching)
         return insights.players(
             self.storage,
             game_id,
@@ -945,7 +1019,7 @@ Analysis guide
             self._filters(run, args),
             search=str(args.get("search") or "")[:128],
             limit=limit,
-            sort=str(args.get("sort") or "last_seen"),
+            sort=sort,
             order="asc" if args.get("order") == "asc" else "desc",
             conditions=[item.model_dump() for item in parsed.conditions],
             metrics=[item.model_dump() for item in parsed.metrics],

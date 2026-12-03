@@ -4,7 +4,7 @@ from pathlib import Path
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import insights
+from . import activity, event_stats, insights
 
 ASSETS = Path(__file__).parent / "static"
 
@@ -31,14 +31,25 @@ def overview(storage, allowed=None, timezone_offset_minutes=0, *, totals=True):
         )
     for game in games if totals else []:
         with storage.connect(storage.game_path(game["id"])) as connection:
-            game["events"] = connection.execute("SELECT count(*) FROM events").fetchone()[0]
+            source = insights.read_source(storage, connection)
+            count = (
+                event_stats.total_events(connection)
+                if source.facts and event_stats.enabled(storage.settings)
+                else None
+            )
+            if count is None and source.facts and activity.SUMMARY.enabled(storage.settings):
+                count = activity.total_events(connection)
+            game["events"] = (
+                connection.execute("SELECT count(*) FROM events").fetchone()[0]
+                if count is None
+                else count
+            )
             game["last_event"] = connection.execute("SELECT max(server_ts) FROM events").fetchone()[
                 0
             ]
             game["today"] = connection.execute(
                 "SELECT count(*) FROM events WHERE server_ts>=?", (today,)
             ).fetchone()[0]
-            source = insights.read_source(storage, connection)
             scoped = insights.scope_events(
                 connection,
                 yesterday,
@@ -55,9 +66,9 @@ def overview(storage, allowed=None, timezone_offset_minutes=0, *, totals=True):
             ).fetchone()
             game["dau_today"], game["dau_yesterday"] = daily
             game["anonymous_today"] = connection.execute(
-                f"SELECT count(*) FROM {source.table} WHERE client_ts>=? AND client_ts<? "
+                f"SELECT count(*) FROM {source.table} WHERE {source.between()} "
                 f"AND NOT ({source.identified})",
-                (today, tomorrow),
+                (source.bound(today), source.bound(tomorrow)),
             ).fetchone()[0]
     return {
         "games": games,
@@ -114,6 +125,7 @@ def add_website(app):
         "/funnels",
         "/players",
         "/status",
+        "/usage",
         "/settings",
         "/team",
         "/agent-access",

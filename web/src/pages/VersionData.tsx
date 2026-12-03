@@ -13,13 +13,14 @@ import { QueryRegion, Skeleton, useNotify } from '@/components/feedback';
 import { Ico } from '@/components/icons';
 
 interface VersionRow { app_version: string; events: number; players: number; first_seen: string | null; last_seen: string | null }
-interface Versions { versions: VersionRow[]; deleting: string[] }
+type StoredVersionRow = Omit<VersionRow, 'app_version'> & { app_version: string | number };
+interface Versions { versions: StoredVersionRow[]; deleting: string[] }
 
 const day = (value: string | null): string => (value ? new Date(value).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
 
 /** Newest numbered release first, then versions that aren't x.y.z. */
-export function newestFirst(rows: VersionRow[]): VersionRow[] {
-  return [...rows].sort((a, b) => Number(isReleaseVersion(b.app_version)) - Number(isReleaseVersion(a.app_version)) || compareVersions(b.app_version, a.app_version));
+export function newestFirst(rows: StoredVersionRow[]): VersionRow[] {
+  return rows.map((row) => ({ ...row, app_version: String(row.app_version) })).sort((a, b) => Number(isReleaseVersion(b.app_version)) - Number(isReleaseVersion(a.app_version)) || compareVersions(b.app_version, a.app_version));
 }
 
 export function VersionDataPanel({ game, bundleId }: { game: Game; bundleId: string }): ReactElement {
@@ -79,7 +80,7 @@ export function VersionDataPanel({ game, bundleId }: { game: Game; bundleId: str
         consequences={[
           `${number(total)} events from ${picked.map((row) => row.app_version).join(', ')} are erased for good. They are not moved anywhere and cannot be recovered.`,
           ...(newest && chosen.has(newest) ? [`${newest} is the newest version: players on it are probably still sending events.`] : []),
-          'Dashboards for these versions go empty; prepared answers are rebuilt. Collection keeps running.',
+          'Dashboards for these versions go empty as summaries catch up. Collection keeps running.',
         ]} />
     </section>
   );

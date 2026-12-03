@@ -13,8 +13,8 @@ from datetime import datetime, timedelta
 from itertools import groupby
 from statistics import mean, median
 
+from . import activity, bounded, insights, journeys, readbudget, session_report, stories
 from . import events as event_reads
-from . import insights, journeys, session_report, stories
 from .models import EventConditionGroup, PlayerRules
 from .nutbot_analysis import (
     SDK_NOISE,
@@ -259,17 +259,27 @@ class AnalysisTools:
         events, _ = self._player_events(run, game_id, args)
         player = str(args["player"])
         start, end = self._range(run, args)
-        listing = insights.players(
-            self.storage,
-            game_id,
-            start,
-            end,
-            self._filters(run, args),
-            limit=SAMPLE_PLAYERS,
-            sort="events",
+        filters = self._filters(run, args)
+        listing, sample = bounded.sample_listing(
+            lambda limit, sort, below: insights.players(
+                self.storage,
+                game_id,
+                start,
+                end,
+                filters,
+                limit=limit,
+                sort=sort,
+                sample_below=below,
+            ),
+            SAMPLE_PLAYERS,
         )
         rows = listing["players"]
-        me = next((row for row in rows if row["player"] == player), None)
+        # The asked player's own row, read exactly (one indexed read), whether or not they are
+        # in the sample; they are ranked against the sample.
+        own = insights.players(
+            self.storage, game_id, start, end, filters, limit=1, only_player=player
+        )["players"]
+        me = own[0] if own else None
         if me is None:
             summary = summarise_player(events, level_table(events))
             me = {
@@ -314,6 +324,7 @@ class AnalysisTools:
             "installed_within_3_days": block(near),
             "sampled": listing["total"] > len(rows),
             "players_in_range": listing["total"],
+            **(sample or {}),
         }
 
     # ---- levels and leaving
@@ -403,18 +414,24 @@ class AnalysisTools:
         for key in ("a", "b"):
             cohort = _group(args.get(key))
             parsed = player_rules(cohort.get("conditions"))
-            listing = insights.players(
-                self.storage,
-                game_id,
-                start,
-                end,
-                filters,
-                search=str(cohort.get("search") or "")[:128],
-                limit=SAMPLE_PLAYERS,
-                sort="events",
-                conditions=[item.model_dump() for item in parsed.conditions],
+            search = str(cohort.get("search") or "")[:128]
+            conditions = [item.model_dump() for item in parsed.conditions]
+            listing, sample = bounded.sample_listing(
+                lambda limit, sort, below: insights.players(
+                    self.storage,
+                    game_id,
+                    start,
+                    end,
+                    filters,
+                    search=search,  # noqa: B023 (read at once, inside this loop turn)
+                    limit=limit,
+                    sort=sort,
+                    conditions=conditions,  # noqa: B023
+                    sample_below=below,
+                ),
+                SAMPLE_PLAYERS,
             )
-            result[key] = _cohort_summary(cohort.get("name") or key.upper(), listing)
+            result[key] = _cohort_summary(cohort.get("name") or key.upper(), listing, sample)
         return result
 
     # ---- behaviour
@@ -440,11 +457,19 @@ class AnalysisTools:
                     GROUP BY name""",
                 values,
             ).fetchall()
+            # Sequences replay each player's events in order. Past MAX_SEQUENCE_ROWS they use a
+            # random sample of players (a hash of the player id) instead of whoever sorts first
+            # by id; below it every event is read, as before.
+            events_read = sum(row["times"] for row in usage)
+            below = bounded.sample_threshold(events_read, MAX_SEQUENCE_ROWS)
+            connection.create_function("player_hash", 1, bounded.player_hash, deterministic=True)
+            sampled = f" AND player_hash({source.player}) < ?" if below else ""
+            row_cap = int(MAX_SEQUENCE_ROWS * 1.25) if below else MAX_SEQUENCE_ROWS
             rows = connection.execute(
                 f"""SELECT {source.player} AS player, name, client_ts
-                    FROM {source.table} WHERE {condition} AND {source.identified}
-                    ORDER BY player, client_ts LIMIT ?""",
-                (*values, MAX_SEQUENCE_ROWS),
+                    FROM {source.table} WHERE {condition} AND {source.identified}{sampled}
+                    ORDER BY player, {source.time} LIMIT ?""",
+                (*values, *([below] if below else []), row_cap),
             ).fetchall()
             recent_from = (
                 datetime.fromisoformat(end.replace("Z", "+00:00")) - timedelta(days=7)
@@ -452,13 +477,15 @@ class AnalysisTools:
             earlier_from = (
                 datetime.fromisoformat(end.replace("Z", "+00:00")) - timedelta(days=14)
             ).strftime("%Y-%m-%dT%H:%M:%SZ")
+            time = source.time
+            recent, earlier = source.bound(recent_from), source.bound(earlier_from)
             weekly = connection.execute(
                 f"""SELECT name,
-                           sum(client_ts >= ?) AS recent,
-                           sum(client_ts < ? AND client_ts >= ?) AS before
-                    FROM {source.table} WHERE {condition} AND client_ts >= ?
+                           sum({time} >= ?) AS recent,
+                           sum({time} < ? AND {time} >= ?) AS before
+                    FROM {source.table} WHERE {condition} AND {time} >= ?
                     GROUP BY name""",
-                (recent_from, recent_from, earlier_from, *values, earlier_from),
+                (recent, recent, earlier, *values, earlier),
             ).fetchall()
         usable = [row for row in usage if row["name"] not in SDK_NOISE]
         features = sorted(usable, key=lambda row: -row["players"])
@@ -487,10 +514,14 @@ class AnalysisTools:
             "last_7_days_vs_the_7_before": _movers(weekly, limit),
         }
         data["dominant_parameters"] = self._dominant_params(game_id, start, end, filters, limit)
-        if len(rows) >= MAX_SEQUENCE_ROWS:
-            data["note"] = (
-                f"Sequences use the first {MAX_SEQUENCE_ROWS} events; narrow the range for exact counts."
-            )
+        if below:
+            data["sequences_sample"] = {
+                **bounded.sample_note(below, len({row["player"] for row in rows}), players),
+                "note": "Only the sequences (pairs, triples, loops) use the sample; the other "
+                "numbers count every player. Narrow the range for exact sequences.",
+            }
+            if len(rows) >= row_cap:
+                data["sequences_sample"]["cut"] = "The sample itself was cut short."
         return data
 
     def tool_get_level_features(self, run, game_id, args):
@@ -563,25 +594,29 @@ class AnalysisTools:
         limit = _within(int(args.get("limit") or 4), 2, 6)
         chosen = [str(value)[:128] for value in args.get("values") or []][:6]
         self.storage.get_game(game_id)
+        if self.storage.settings.activity_rollup:
+            activity.refreshed(self.storage, game_id)
         with self.storage.connect(self.storage.game_path(game_id)) as connection:
             source = insights.read_source(self.storage, connection)
-            condition, values = insights.where(start, end, filters, source=source)
-            column = source.dimensions[dimension]
-            scope = f"{source.table} WHERE {condition} AND {source.identified}"
+            # One row per event, or per hour of a session's events of one name (the hourly rows,
+            # activity.py) when that is exact; the same counts either way.
+            table = insights.scope_events(
+                connection, start, end, filters, table="segment_scope", source=source, rollup=True
+            )
+            scope = f"{table} WHERE player IS NOT NULL"
             totals = connection.execute(
-                f"""SELECT {column} AS value, count(DISTINCT {source.player}) AS players,
-                           count(DISTINCT {source.session}) AS sessions, count(*) AS events
-                    FROM {scope} GROUP BY value ORDER BY players DESC""",
-                values,
+                f"""SELECT {dimension} AS value, count(DISTINCT player) AS players,
+                           count(DISTINCT session_id) AS sessions, sum(events) AS events
+                    FROM {scope} GROUP BY value ORDER BY players DESC"""
             ).fetchall()
             picked = [row for row in totals if not chosen or row["value"] in chosen][:limit]
             if not picked:
                 raise ToolError("No identified players in this range for those values.")
             marks = ",".join("?" for _ in picked)
             reach = connection.execute(
-                f"""SELECT {column} AS value, name, count(DISTINCT {source.player}) AS players
-                    FROM {scope} AND {column} IN ({marks}) GROUP BY value, name""",
-                (*values, *[row["value"] for row in picked]),
+                f"""SELECT {dimension} AS value, name, count(DISTINCT player) AS players
+                    FROM {scope} AND {dimension} IN ({marks}) GROUP BY value, name""",
+                [row["value"] for row in picked],
             ).fetchall()
         return {
             "dimension": dimension,
@@ -792,7 +827,7 @@ def _short_transition(transition):
     } or None
 
 
-def _cohort_summary(name, listing):
+def _cohort_summary(name, listing, sample=None):
     rows = listing["players"]
 
     def med(field):
@@ -818,6 +853,7 @@ def _cohort_summary(name, listing):
         "platforms": top("platform"),
         "countries": top("country"),
         "versions": top("app_version"),
+        **(sample or {}),
     }
 
 
@@ -825,7 +861,7 @@ def _sequences(rows, limit):
     """Common event pairs and triples (by players), and one event repeated three or more times."""
     pairs, triples = defaultdict(set), defaultdict(set)
     loops = defaultdict(lambda: [0, set()])
-    for player, group in groupby(rows, key=lambda row: row["player"]):
+    for player, group in groupby(readbudget.ticked(rows), key=lambda row: row["player"]):
         steps = [
             (name, len(list(same)))
             for name, same in groupby(row["name"] for row in group if row["name"] not in SDK_NOISE)

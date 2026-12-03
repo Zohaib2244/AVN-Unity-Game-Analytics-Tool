@@ -1,0 +1,353 @@
+"""Small daily database measurements and a registry-only live status read."""
+
+import json
+import os
+import shutil
+import sqlite3
+import time
+from contextlib import closing
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+from . import analytics, materialize, summaries
+from .models import timestamp
+
+HISTORY_DAYS = 7
+FACT_RATE_IDS = 10_000
+READ_SECONDS = 0.5
+BUSY_SECONDS = 0.05
+MIB = 1024**2
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS db_health (
+    game_id TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+    date TEXT NOT NULL,
+    measured_at TEXT NOT NULL,
+    file_bytes INTEGER NOT NULL,
+    wal_bytes INTEGER NOT NULL,
+    free_pages INTEGER NOT NULL,
+    free_bytes INTEGER NOT NULL,
+    events INTEGER NOT NULL,
+    facts INTEGER NOT NULL,
+    events_received INTEGER,
+    events_per_day REAL,
+    oldest_server_ts TEXT,
+    newest_server_ts TEXT,
+    summary_lag TEXT NOT NULL,
+    facts_per_minute REAL,
+    last_full_checkpoint_at TEXT,
+    PRIMARY KEY (game_id, date)
+) WITHOUT ROWID;
+"""
+
+CHECKPOINT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS db_health_checkpoint (
+    game_id TEXT PRIMARY KEY REFERENCES games(id) ON DELETE CASCADE,
+    at TEXT NOT NULL
+) WITHOUT ROWID;
+"""
+
+
+def install(connection):
+    connection.execute(SCHEMA)
+    connection.execute(CHECKPOINT_SCHEMA)
+
+
+def record_checkpoint(storage, game_id, at=None):
+    """Remember a confirmed full checkpoint without writing to the game's WAL again."""
+    try:
+        with storage.connect(storage.root / "registry.sqlite3", timeout=BUSY_SECONDS) as connection:
+            return bool(
+                connection.execute(
+                    """INSERT INTO db_health_checkpoint
+                       SELECT id, ? FROM games WHERE id=?
+                       ON CONFLICT(game_id) DO UPDATE SET at=excluded.at WHERE excluded.at>at""",
+                    (timestamp(at), game_id),
+                ).rowcount
+            )
+    except sqlite3.OperationalError as error:
+        if not _busy(error) and str(error) != "no such table: db_health_checkpoint":
+            raise
+        return False
+
+
+def _busy(error):
+    # Mask extended codes such as SQLITE_BUSY_SNAPSHOT and SQLITE_LOCKED_SHAREDCACHE.
+    return error.sqlite_errorcode & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def _size(path):
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return None
+
+
+def _sizes(path):
+    return _size(path), _size(path.with_name(path.name + "-wal")) or 0
+
+
+def _fact_rate(connection):
+    newest = connection.execute(
+        f"SELECT id, server_ts FROM {analytics.TABLE} ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if newest is None:
+        return 0, None
+    fact_id, last = newest
+    # Two rowid seeks estimate the recent arrival rate. A batch can share one server timestamp.
+    before = connection.execute(
+        f"SELECT id, server_ts FROM {analytics.TABLE} WHERE id>=? ORDER BY id LIMIT 1",
+        (fact_id - FACT_RATE_IDS,),
+    ).fetchone()
+    try:
+        minutes = (datetime.fromisoformat(last) - datetime.fromisoformat(before[1])).total_seconds()
+    except (TypeError, ValueError):  # a legacy game may have irregular timestamp text
+        return fact_id, None
+    return fact_id, (fact_id - before[0]) * 60 / minutes if minutes > 0 else None
+
+
+def _arrivals(connection, day, oldest):
+    days = min(HISTORY_DAYS, (day - datetime.fromisoformat(oldest).date()).days) if oldest else 0
+    received, earlier = connection.execute(
+        """SELECT coalesce(sum(accepted) FILTER (WHERE day=?), 0),
+                  coalesce(sum(accepted) FILTER (WHERE day<?), 0)
+           FROM ingest_tally WHERE day BETWEEN ? AND ?""",
+        (
+            day.isoformat(),
+            day.isoformat(),
+            (day - timedelta(days=max(0, days))).isoformat(),
+            day.isoformat(),
+        ),
+    ).fetchone()
+    return received, earlier / days if days > 0 else None
+
+
+def _measure(connection, day):
+    free = connection.execute("PRAGMA freelist_count").fetchone()[0]
+    page_size = connection.execute("PRAGMA page_size").fetchone()[0]
+    events = connection.execute("SELECT coalesce(max(rowid), 0) FROM events").fetchone()[0]
+    oldest = connection.execute(
+        "SELECT server_ts FROM events ORDER BY server_ts LIMIT 1"
+    ).fetchone()
+    newest = connection.execute(
+        "SELECT server_ts FROM events ORDER BY server_ts DESC LIMIT 1"
+    ).fetchone()
+    oldest = oldest[0] if oldest else None
+    newest = newest[0] if newest else None
+    facts, rate = _fact_rate(connection)
+    lag = {
+        module.SUMMARY.name: module.SUMMARY.behind(connection) for module in summaries.registered()
+    }
+    try:
+        received, per_day = _arrivals(connection, day, oldest)
+    except sqlite3.OperationalError as error:
+        # The number of tally groups depends on what clients send. Keep the index-only
+        # measurements if the tally alone spent this turn's budget.
+        if error.sqlite_errorcode != sqlite3.SQLITE_INTERRUPT:
+            raise
+        received, per_day = None, None
+    except ValueError:
+        received, per_day = None, None
+    return (
+        free,
+        free * page_size,
+        events,
+        facts,
+        received,
+        per_day,
+        oldest,
+        newest,
+        json.dumps(lag),
+        rate,
+    )
+
+
+def step(storage, game_id, now):
+    """Record the first sample of the UTC day, yielding the turn on lock contention."""
+    now = now.astimezone(UTC)
+    day = now.date()
+    registry = storage.root / "registry.sqlite3"
+    try:
+        with storage.connect(registry, timeout=BUSY_SECONDS) as connection:
+            if connection.execute(
+                "SELECT 1 FROM db_health WHERE game_id=? AND date=?", (game_id, day.isoformat())
+            ).fetchone():
+                return False
+        path = storage.game_path(game_id)
+        file_bytes, wal_bytes = _sizes(path)
+        if file_bytes is None:
+            return False
+        until = time.monotonic() + READ_SECONDS
+        with closing(
+            sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=BUSY_SECONDS)
+        ) as connection:
+            connection.set_progress_handler(lambda: time.monotonic() >= until, 1000)
+            connection.execute("BEGIN")
+            measured = _measure(connection, day)
+        with storage.connect(registry, timeout=BUSY_SECONDS) as connection:
+            return bool(
+                connection.execute(
+                    """INSERT INTO db_health
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                               (SELECT at FROM db_health_checkpoint WHERE game_id=?))
+                   ON CONFLICT(game_id, date) DO NOTHING""",
+                    (
+                        game_id,
+                        day.isoformat(),
+                        timestamp(now),
+                        file_bytes,
+                        wal_bytes,
+                        *measured,
+                        game_id,
+                    ),
+                ).rowcount
+            )
+    except sqlite3.OperationalError as error:
+        if not _busy(error) and error.sqlite_errorcode != sqlite3.SQLITE_INTERRUPT:
+            raise
+        return False
+    except sqlite3.IntegrityError as error:
+        if error.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
+            raise
+        # The game was deleted after it was measured.
+        return False
+
+
+def _growth(history):
+    if len(history) < 2:
+        return None
+    first, last = history[0], history[-1]
+    # One observation per UTC day. A first sample just before midnight should still
+    # count as a day, rather than projecting a few minutes of change across 24 hours.
+    days = (date.fromisoformat(last["date"]) - date.fromisoformat(first["date"])).days
+    return (last["bytes"] - first["bytes"]) / days
+
+
+def _memory():
+    try:
+        values = {}
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            key, _, value = line.partition(":")
+            if key in {"MemTotal", "MemAvailable"}:
+                values[key] = int(value.split()[0]) * 1024
+        return {"total_bytes": values["MemTotal"], "available_bytes": values["MemAvailable"]}
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+def _load():
+    try:
+        return os.getloadavg()
+    except (AttributeError, OSError):
+        return None
+
+
+def _worker(control, status, now):
+    state = materialize.worker_state(control, status, now)
+    active = state in ("running", "catching_up", "starting", "stopping")
+    job = status["job"] if active else None
+    started = status["job_started_at"] if job else None
+    return {
+        "state": state,
+        "job": job,
+        "game_id": status["game_id"] if job else None,
+        "job_age_seconds": max(0, (now - datetime.fromisoformat(started)).total_seconds())
+        if started
+        else None,
+    }
+
+
+def describe(storage, now=None):
+    """Read the latest measurements and warning thresholds without opening game databases."""
+    now = (now or datetime.now(UTC)).astimezone(UTC)
+    day = now.date()
+    cutoff = (day - timedelta(days=HISTORY_DAYS)).isoformat()
+    settings = storage.settings
+    registered = storage.list_games()
+    disk = shutil.disk_usage(storage.root)
+    enabled_summaries = {
+        module.SUMMARY.name for module in summaries.registered() if module.SUMMARY.enabled(settings)
+    }
+    warnings = []
+    if disk.free * 100 < disk.total * settings.warn_disk_percent:
+        warnings.append({"kind": "disk", "free_percent": 100 * disk.free / disk.total})
+    games = []
+    with storage.connect(storage.root / "registry.sqlite3") as connection:
+        control = materialize.read_control(connection)
+        status = connection.execute("SELECT * FROM analytics_worker_status WHERE id=1").fetchone()
+        checkpoints = dict(connection.execute("SELECT game_id, at FROM db_health_checkpoint"))
+        for game in registered:
+            game_id = game["id"]
+            rows = connection.execute(
+                "SELECT * FROM db_health WHERE game_id=? AND date<=? ORDER BY date DESC LIMIT ?",
+                (game_id, day.isoformat(), HISTORY_DAYS + 1),
+            ).fetchall()
+            file_bytes, wal_bytes = _sizes(storage.game_path(game_id))
+            snapshot = dict(rows[0]) if rows else None
+            history = [
+                {
+                    "date": row["date"],
+                    "measured_at": row["measured_at"],
+                    "bytes": row["file_bytes"] + row["wal_bytes"],
+                }
+                for row in reversed(rows)
+                if row["date"] >= cutoff
+            ]
+            if file_bytes is not None and wal_bytes > settings.warn_wal_mb * MIB:
+                warnings.append({"kind": "wal", "game_id": game_id, "bytes": wal_bytes})
+            if snapshot is not None:
+                rate = snapshot["facts_per_minute"]
+                lag = {
+                    name: {
+                        "facts": facts,
+                        "minutes": facts / rate if rate else None,
+                        "enabled": name in enabled_summaries,
+                    }
+                    for name, facts in json.loads(snapshot["summary_lag"]).items()
+                }
+                snapshot["summary_lag"] = lag
+                for name, item in lag.items():
+                    minutes = item["minutes"]
+                    if (
+                        item["enabled"]
+                        and minutes is not None
+                        and minutes > settings.warn_lag_minutes
+                    ):
+                        warnings.append(
+                            {"kind": "lag", "game_id": game_id, "summary": name, "minutes": minutes}
+                        )
+            games.append(
+                {
+                    "id": game_id,
+                    "name": game["name"],
+                    "platform": game["platform"],
+                    "file_bytes": file_bytes,
+                    "wal_bytes": wal_bytes if file_bytes is not None else None,
+                    "snapshot": snapshot,
+                    "history": history,
+                    "growth_bytes_per_day": _growth(history) if file_bytes is not None else None,
+                    "table_sizes": None,
+                    "last_full_checkpoint_at": checkpoints.get(game_id),
+                }
+            )
+    games.sort(
+        key=lambda game: (
+            -(game["file_bytes"] or 0) - (game["wal_bytes"] or 0),
+            game["name"].casefold(),
+            game["id"],
+        )
+    )
+    growth = sum(game["growth_bytes_per_day"] or 0 for game in games)
+    return {
+        "now": timestamp(now),
+        "disk": {
+            "free_bytes": disk.free,
+            "total_bytes": disk.total,
+            "days_until_full": disk.free / growth if growth > 0 else None,
+        },
+        "memory": _memory(),
+        "load": _load(),
+        "worker": _worker(control, status, now),
+        "games": games,
+        "warnings": warnings,
+    }

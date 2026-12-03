@@ -12,9 +12,16 @@ from itertools import groupby
 
 from fastapi import HTTPException
 
-from . import player_chips
+from . import activity, player_chips, player_lifetime, player_reads, readbudget
 from .conditions import numeric_value
-from .insights import MAX_FUNNEL_EVENTS, matches, read_source, where
+from .insights import (
+    MAX_FUNNEL_EVENTS,
+    matches,
+    read_source,
+    rollup_ready,
+    scope_events,
+    where,
+)
 from .journeys import _Reader
 from .models import timestamp
 from .stories import Labeler
@@ -160,17 +167,33 @@ def compare(storage, game_id, start, end, query, now=None):
         "outcome_before_group": 0,
     }
     filters = player_chips.apply_filters(storage, game_id, query["filters"])
+    if storage.settings.activity_rollup:
+        activity.refreshed(storage, game_id)
+    player_lifetime.refreshed(storage, game_id)
     history_filters = {key: filters[key] for key in ("environments", "exclude_environments")}
     with storage.connect(storage.game_path(game_id)) as connection:
         connection.execute("BEGIN")
         source = read_source(storage, connection)
         selected, selected_args = where(start, min(end, cutoff), filters, source=source)
         history, history_args = where("0001-01-01", cutoff, history_filters, source=source)
-        connection.execute(
-            f"""CREATE TEMP TABLE group_candidates AS SELECT DISTINCT {source.player} AS player
-                FROM {source.table} WHERE {selected} AND {source.identified} LIMIT ?""",
-            (*selected_args, MAX_PLAYERS + 1),
-        )
+        # The players active in the range: from the hourly rows when they are exact (the range's
+        # whole-hour end is rarely the cutoff), else a bounded read of the facts as ever.
+        last = min(end, cutoff)
+        if storage.settings.activity_rollup and rollup_ready(
+            connection, source, start, last, filters
+        ):
+            scoped = scope_events(connection, start, last, filters, source=source, rollup=True)
+            connection.execute(
+                f"""CREATE TEMP TABLE group_candidates AS
+                    SELECT DISTINCT player FROM {scoped} WHERE player IS NOT NULL LIMIT ?""",
+                (MAX_PLAYERS + 1,),
+            )
+        else:
+            connection.execute(
+                f"""CREATE TEMP TABLE group_candidates AS SELECT DISTINCT {source.player} AS player
+                    FROM {source.table} WHERE {selected} AND {source.identified} LIMIT ?""",
+                (*selected_args, MAX_PLAYERS + 1),
+            )
         counts["candidates"] = connection.execute(
             "SELECT count(*) FROM group_candidates"
         ).fetchone()[0]
@@ -178,14 +201,21 @@ def compare(storage, game_id, start, end, query, now=None):
             raise HTTPException(
                 400, "Too many players to compare. Choose fewer days or narrower filters."
             )
-        connection.execute(
-            f"""CREATE TEMP TABLE group_firsts AS
-                SELECT {source.player} AS player, min(client_ts) AS first_ts
-                FROM {source.table} WHERE {history} AND {source.identified}
-                  AND {source.player} IN (SELECT player FROM group_candidates)
-                GROUP BY {source.player}""",
-            history_args,
-        )
+        # The kept player rows (player_lifetime.py) give each candidate's first event without
+        # reading their history; the facts do when they can't.
+        if not (
+            source.players_kept
+            and player_reads.group_firsts(connection, source, cutoff, history_filters)
+        ):
+            connection.execute(
+                f"""CREATE TEMP TABLE group_firsts AS
+                    SELECT {source.player} AS player,
+                           {source.text(f"min({source.time})")} AS first_ts
+                    FROM {source.table} WHERE {history} AND {source.identified}
+                      AND {source.player} IN (SELECT player FROM group_candidates)
+                    GROUP BY {source.player}""",
+                history_args,
+            )
         exclusions["earlier_history"] = connection.execute(
             "SELECT count(*) FROM group_firsts WHERE first_ts<?", (start,)
         ).fetchone()[0]
@@ -197,11 +227,11 @@ def compare(storage, game_id, start, end, query, now=None):
                     ({selected}) AS selected
                 FROM {source.table} WHERE {recent} AND {source.identified}
                   AND {source.player} IN (SELECT player FROM group_firsts WHERE first_ts>=?)
-                ORDER BY player, client_ts, event_id LIMIT ?""",
+                ORDER BY player, {source.time}, event_id LIMIT ?""",
             (*selected_args, *recent_args, start, MAX_FUNNEL_EVENTS + 1),
         )
         read = 0
-        for player, stream in groupby(rows, key=lambda row: row["player"]):
+        for player, stream in groupby(readbudget.ticked(rows), key=lambda row: row["player"]):
             events = []
             for raw in stream:
                 read += 1

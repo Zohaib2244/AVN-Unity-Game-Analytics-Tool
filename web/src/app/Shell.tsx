@@ -35,6 +35,35 @@ function useActivity(): boolean {
   return shown;
 }
 
+function accountMenuKey(event: KeyboardEvent): void {
+  if (!(event.target instanceof HTMLElement)) return;
+  const account = event.target.closest('.acct');
+  const trigger = account?.querySelector<HTMLButtonElement>('.acct-btn');
+  if (!account || !trigger) return;
+  const items = () => [...account.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+  const { key } = event;
+  const arrow = key === 'ArrowUp' || key === 'ArrowDown';
+  if (event.target === trigger) {
+    const open = trigger.getAttribute('aria-expanded') === 'true';
+    if (arrow || (!open && (key === 'Enter' || key === ' '))) {
+      event.preventDefault();
+      if (!open) trigger.click();
+      requestAnimationFrame(() => items().at(key === 'ArrowUp' ? -1 : 0)?.focus());
+    }
+    return;
+  }
+  const options = items();
+  const index = options.indexOf(event.target as HTMLButtonElement);
+  if (index < 0) return;
+  if (key === 'Escape') trigger.focus();
+  if (arrow || key === 'Home' || key === 'End') {
+    event.preventDefault();
+    const next = key === 'Home' ? 0 : key === 'End' ? options.length - 1
+      : (index + (key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+    options[next]?.focus();
+  }
+}
+
 export function Shell({ children }: { children: ReactNode }): ReactElement {
   const { me, overview, workspace, chooseWorkspace, role, canManageGames, variantsOf } = useSession();
   const { game, section } = useCurrentGame();
@@ -83,6 +112,12 @@ export function Shell({ children }: { children: ReactNode }): ReactElement {
   const copyLink = useCallback(async () => { toast((await copyText(location.href)) ? 'Link copied. It opens this same page.' : 'Copy failed: your browser blocked clipboard access.'); }, [toast]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && sheet) {
+        event.preventDefault();
+        setSheet(false);
+        return;
+      }
+      accountMenuKey(event);
       const mod = event.ctrlKey || event.metaKey;
       if (mod && event.key.toLowerCase() === 'k') { event.preventDefault(); setPalette(true); }
       else if (mod && event.key === '/') { event.preventDefault(); setShortcuts(true); }
@@ -90,14 +125,16 @@ export function Shell({ children }: { children: ReactNode }): ReactElement {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [nutbot]);
+  }, [nutbot, sheet]);
 
-  const title = game ? (GAME_SECTIONS.find(([key]) => key === section)?.[2] ?? 'Overview') : ({ '/': 'Games', '/games': 'Games', '/games/new': 'Register game', '/team': 'Team', '/agent-access': 'Agent access', '/workspaces': 'Workspaces', '/status': 'Server status', '/settings': 'Settings' } as Record<string, string>)[pathname] || 'AVN Analytics';
+  const title = game ? (GAME_SECTIONS.find(([key]) => key === section)?.[2] ?? 'Overview') : ({ '/': 'Games', '/games': 'Games', '/games/new': 'Register game', '/team': 'Team', '/agent-access': 'Agent access', '/workspaces': 'Workspaces', '/status': 'Server status', '/usage': 'Usage', '/settings': 'Settings' } as Record<string, string>)[pathname] || 'AVN Analytics';
   useEffect(() => { document.title = `${game ? `${title} · ${game.name}` : title} · AVN Analytics`; }, [title, game]);
 
   const accountItems = useMemo(() => [
     ...(me.can_manage_team ? [{ id: '/workspaces', label: 'Workspaces', icon: 'grid' as IconName }, { id: '/team', label: 'Team', icon: 'team' as IconName }, { id: '/agent-access', label: 'Agent access', icon: 'key' as IconName }] : []),
-    { id: '/status', label: 'Server status', icon: 'pulse' as IconName }, { id: '/settings', label: 'Settings', icon: 'sliders' as IconName }, { id: 'theme', label: 'Light or dark theme', icon: 'eye' as IconName },
+    { id: '/status', label: 'Server status', icon: 'pulse' as IconName },
+    ...(me.can_manage_team ? [{ id: '/usage', label: 'Usage', icon: 'checklist' as IconName }] : []),
+    { id: '/settings', label: 'Settings', icon: 'sliders' as IconName }, { id: 'theme', label: 'Light or dark theme', icon: 'eye' as IconName },
   ], [me.can_manage_team]);
   const onAccount = (id: string) => (id === 'theme' ? toggleTheme() : navigate({ to: id }));
   const commands = useMemo<CommandItem[]>(() => [

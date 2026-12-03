@@ -506,3 +506,86 @@ def _first_difference(left, right, path=""):
             if a != b:
                 return _first_difference(a, b, f"{path}[{index}]")
     return f"{path or '.'} {left!r:.80} != {right!r:.80}"
+
+
+# The facts layout before integer times (analytics.py layout 1), as releases before it created it:
+# times as text, text-time indexes. Kept here to build databases written by those releases.
+LAYOUT_1_COLUMNS = (
+    "event_id, name, client_ts, server_ts, user_id, device_id, session_id, app_version, build,"
+    " country, platform, environment, params"
+)
+LAYOUT_1_VALUES = (
+    "{row}.event_id, {row}.name, {row}.client_ts, {row}.server_ts,"
+    " json_extract({row}.payload, '$.user_id'), json_extract({row}.payload, '$.device_id'),"
+    " json_extract({row}.payload, '$.session_id'), json_extract({row}.payload, '$.app_version'),"
+    " json_extract({row}.payload, '$.build'), json_extract({row}.payload, '$.country'),"
+    " json_extract({row}.payload, '$.platform'),"
+    " lower(json_extract({row}.payload, '$.environment')), json_extract({row}.payload, '$.params')"
+)
+LAYOUT_1 = f"""
+CREATE TABLE analytics_facts (
+    id INTEGER PRIMARY KEY,
+    event_id TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    client_ts TEXT NOT NULL,
+    server_ts TEXT NOT NULL,
+    user_id,
+    device_id,
+    player AS (coalesce(user_id, device_id)) VIRTUAL,
+    session_id,
+    app_version,
+    build,
+    country,
+    platform,
+    environment,
+    params
+);
+CREATE INDEX analytics_facts_time ON analytics_facts(client_ts);
+CREATE INDEX analytics_facts_player ON analytics_facts(player, client_ts, event_id);
+CREATE INDEX analytics_facts_session ON analytics_facts(session_id);
+CREATE TRIGGER analytics_facts_from_events AFTER INSERT ON events BEGIN
+    INSERT OR IGNORE INTO analytics_facts ({LAYOUT_1_COLUMNS})
+    VALUES ({LAYOUT_1_VALUES.format(row="new")});
+END;
+"""
+
+
+def to_layout_1(storage, game_id):
+    """Turn the game's facts into ready layout-1 facts, as an older release would have left them
+    (the derived totals then rebuild on their next refresh, as after any facts rebuild)."""
+    from avn_analytics import analytics
+
+    with storage.connect(storage.game_path(game_id)) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        for name in ("analytics_facts_from_events", "analytics_facts_irregular"):
+            connection.execute(f"DROP TRIGGER IF EXISTS {name}")
+        connection.execute("DROP TABLE analytics_facts")
+        for statement in analytics._statements(LAYOUT_1):
+            connection.execute(statement)
+        connection.execute(
+            f"INSERT INTO analytics_facts ({LAYOUT_1_COLUMNS})"
+            f" SELECT {LAYOUT_1_VALUES.format(row='events')} FROM events ORDER BY rowid"
+        )
+        connection.execute(
+            "DELETE FROM analytics_meta WHERE key IN ('layout', 'irregular_times')"
+            " OR key LIKE 'next%'"
+        )
+        connection.execute("UPDATE analytics_meta SET value='1' WHERE key='schema_version'")
+        connection.execute("UPDATE analytics_meta SET value='1' WHERE key='ready'")
+
+
+def migrate(storage, game_id, between=None, **limits):
+    """Run analytics.step until the facts are ready and no migration is left; between(n) runs
+    before each step. Returns how many steps it took."""
+    from avn_analytics import analytics
+
+    steps = 0
+    while True:
+        with storage.connect(storage.game_path(game_id)) as connection:
+            if not analytics.pending(connection):
+                return steps
+        if between:
+            between(steps)
+        with storage.connect(storage.game_path(game_id)) as connection:
+            analytics.step(connection, **limits)
+        steps += 1

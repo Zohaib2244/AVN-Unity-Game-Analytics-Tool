@@ -10,7 +10,7 @@ import json
 import threading
 import time
 
-from . import readbudget
+from . import readbudget, usage
 
 
 class ReadCache:
@@ -46,6 +46,7 @@ class ReadCache:
         with self._lock:
             hit = fresh()
             if hit:
+                usage.mark("cache")
                 return hit[1]
             building = self._building.setdefault(key, threading.Lock())
         while not building.acquire(timeout=0.1):
@@ -55,6 +56,7 @@ class ReadCache:
             with self._lock:
                 hit = fresh()
             if hit:
+                usage.mark("cache")
                 return hit[1]
             try:
                 value = compute()

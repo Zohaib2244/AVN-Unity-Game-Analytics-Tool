@@ -48,8 +48,9 @@ def _version(day, days):
 
 
 class _Player:
-    def __init__(self, rng, days):
+    def __init__(self, rng, days, lifecycle=False):
         self.rng = rng
+        self.lifecycle = lifecycle
         self.device = f"{rng.getrandbits(128):032x}"
         self.country = rng.choice(COUNTRIES)
         self.environment = "production" if rng.random() > 0.05 else "development"
@@ -142,6 +143,8 @@ class _Player:
                 "HIGHEST_LEVEL": self.level,
             },
         )
+        if self.sessions == 1 and self.lifecycle:
+            emit("first_open", {})
         if self.sessions == 1:
             emit(
                 "ATTRIBUTION_ANALYSIS",
@@ -284,6 +287,8 @@ class _Player:
                     },
                 )
             playing = rng.random() < 0.82
+        if self.lifecycle and rng.random() < 0.04:
+            emit("IAP_ANALYSIS", {"STATE": "Purchased", "PRODUCT": "coins"})
         emit("APP_ANALYSIS", {"STATE": "Background", "CAUSE": "Player"})
         began = events[0]["client_ts"]
         emit(
@@ -297,12 +302,15 @@ class _Player:
         return context, events
 
 
-def generate(target_events, seed=1, days=60, batch_size=500):
-    """Yield (country, batch) pairs in the SDK's request form, until about target_events."""
+def generate(target_events, seed=1, days=60, batch_size=500, lifecycle=False):
+    """Yield (country, batch) pairs in the SDK's request form, until about target_events.
+
+    lifecycle adds what the player readers need and the plain game leaves out: each player's
+    first_open and some purchases."""
     rng = random.Random(seed)
     produced = 0
     while produced < target_events:
-        player = _Player(rng, days)
+        player = _Player(rng, days, lifecycle)
         for day in player.sessions_planned():
             context, events = player.session(day)
             produced += len(events)

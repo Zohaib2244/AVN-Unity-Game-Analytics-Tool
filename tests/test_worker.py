@@ -207,7 +207,7 @@ def test_only_one_worker_works_at_a_time(storage, monkeypatch):
     assert second.tick() is True and _progress(storage, game_id)["done"] > done
 
 
-def test_a_game_leased_by_another_worker_is_left_alone_until_the_lease_ends(storage, monkeypatch):
+def test_a_retired_view_lease_does_not_block_worker_catch_up(storage, monkeypatch):
     monkeypatch.setattr(materialize, "SLICE_SECONDS", 0)
     game_id = _older_game(storage, events=800, seed=9)
     until = datetime.now(UTC) + timedelta(seconds=30)
@@ -218,11 +218,16 @@ def test_a_game_leased_by_another_worker_is_left_alone_until_the_lease_ends(stor
             [("lease_owner", "elsewhere"), ("lease_until", until.isoformat())],
         )
     worker = materialize.Worker(storage, identity="here")
-    assert worker.tick() is False and _progress(storage, game_id)["done"] == 0
-    worker.clock = lambda: until + timedelta(seconds=1)
     assert worker.tick() is True and _progress(storage, game_id)["done"] > 0
     with storage.connect(storage.game_path(game_id)) as connection:
-        assert analytics.read_meta(connection)["lease_owner"] is None  # released after the step
+        assert analytics.read_meta(connection)["lease_owner"] == "elsewhere"
+    for _ in range(40):
+        if not worker.tick():
+            break
+    with storage.connect(storage.game_path(game_id)) as connection:
+        assert analytics.facts_ready(connection)
+        meta = analytics.read_meta(connection)
+        assert "lease_owner" not in meta and "lease_until" not in meta
 
 
 def test_a_failing_game_is_reported_and_retried_while_the_others_carry_on(storage, monkeypatch):

@@ -16,7 +16,7 @@ Money in the store is reported per currency and never converted. Everything here
 from collections import defaultdict
 from statistics import median
 
-from . import insights
+from . import activity, event_days, insights
 from .ads import _absent, _choice, _money, _ratio
 
 ECONOMY_EVENT = "ECONOMY_ANALYSIS"
@@ -40,17 +40,18 @@ KINDS = {
 }
 
 
-def scoped(connection, source, start, end, filters, name, table, columns):
+def scoped(connection, source, start, end, filters, name, table, columns, extra=()):
     """The range's events called `name` as a temporary table of plain columns.
 
-    `columns` maps a column to (parameter, kind) with kind text, int or real. Every table also has
-    client_ts, day, player and session_id. Returns how many events it holds.
+    `columns` maps a column to (parameter, kind) with kind text, int or real; `extra` lists more
+    `expression AS column` select items. Every table also has client_ts, day, player and
+    session_id. Returns how many events it holds.
     """
     condition, args = insights.where(start, end, filters, source=source)
     chosen = "".join(
         f", {KINDS[kind].format(p=source.param(key))} AS {alias}"
         for alias, (key, kind) in columns.items()
-    )
+    ) + "".join(f", {item}" for item in extra)
     connection.execute(f"DROP TABLE IF EXISTS temp.{table}")
     connection.execute(
         f"""CREATE TEMP TABLE {table} AS
@@ -59,6 +60,18 @@ def scoped(connection, source, start, end, filters, name, table, columns):
             FROM {source.table} WHERE name=? AND {condition}""",
         [name, *args],
     )
+    return connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+
+def kept(storage, connection, source, start, end, filters, name, table, select):
+    """temp.<table> from the kept per-player-day rows (event_days.py) of the events called
+    `name`, as `select` (the item list over their columns, which has an `events` weight and
+    `player`), when they answer exactly; else False and the caller reads the facts. Returns
+    how many rows it holds."""
+    if not event_days.scoped(storage, connection, source, start, end, filters, [name]):
+        return False
+    connection.execute(f"DROP TABLE IF EXISTS temp.{table}")
+    connection.execute(f"CREATE TEMP TABLE {table} AS SELECT {select} FROM temp.day_events")
     return connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
 
 
@@ -191,29 +204,55 @@ def _currencies(connection, source, start, end, filters, band):
     }
 
 
-def _powerups(connection, source, start, end, filters):
-    columns = {
-        "state": ("STATE", "text"),
-        "powerup": ("POWERUP", "text"),
-        "source": ("SOURCE", "text"),
-        "trig": ("TRIGGER", "text"),
-        "amount": ("AMOUNT", "real"),
-    }
-    if not scoped(connection, source, start, end, filters, POWERUP_EVENT, "powerups", columns):
+def _powerups(storage, connection, source, start, end, filters):
+    # Each row stands for `events` events and `units` of power-ups (an event with no AMOUNT counts
+    # as one): the kept per-player-day rows, or one event.
+    found = kept(
+        storage,
+        connection,
+        source,
+        start,
+        end,
+        filters,
+        POWERUP_EVENT,
+        "powerups",
+        "player, state, powerup, source, trig, events,"
+        " coalesce(amount, 0) + (events - amount_n) AS units",
+    )
+    if found is False:
+        columns = {
+            "state": ("STATE", "text"),
+            "powerup": ("POWERUP", "text"),
+            "source": ("SOURCE", "text"),
+            "trig": ("TRIGGER", "text"),
+        }
+        amount = f"CAST({source.param('AMOUNT')} AS REAL)"
+        found = scoped(
+            connection,
+            source,
+            start,
+            end,
+            filters,
+            POWERUP_EVENT,
+            "powerups",
+            columns,
+            ("1 AS events", f"coalesce({amount}, 1) AS units"),
+        )
+    if not found:
         return {
             **_absent("power-up events", "POWERUP_ANALYSIS"),
             "powerups": [],
         }
     rows = connection.execute(
         """SELECT coalesce(powerup, 'unknown') AS powerup, state,
-                  count(*) AS events, count(DISTINCT player) AS players,
-                  sum(coalesce(amount, 1)) AS amount
+                  sum(events) AS events, count(DISTINCT player) AS players,
+                  sum(units) AS amount
            FROM powerups WHERE state IN ('Obtained', 'Used') GROUP BY 1, 2"""
     ).fetchall()
     breakdown = connection.execute(
         """SELECT coalesce(powerup, 'unknown') AS powerup, state,
                   coalesce(CASE WHEN state='Obtained' THEN source ELSE trig END,
-                           'unspecified') AS how, sum(coalesce(amount, 1)) AS amount
+                           'unspecified') AS how, sum(units) AS amount
            FROM powerups WHERE state IN ('Obtained', 'Used') GROUP BY 1, 2, 3
            ORDER BY amount DESC, how"""
     ).fetchall()
@@ -243,17 +282,42 @@ def _powerups(connection, source, start, end, filters):
                 },
             }
         result.append(entry)
-    result.sort(key=lambda e: (-(e["obtained"]["events"] + e["used"]["events"]), e["powerup"]))
+    # POWERUP can be sent as 1 and as "1": compare the text, never an int with a str.
+    result.sort(key=lambda e: (-(e["obtained"]["events"] + e["used"]["events"]), str(e["powerup"])))
     return {"available": True, "powerups": result}
 
 
-def _with_and_without(connection, source, start, end, filters):
+def _with_and_without(storage, connection, source, start, end, filters):
     """Completed share of level results by whether power-ups were used in the attempt."""
-    columns = {"state": ("STATE", "text"), "used": ("POWERUPS_USED", "int")}
-    scoped(connection, source, start, end, filters, LEVEL_EVENT, "level_results", columns)
+    if (
+        kept(
+            storage,
+            connection,
+            source,
+            start,
+            end,
+            filters,
+            LEVEL_EVENT,
+            "level_results",
+            "state, CAST(powerups_used AS INTEGER) AS used, events",
+        )
+        is False
+    ):
+        columns = {"state": ("STATE", "text"), "used": ("POWERUPS_USED", "int")}
+        scoped(
+            connection,
+            source,
+            start,
+            end,
+            filters,
+            LEVEL_EVENT,
+            "level_results",
+            columns,
+            ("1 AS events",),
+        )
     rows = connection.execute(
-        """SELECT used > 0 AS with_powerups, count(*) AS results,
-                  count(*) FILTER (WHERE state='Completed') AS completed
+        """SELECT used > 0 AS with_powerups, sum(events) AS results,
+                  coalesce(sum(events) FILTER (WHERE state='Completed'), 0) AS completed
            FROM level_results WHERE state IN ('Completed', 'Failed') AND used IS NOT NULL
            GROUP BY 1"""
     ).fetchall()
@@ -297,12 +361,14 @@ def economy(storage, game_id, start, end, filters, view=None, band=None):
     if not 1 <= band <= MAX_BAND:
         raise ValueError(f"band is a whole number of levels from 1 to {MAX_BAND}.")
     storage.get_game(game_id)
+    if view != "currency":
+        event_days.refreshed(storage, game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
         source = insights.read_source(storage, connection)
         if view == "currency":
             return _currencies(connection, source, start, end, filters, band)
-        powerups = _powerups(connection, source, start, end, filters)
-        completion = _with_and_without(connection, source, start, end, filters)
+        powerups = _powerups(storage, connection, source, start, end, filters)
+        completion = _with_and_without(storage, connection, source, start, end, filters)
     if not powerups["available"] and not completion["available"]:
         return _absent("power-up events", "POWERUP_ANALYSIS or POWERUPS_USED on level results")
     return {
@@ -495,22 +561,39 @@ def _screens(connection, source, start, end, filters, limit, active):
     return {"available": True, "screens": result}
 
 
-def _purchases(connection, source, start, end, filters, limit):
-    columns = {
-        "state": ("STATE", "text"),
-        "product": ("PRODUCT", "text"),
-        "price": ("PRICE", "real"),
-        "currency": ("PRICE_CURRENCY", "text"),
-        "reason": ("REASON", "text"),
-    }
-    if not scoped(connection, source, start, end, filters, IAP_EVENT, "iap", columns):
+def _purchases(storage, connection, source, start, end, filters, limit):
+    # Each iap row stands for `events` events and `price` is their sum (the kept per-player-day
+    # rows) or the one event's price.
+    found = kept(
+        storage,
+        connection,
+        source,
+        start,
+        end,
+        filters,
+        IAP_EVENT,
+        "iap",
+        "player, state, product, price, price_currency AS currency, reason, events",
+    )
+    if found is False:
+        columns = {
+            "state": ("STATE", "text"),
+            "product": ("PRODUCT", "text"),
+            "price": ("PRICE", "real"),
+            "currency": ("PRICE_CURRENCY", "text"),
+            "reason": ("REASON", "text"),
+        }
+        found = scoped(
+            connection, source, start, end, filters, IAP_EVENT, "iap", columns, ("1 AS events",)
+        )
+    if not found:
         return _absent("purchase events", "IAP_ANALYSIS")
     rows = connection.execute(
         """SELECT coalesce(product, 'unknown') AS product,
-                  count(*) FILTER (WHERE state='Clicked') AS clicks,
-                  count(*) FILTER (WHERE state='Purchased') AS purchases,
-                  count(*) FILTER (WHERE state='Failed') AS failures,
-                  count(*) FILTER (WHERE state='SubActivated') AS subscriptions,
+                  coalesce(sum(events) FILTER (WHERE state='Clicked'), 0) AS clicks,
+                  coalesce(sum(events) FILTER (WHERE state='Purchased'), 0) AS purchases,
+                  coalesce(sum(events) FILTER (WHERE state='Failed'), 0) AS failures,
+                  coalesce(sum(events) FILTER (WHERE state='SubActivated'), 0) AS subscriptions,
                   count(DISTINCT CASE WHEN state='Clicked' THEN player END) AS clicking,
                   count(DISTINCT CASE WHEN state='Purchased' THEN player END) AS buyers
            FROM iap GROUP BY 1
@@ -528,13 +611,13 @@ def _purchases(connection, source, start, end, filters, limit):
     reasons = _by(
         (row[0], (row[1], row[2]))
         for row in connection.execute(
-            "SELECT coalesce(product, 'unknown'), coalesce(reason, 'unspecified'), count(*) "
+            "SELECT coalesce(product, 'unknown'), coalesce(reason, 'unspecified'), sum(events) "
             "FROM iap WHERE state='Failed' GROUP BY 1, 2 ORDER BY 3 DESC, 2"
         )
     )
     counts = connection.execute(
-        "SELECT count(*) FILTER (WHERE state='Clicked'), count(*) FILTER (WHERE state='Purchased')"
-        " FROM iap"
+        "SELECT coalesce(sum(events) FILTER (WHERE state='Clicked'), 0),"
+        " coalesce(sum(events) FILTER (WHERE state='Purchased'), 0) FROM iap"
     ).fetchone()
     result = {
         "available": True,
@@ -569,14 +652,18 @@ def store(storage, game_id, start, end, filters, limit=15):
     """How players use the store screens and what they buy, per screen and per product."""
     limit = _limit(limit)
     storage.get_game(game_id)
+    event_days.refreshed(storage, game_id)
+    if storage.settings.activity_rollup:
+        activity.refreshed(storage, game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
         source = insights.read_source(storage, connection)
-        condition, args = insights.where(start, end, filters, source=source)
-        active = connection.execute(
-            f"SELECT count(DISTINCT {source.player}) FROM {source.table} WHERE {condition}", args
-        ).fetchone()[0]
+        # Anyone with an event in the range: from the hourly rows when they are exact.
+        table = insights.scope_events(
+            connection, start, end, filters, table="store_active", source=source, rollup=True
+        )
+        active = connection.execute(f"SELECT count(DISTINCT player) FROM {table}").fetchone()[0]
         screens = _screens(connection, source, start, end, filters, limit, active)
-        purchases = _purchases(connection, source, start, end, filters, limit)
+        purchases = _purchases(storage, connection, source, start, end, filters, limit)
     if not screens["available"] and not purchases["available"]:
         return _absent("screen or purchase events", "SCREEN_ANALYSIS or IAP_ANALYSIS")
     return {

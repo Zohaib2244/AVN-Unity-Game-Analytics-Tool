@@ -1,5 +1,5 @@
 """The Sessions page: how long sessions are, how they end, why players left and whether the numbers
-can be trusted. Every session comes from session_state.py; nothing here is stored.
+can be trusted. Use kept session lengths and closure inputs when the range covers the whole session.
 
 A session belongs to the day it started. Events are read a day beyond each end of the range, so a
 session that crosses the edge is whole, and is counted only if it began inside.
@@ -10,12 +10,14 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from statistics import median
 
-from . import session_state
+from . import activity, analytics, readbudget, session_state, summaries, usage
 from .insights import (
     EXCLUDE_FIELDS,
     FILTER_FIELDS,
     LEGACY,
     read_source,
+    rolled,
+    rollup_through,
     version_key,
     where,
 )
@@ -69,25 +71,77 @@ class _Session:
         self.end_delays = []
 
 
-def _read(connection, source, start, end, filters):
-    """Every session touching the range, whole, and the Launch events inside the range."""
-    first, last = (
+def _edges(start, end):
+    return (
         timestamp(datetime.fromisoformat(start) - EDGE),
         timestamp(datetime.fromisoformat(end) + EDGE),
     )
+
+
+def _kept_sessions(connection, source, first, last, filters, through):
+    """The session rows that fully cover the selected facts, with no newer facts to replay."""
+    condition, args = where(first, last, filters, source=rolled(source))
+    connection.execute(
+        f"""CREATE TEMP TABLE covered_sessions AS
+            WITH selected AS (
+                SELECT session_id AS covered_id, min(player) AS covered_player,
+                       min(first_ts) AS covered_first, max(last_ts) AS covered_last,
+                       sum(events) AS selected_events
+                FROM activity_hours
+                WHERE {condition} AND player IS NOT NULL AND session_id IS NOT NULL
+                GROUP BY session_id
+                -- A session split between players (a login part-way) is replayed: the kept
+                -- row belongs to one player, so its counts can't stand for both.
+                HAVING count(DISTINCT player) = 1
+                   AND sum(CASE WHEN name='session_start' THEN events ELSE 0 END) <= 1
+                   AND sum(CASE WHEN name='session_end' THEN events ELSE 0 END) <= 1
+            )
+            SELECT covered_id,
+                   {analytics.encode_sql("covered_first")} AS covered_first,
+                   {analytics.encode_sql("covered_last")} AS covered_last, a.seconds, a.has_end,
+                   a.end_reason, a.ended_last, a.received, a.timeout
+            FROM selected JOIN activity_sessions AS a
+              ON a.session_id=covered_id AND a.player=covered_player
+             AND a.events=selected_events
+            WHERE NOT EXISTS (
+                SELECT 1 FROM analytics_facts WHERE session_id=covered_id AND id > ?
+            )""",
+        (*args, through),
+    )
+    connection.execute(
+        "CREATE UNIQUE INDEX temp.covered_session_id ON covered_sessions(covered_id)"
+    )
+    return {row[0]: tuple(row)[3:] for row in connection.execute("SELECT * FROM covered_sessions")}
+
+
+def _read(connection, source, start, end, filters, through=None):
+    """Replay partial or changed sessions, and read the detail fields of complete sessions."""
+    first, last = _edges(start, end)
     condition, args = where(first, last, filters, source=source)
     sessions, launches = defaultdict(_Session), []
     dimensions = source.dimensions
+    kept = _kept_sessions(connection, source, first, last, filters, through) if through else {}
+    join = extra = ordering = ""
+    if kept:
+        join = f"LEFT JOIN covered_sessions ON covered_id={source.session}"
+        # The original replay visits facts in time/index order. Keep the first and last rows
+        # for the session order and the last version/platform, plus every report detail event.
+        extra = (
+            f"AND (covered_id IS NULL OR name IN ({WATCHED_SQL}) "
+            f"OR {source.time} IN (covered_first, covered_last))"
+        )
+        ordering = f"ORDER BY {source.time}, id"
     rows = connection.execute(
         f"""SELECT {source.session} AS session_id, {source.player} AS player, name, client_ts,
                    server_ts, {source.param("seq")} AS seq,
                    CASE WHEN name IN ({WATCHED_SQL}) THEN {source.params} END AS params,
                    {dimensions["app_version"]} AS app_version,
                    {dimensions["platform"]} AS platform
-            FROM {source.table} WHERE {condition} AND {source.identified}""",
+            FROM {source.table} {join} WHERE {condition} AND {source.identified}
+            {extra} {ordering}""",
         args,
     )
-    for row in rows:
+    for row in readbudget.ticked(rows):
         name, client_ts, server_ts = row["name"], row["client_ts"], row["server_ts"]
         if row["session_id"] is None:
             continue
@@ -101,14 +155,29 @@ def _read(connection, source, start, end, filters):
             params = json.loads(row["params"] or "{}")
             if params.get("STATE") == "Launch" and params.get("PREV_EXIT") == "Background":
                 launches.append(params)
-    return sessions, launches
+    return sessions, launches, kept
+
+
+def _outcome(session, kept, now):
+    result = session.state.summary(now)
+    if kept:
+        seconds, *inputs = kept
+        status, closed_by, reason, in_progress = session_state.outcome(*inputs, now)
+        result.update(
+            status=status,
+            closed_by=closed_by,
+            end_reason=reason,
+            in_progress=in_progress,
+            seconds=round(seconds, 1),
+        )
+    return result
 
 
 def _previous_runs(launches):
     """Launches after the app ended in the background: why, and with which ad open."""
     rows = {}
     formats = Counter()
-    for params in launches:
+    for params in readbudget.ticked(launches):
         reason = params.get("PREV_EXIT_REASON") or "Unknown"
         importance = params.get("PREV_EXIT_IMPORTANCE") or None
         # "None" is an answer: no ad was open. Absent is an older app that can't say.
@@ -163,20 +232,29 @@ def _tally(connection, start, end, filters):
     return [dict(row) for row in rows if _keeps(filters or {}, row["platform"], row["app_version"])]
 
 
-def _delivery(connection, start, end, filters, tally):
+def _delivery(connection, source, start, end, filters, tally):
     """Events per delivery path, and how late a session_end arrived on it."""
-    condition, args = where(start, end, filters, source=LEGACY)
+    condition, args = where(start, end, filters, source=source)
+    # Delivery is absent from both facts layouts. Apply the range, filters and end-only
+    # restriction to facts first, then look up just that envelope field by event ID.
+    delivery = LEGACY.envelope("delivery")
+    if source.facts:
+        delivery = f"(SELECT {delivery} FROM events WHERE events.event_id=analytics_facts.event_id)"
     delays = defaultdict(list)
     events = Counter()
     only_ends = "AND name='session_end'" if tally is not None else ""
-    for row in connection.execute(
-        f"""SELECT json_extract(payload, '$.delivery') AS delivery, name, client_ts, server_ts
-            FROM events WHERE {condition} {only_ends}""",
+    rows = connection.execute(
+        f"""SELECT {delivery} AS delivery, name, {source.time} AS client_time,
+                   {source.server_time} AS server_time
+            FROM {source.table} WHERE {condition} {only_ends}""",
         args,
-    ):
+    )
+    for row in readbudget.ticked(rows):
         if row["delivery"]:
             if row["name"] == "session_end":
-                delays[row["delivery"]].append(seconds_between(row["client_ts"], row["server_ts"]))
+                delays[row["delivery"]].append(
+                    seconds_between(row["client_time"], row["server_time"])
+                )
             if tally is None:
                 events[row["delivery"]] += 1
     for row in tally or []:
@@ -228,13 +306,29 @@ def _quality(chosen, outcomes, tally):
 def report(storage, game_id, start, end, filters, timezone_offset_minutes=0):
     storage.get_game(game_id)
     now = session_state.clock()
-    with storage.connect(storage.game_path(game_id)) as connection:
-        source = read_source(storage, connection)
-        sessions, launches = _read(connection, source, start, end, filters)
-        chosen = [item for item in sessions.values() if start <= item.state.started_at < end]
+    with (
+        storage.connect(storage.game_path(game_id)) as connection,
+        summaries.reading(connection, lambda: read_source(storage, connection)) as source,
+    ):
+        first, last = _edges(start, end)
+        through = (
+            rollup_through(connection, source, first, last, filters)
+            if source.integer_times and activity.SUMMARY.enabled(storage.settings)
+            else None
+        )
+        sessions, launches, kept = _read(connection, source, start, end, filters, through)
+        usage.mark("summary" if kept else "facts" if source.facts else "raw")
+        chosen_ids = [
+            key
+            for key, item in readbudget.ticked(sessions.items())
+            if start <= item.state.started_at < end
+        ]
         tally = _tally(connection, start, end, filters)
-        delivery = _delivery(connection, start, end, filters, tally)
-    outcomes = [item.state.summary(now) for item in chosen]
+        delivery = _delivery(connection, source, start, end, filters, tally)
+    chosen = [sessions[key] for key in chosen_ids]
+    outcomes = [
+        _outcome(sessions[key], kept.get(key), now) for key in readbudget.ticked(chosen_ids)
+    ]
     finished = [item for item in outcomes if item["status"] == "closed"]
     lengths = [item["seconds"] for item in finished]
     offset = timedelta(minutes=timezone_offset_minutes)

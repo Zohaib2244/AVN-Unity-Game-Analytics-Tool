@@ -5,10 +5,8 @@ inside a web request, so its memory and CPU have their own limits and a slow reb
 up the dashboards or ingest. Ingest keeps storing events (and their facts) whatever it does.
 
 What it does, one bounded piece at a time, game after game: copy and check older events' facts
-(analytics.step), check now and then that every event has facts (analytics.audit), and keep the
-prepared answers fresh (views.py). Between pieces it re-reads its control, so a Stop is noticed
-within about a second, and it holds a per-game lease while working on a game, so two workers
-never work on the same game.
+(analytics.step), audit facts, and maintain the derived summaries. Between pieces it re-reads
+its control so a Stop takes effect at the next cancellation check.
 
 Control and status live in the registry database:
 
@@ -32,17 +30,17 @@ import sqlite3
 import sys
 import threading
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
-from . import activity, analytics, event_stats
+from . import analytics, summaries
 from .models import timestamp
+from .walguard import Guard
 
 logger = logging.getLogger("avn_analytics.worker")
 
 UNAVAILABLE_SECONDS = 15  # a heartbeat older than this: the worker is not running
 POLL_SECONDS = 1.0  # how often an idle worker looks at its control and for new work
 HEARTBEAT_SECONDS = 2.0
-LEASE_SECONDS = 60
 SLICE_SECONDS = 0.5  # the longest piece of work between two looks at the control
 AUDIT_SECONDS = 600  # how often each game's facts are counted against its events
 PENDING_SECONDS = 5.0  # how often the backlog summary is recomputed
@@ -65,6 +63,7 @@ CREATE TABLE IF NOT EXISTS analytics_worker_status (
     observed TEXT NOT NULL,
     game_id TEXT,
     job TEXT,
+    job_started_at TEXT,
     pending TEXT NOT NULL DEFAULT '{}',
     last_success_at TEXT,
     errors TEXT NOT NULL DEFAULT '{}'
@@ -75,6 +74,11 @@ CREATE TABLE IF NOT EXISTS analytics_worker_status (
 def install_control(connection, enabled):
     """Create the control tables; a new installation starts as `enabled` says (only once)."""
     connection.executescript(CONTROL_SCHEMA)
+    connection.execute("BEGIN IMMEDIATE")
+    if "job_started_at" not in {
+        row[1] for row in connection.execute("PRAGMA table_info(analytics_worker_status)")
+    }:
+        connection.execute("ALTER TABLE analytics_worker_status ADD COLUMN job_started_at TEXT")
     connection.execute(
         "INSERT OR IGNORE INTO analytics_worker_control (id, desired, revision, changed_at,"
         " changed_by) VALUES (1, ?, 1, ?, 'installation default')",
@@ -112,28 +116,29 @@ def _age(stamp, now):
     return max(0.0, (now - datetime.fromisoformat(stamp)).total_seconds())
 
 
-def describe(storage, now=None):
-    """What the website shows an admin: the requested state, the worker's, and its work."""
-    now = now or datetime.now(UTC)
-    with storage.connect(storage.root / "registry.sqlite3") as connection:
-        control = read_control(connection)
-        row = connection.execute("SELECT * FROM analytics_worker_status WHERE id=1").fetchone()
-    status = dict(row) if row else None
+def worker_state(control, status, now):
     heartbeat = _age(status["heartbeat_at"], now) if status else None
     alive = heartbeat is not None and heartbeat <= UNAVAILABLE_SECONDS
     if status and status["observed"] == "exited":
         alive = False
     if not alive:
-        state = "unavailable"
-    elif control["desired"] == "stopped":
+        return "unavailable"
+    if control["desired"] == "stopped":
         acknowledged = status["acknowledged_revision"] >= control["revision"]
-        state = "stopped" if acknowledged and status["observed"] == "stopped" else "stopping"
-    elif status["acknowledged_revision"] < control["revision"] or status["observed"] == "starting":
-        state = "starting"
-    elif status["observed"] == "catching_up":
-        state = "catching_up"
-    else:
-        state = "running"
+        return "stopped" if acknowledged and status["observed"] == "stopped" else "stopping"
+    if status["acknowledged_revision"] < control["revision"] or status["observed"] == "starting":
+        return "starting"
+    return "catching_up" if status["observed"] == "catching_up" else "running"
+
+
+def describe(storage, now=None):
+    """What the website shows an admin: the requested state, the worker's, and its work."""
+    now = now or datetime.now(UTC)
+    with storage.connect(storage.root / "registry.sqlite3") as connection:
+        control = read_control(connection)
+        status = connection.execute("SELECT * FROM analytics_worker_status WHERE id=1").fetchone()
+    heartbeat = _age(status["heartbeat_at"], now) if status else None
+    state = worker_state(control, status, now)
     names = {game["id"]: game["name"] for game in storage.list_games()}
     # A game's problem stays shown until that game's work succeeds again, whatever the others do.
     errors = sorted(
@@ -150,7 +155,7 @@ def describe(storage, now=None):
         if not path.exists():
             continue
         with storage.connect(path) as connection:
-            games.append({"id": game_id, "name": name, **game_backlog(storage, connection, now)})
+            games.append({"id": game_id, "name": name, "facts": analytics.progress(connection)})
     return {
         "desired": control["desired"],
         "revision": control["revision"],
@@ -172,22 +177,74 @@ def describe(storage, now=None):
         "last_success_at": status["last_success_at"] if status else None,
         "error": errors[0] if errors else None,
         "errors": errors,
-        "pending": json.loads(status["pending"]) if status else {},
+        "pending": {
+            key: value
+            for key, value in (json.loads(status["pending"]) if status else {}).items()
+            if key in ("waiting", "facts_remaining")
+        },
         "games": games,
         "read_mode": storage.settings.analytics_read_mode,
-        "freshness_seconds": storage.settings.analytics_freshness_seconds,
     }
 
 
-def game_backlog(storage, connection, now=None):
-    """One game's derived-data state: facts progress, and what is waiting to be processed."""
-    from . import views
+# Drop children before their parents so foreign-key cascades cannot delete an entire view.
+_RETIRED_TABLES = (
+    "analytics_level_groups",
+    "analytics_level_players",
+    "analytics_level_staging",
+    "analytics_group_tokens",
+    "analytics_parts",
+    "analytics_queue",
+    "analytics_views",
+)
+_RETIRE_SECONDS = 0.1
+_RETIRE_CHILD_ROWS = 5000
+_RETIRE_VIEW_ROWS = 32
 
-    now = now or datetime.now(UTC)
-    state = analytics.progress(connection)
-    backlog = {"facts": state}
-    backlog.update(views.backlog(storage, connection, now))
-    return backlog
+
+def retire_views_step(connection):
+    """Spend an idle turn draining retired views, committing after each bounded batch."""
+    tables = {
+        row[0] for row in connection.execute("SELECT name FROM sqlite_schema WHERE type='table'")
+    }
+    invalid = "answer IS NOT NULL OR stage IS NOT NULL OR fingerprint IS NOT NULL"
+    if (
+        "analytics_views" in tables
+        and connection.execute(f"SELECT 1 FROM analytics_views WHERE {invalid} LIMIT 1").fetchone()
+    ):
+        # A rollback must rebuild from the source before it can publish any answer again.
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                f"UPDATE analytics_views SET answer=NULL, stage=NULL, fingerprint=NULL "
+                f"WHERE {invalid}"
+            )
+        return True
+
+    deadline = time.monotonic() + _RETIRE_SECONDS
+    for table in _RETIRED_TABLES:
+        if table not in tables:
+            continue
+        limit = _RETIRE_VIEW_ROWS if table == "analytics_views" else _RETIRE_CHILD_ROWS
+        while True:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                deleted = connection.execute(
+                    f"DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} LIMIT ?)",
+                    (limit,),
+                ).rowcount
+                if not deleted:
+                    connection.execute(f"DROP TABLE {table}")
+            if not deleted or time.monotonic() >= deadline:
+                return True
+
+    if "analytics_meta" in tables:
+        keys = "WHERE key IN ('lease_owner', 'lease_until')"
+        if connection.execute(f"SELECT 1 FROM analytics_meta {keys} LIMIT 1").fetchone():
+            with connection:
+                connection.execute(f"DELETE FROM analytics_meta {keys}")
+            return True
+    return False
 
 
 class Worker:
@@ -208,8 +265,13 @@ class Worker:
         self._heartbeat_at = 0.0
         self._pending_at = 0.0
         self._audited = {}
+        self._migrated = set()  # games whose last turn went to a layout migration
         self._backoff = {}  # game id -> (monotonic time to retry, delay)
         self._turn = 0
+        self._wal = Guard(storage, on_truncated=self._truncated)
+        self._wal_paths = (float("-inf"), [])
+        self._wal_games = {}  # game file path -> game id, for recording checkpoints
+        self._db_health_turn = 0
         self.active = False  # whether this process holds the worker role
         self._written = None  # (observed, acknowledged, job) last written
 
@@ -220,15 +282,6 @@ class Worker:
 
     def run(self):
         logger.info("analytics worker %s started", self.identity)
-        try:
-            from . import views
-
-            cleared = views.fresh_attempt(self.storage)
-        except Exception:  # never stop the worker over this
-            logger.exception("analytics worker: could not reset waits")
-        else:
-            if cleared:
-                logger.info("analytics worker: %d failed answers get a fresh attempt", cleared)
         while not self._stopping.is_set():
             try:
                 worked = self.tick()
@@ -253,13 +306,46 @@ class Worker:
             self._write_status()
             return False
         self.acknowledged = control["revision"]
-        worked = self._work(control["revision"])
-        if not worked:
-            self.job = (None, None)
-        self._refresh_pending()
-        self.observed = "catching_up" if self.pending.get("waiting") else "running"
-        self._write_status(force=not worked)
-        return worked
+        worked = False
+        try:
+            worked = self._work(control["revision"])
+            if self.job[0] and self.job[1]:
+                self._wal.note_job(self.storage.game_path(self.job[0]), self.job[1])
+            if not worked:
+                self.job = (None, None)
+            self._refresh_pending()
+            self.observed = "catching_up" if self.pending.get("waiting") else "running"
+            self._write_status(force=not worked)
+            return worked
+        finally:
+            self._between_turns(worked)
+
+    def _between_turns(self, worked):
+        """Give readers time to drain, then checkpoint with our own connections closed."""
+        if worked and self.storage.settings.worker_rest_ms:
+            self._stopping.wait(self.storage.settings.worker_rest_ms / 1000)
+        if self._stopping.is_set():
+            return
+        try:
+            listed, paths = self._wal_paths
+            if time.monotonic() - listed >= 30:
+                self._wal_games = {
+                    self.storage.game_path(game["id"]): game["id"]
+                    for game in self.storage.list_games()
+                }
+                paths = [self.storage.root / "registry.sqlite3", *self._wal_games]
+                self._wal_paths = (time.monotonic(), paths)
+            self._wal.between_turns(paths)
+        except sqlite3.Error:
+            logger.exception("analytics worker: wal guard failed")
+
+    def _truncated(self, path):
+        """A game's log was checkpointed in full and truncated: the Status page shows when."""
+        from . import db_health
+
+        game_id = self._wal_games.get(path)
+        if game_id is not None:
+            db_health.record_checkpoint(self.storage, game_id, self.clock())
 
     def should_stop(self, revision):
         """Whether to stop the current piece of work: shutdown, or the control changed."""
@@ -318,22 +404,28 @@ class Worker:
 
     def _write(self, connection, observed):
         game_id, job = self.job
+        now = timestamp(self.clock())
         connection.execute(
             """INSERT INTO analytics_worker_status (id, worker, started_at, heartbeat_at,
                    acknowledged_revision, observed, game_id, job, pending, last_success_at,
-                   errors)
-               VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   errors, job_started_at)
+               VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET worker=excluded.worker,
                    started_at=excluded.started_at, heartbeat_at=excluded.heartbeat_at,
                    acknowledged_revision=excluded.acknowledged_revision,
                    observed=excluded.observed, game_id=excluded.game_id, job=excluded.job,
                    pending=excluded.pending,
                    last_success_at=coalesce(excluded.last_success_at, last_success_at),
-                   errors=excluded.errors""",
+                   errors=excluded.errors,
+                   job_started_at=CASE WHEN excluded.job IS NOT NULL AND worker=excluded.worker
+                     AND started_at=excluded.started_at
+                     AND game_id IS excluded.game_id AND job=excluded.job
+                     THEN coalesce(job_started_at, excluded.job_started_at)
+                     ELSE excluded.job_started_at END""",
             (
                 self.identity,
                 self.started_at,
-                timestamp(self.clock()),
+                now,
                 self.acknowledged,
                 observed,
                 game_id,
@@ -341,6 +433,7 @@ class Worker:
                 json.dumps(self.pending),
                 self.last_success,
                 json.dumps(self.failing),
+                now if job else None,
             ),
         )
         self._heartbeat_at = time.monotonic()
@@ -349,9 +442,19 @@ class Worker:
     # ---- work
 
     def _work(self, revision):
+        from . import db_health
+
         games = [game["id"] for game in self.storage.list_games()]
         if not games:
             return False
+        if not self.should_stop(revision):
+            # One separately bounded read per tick, even while a game's facts are rebuilding.
+            health_game = games[self._db_health_turn % len(games)]
+            self._db_health_turn += 1
+            try:
+                db_health.step(self.storage, health_game, self.clock())
+            except (OSError, sqlite3.Error) as error:
+                logger.warning("Database health for %s: %s", health_game, type(error).__name__)
         for offset in range(len(games)):
             if self.should_stop(revision):
                 return False
@@ -367,12 +470,9 @@ class Worker:
                 self._failed(game_id, error)
                 continue
             self._backoff.pop(game_id, None)
-            if worked and game_id in self.failing:
-                from . import views
-
-                if not views.has_errors(self.storage, game_id):
-                    self.failing.pop(game_id)
-                    self._write_status(force=True)
+            if game_id in self.failing:
+                self.failing.pop(game_id)
+                self._write_status(force=True)
             if worked:
                 self._turn = (self._turn + offset + 1) % len(games)
                 self.last_success = timestamp(self.clock())
@@ -394,126 +494,139 @@ class Worker:
         self._write_status(force=True)
 
     def _work_on(self, game_id, revision):
-        """One bounded piece of work on one game, under its lease. True if there was some."""
-        from . import views
-
+        """Run one bounded piece of work on one game."""
         path = self.storage.game_path(game_id)
-        with self.storage.connect(path) as connection:
-            if not self._lease(connection, game_id):
-                return False
         try:
-            began = time.monotonic()
-            worked = False
-            while True:  # facts first: copy and check older events, a step at a time
-                with self.storage.connect(path) as connection:
-                    state = analytics.progress(connection)
-                    if state["ready"]:
-                        break
-                    self.job = (game_id, f"facts: {state['phase']}")
-                    self._write_status()
-                    connection.set_progress_handler(self._interrupt(revision), 10000)
-                    analytics.step(
-                        connection,
-                        backfill_rows=self.storage.settings.analytics_batch_rows,
-                    )
-                worked = True
-                if self.should_stop(revision) or time.monotonic() - began >= SLICE_SECONDS:
-                    break
-            if worked:
+            # While a layout migration runs (analytics.py) and the current facts are ready,
+            # turns alternate between it and the usual work below, so summaries stay
+            # fresh during a long migration.
+            rest = game_id in self._migrated
+            self._migrated.discard(game_id)
+            if self._facts_turn(game_id, path, revision, rest):
                 return True
             if time.monotonic() - self._audited.get(game_id, 0) > AUDIT_SECONDS:
+                # Tried again AUDIT_SECONDS later whatever happens, even when it was cut off.
                 self._audited[game_id] = time.monotonic()
-                with self.storage.connect(path) as connection:
-                    if analytics.audit(connection):
-                        logger.warning(
-                            "analytics worker: game %s has events without facts", game_id
-                        )
-                        return True
+                if self._audit(game_id, path, revision):
+                    return True
+                if self.should_stop(revision):
+                    return False
             with self.storage.connect(path) as connection:
-                # A large backlog of the all-time event totals (event_stats.py), say right after
-                # an upgrade, is added here rather than inside page loads.
                 connection.isolation_level = None
                 connection.set_progress_handler(self._interrupt(revision), 10000)
-                self.job = (game_id, "event totals")
-                if event_stats.catch_up(connection):
+                if summaries.catch_up(connection, lambda job: setattr(self, "job", (game_id, job))):
                     return True
-                self.job = (game_id, "activity totals")
-                if activity.catch_up(connection):
-                    return True
-            return views.refresh(self, game_id, revision)
-        except sqlite3.OperationalError as error:
-            if str(error) == "interrupted" and self.should_stop(revision):
+            if rest and self._facts_turn(game_id, path, revision, False):
+                return True
+            if self.should_stop(revision):
                 return False
-            raise
-        finally:
             with self.storage.connect(path) as connection:
-                self._release(connection)
+                if retire_views_step(connection):
+                    self.job = (game_id, "removing retired views")
+                    return True
+            return False
+        except sqlite3.OperationalError as error:
+            if str(error) == "interrupted":
+                if self.should_stop(revision):
+                    return False
+                raise TimeoutError(
+                    f"Worker read exceeded its snapshot budget ({self.job[1]})"
+                ) from error
+            raise
+
+    def _audit(self, game_id, path, revision):
+        """Count the game's facts against its events. True when some events have no facts (the
+        backfill then runs again). An audit cut off by the snapshot cap (two count(*) over a
+        large game) is logged and skipped: the rest of the turn still runs."""
+        try:
+            with self.storage.connect(path) as connection:
+                self.job = (game_id, "auditing facts")
+                connection.set_progress_handler(self._interrupt(revision), 10000)
+                missing = analytics.audit(connection)
+        except sqlite3.OperationalError as error:
+            if str(error) != "interrupted" or self.should_stop(revision):
+                raise
+            logger.warning(
+                "analytics worker: game %s facts audit took longer than "
+                "AVN_WORKER_SNAPSHOT_SECONDS (%s s); skipped, tried again in %d s",
+                game_id,
+                self.storage.settings.worker_snapshot_seconds,
+                AUDIT_SECONDS,
+            )
+            return False
+        if missing:
+            logger.warning("analytics worker: game %s has events without facts", game_id)
+        return bool(missing)
+
+    def _facts_turn(self, game_id, path, revision, rest):
+        """Copy and check older events' facts, or migrate them to a new layout, a step at a
+        time for up to SLICE_SECONDS. True if there was work. `rest` skips a migration whose
+        current facts are ready (the usual work goes first this turn)."""
+        began = time.monotonic()
+        worked = False
+        while True:
+            with self.storage.connect(path) as connection:
+                state = analytics.progress(connection)
+                migration = state["migration"]
+                if state["ready"] and (migration is None or rest):
+                    break
+                if migration is not None:
+                    job = f"facts layout {migration['layout']}: {migration['phase']}"
+                    self.job = (game_id, job)
+                else:
+                    self.job = (game_id, f"facts: {state['phase']}")
+                self._write_status()
+                connection.set_progress_handler(self._interrupt(revision), 10000)
+                analytics.step(connection, backfill_rows=self.storage.settings.analytics_batch_rows)
+            worked = True
+            if self.should_stop(revision) or time.monotonic() - began >= SLICE_SECONDS:
+                break
+        if worked and state["ready"] and migration is not None:
+            self._migrated.add(game_id)
+        return worked
 
     def _interrupt(self, revision):
         checked = 0.0
+        deadline = time.monotonic() + self.storage.settings.worker_snapshot_seconds
 
         def interrupt():
             nonlocal checked
-            if time.monotonic() - checked < 0.1:
+            now = time.monotonic()
+            if now >= deadline:
+                return 1
+            if now - checked < 0.1:
                 return 0
-            checked = time.monotonic()
+            checked = now
             self._write_status()
             return int(self.should_stop(revision))
 
         return interrupt
 
-    def _lease(self, connection, game_id):
-        """Take this game's lease, unless another worker holds a live one."""
-        connection.execute("BEGIN IMMEDIATE")
-        meta = analytics.read_meta(connection)
-        owner, until = meta.get("lease_owner"), meta.get("lease_until")
-        now = self.clock()
-        if owner and owner != self.identity and until and datetime.fromisoformat(until) > now:
-            return False
-        # The lease must outlive the longest piece of work: a prepared answer may take up to
-        # AVN_ANALYTICS_PREPARE_SECONDS, and one whose lease ran out is thrown away unpublished.
-        seconds = LEASE_SECONDS + self.storage.settings.analytics_prepare_seconds
-        connection.executemany(
-            "INSERT INTO analytics_meta (key, value) VALUES (?, ?)"
-            " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [
-                ("lease_owner", self.identity),
-                ("lease_until", timestamp(now + timedelta(seconds=seconds))),
-            ],
-        )
-        return True
-
-    def _release(self, connection):
-        connection.execute("BEGIN IMMEDIATE")
-        if analytics.read_meta(connection).get("lease_owner") == self.identity:
-            connection.execute(
-                "UPDATE analytics_meta SET value=NULL WHERE key IN ('lease_owner', 'lease_until')"
-            )
-
     def _refresh_pending(self):
         if time.monotonic() - self._pending_at < PENDING_SECONDS:
             return
         self._pending_at = time.monotonic()
-        waiting, facts_remaining, views_waiting, lag = 0, 0, 0, 0.0
+        waiting, facts_remaining = 0, 0
         for game in self.storage.list_games():
             path = self.storage.game_path(game["id"])
             if not path.exists():
                 continue
             with self.storage.connect(path) as connection:
-                backlog = game_backlog(self.storage, connection, self.clock())
-            facts = backlog["facts"]
+                deadline = time.monotonic() + self.storage.settings.worker_snapshot_seconds
+                connection.set_progress_handler(
+                    lambda deadline=deadline: int(time.monotonic() >= deadline), 10000
+                )
+                facts = analytics.progress(connection)
             if not facts["ready"]:
                 waiting += 1
                 facts_remaining += max(0, facts["total"] - facts["done"])
-            if backlog["views_waiting"]:
-                waiting += 1
-                views_waiting += backlog["views_waiting"]
-            lag = max(lag, backlog["lag_seconds"] or 0.0)
+            migration = facts["migration"]
+            if migration is not None:
+                waiting += 1 if facts["ready"] else 0  # else already counted
+                facts_remaining += max(0, migration["total"] - migration["done"])
         self.pending = {
             "waiting": waiting,
             "facts_remaining": facts_remaining,
-            "views_waiting": views_waiting,
-            "lag_seconds": round(lag, 1),
         }
 
 

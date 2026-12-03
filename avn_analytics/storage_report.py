@@ -7,7 +7,7 @@
 
 The report opens every database read-only and changes nothing: per game, its events, the size
 of the database and its write-ahead log, how much of the file is free pages (space SQLite keeps
-for reuse after rows are deleted, for instance by old prepared answers or deleted versions), the
+for reuse after rows are deleted, for instance by retired derived rows or deleted versions), the
 bytes per event, and, when this SQLite can tell (the dbstat table), what each table and index
 takes.
 
@@ -29,6 +29,7 @@ import argparse
 import json
 import sqlite3
 import sys
+from functools import partial
 from pathlib import Path
 
 
@@ -101,7 +102,13 @@ def _connect(path):
     return connection
 
 
-def slim(path, rows=SLIM_ROWS):
+def _truncate(connection, on_checkpoint):
+    busy, pages, checkpointed = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    if on_checkpoint and busy == 0 and pages >= 0 and pages == checkpointed:
+        on_checkpoint()
+
+
+def slim(path, rows=SLIM_ROWS, *, on_checkpoint=None):
     """Stop older events repeating their ID, name and times inside the JSON (they are columns).
 
     A few thousand events per short transaction, so collection carries on between them; running
@@ -118,28 +125,30 @@ def slim(path, rows=SLIM_ROWS):
             except BaseException:
                 connection.execute("ROLLBACK")
                 raise
-        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        _truncate(connection, on_checkpoint)
     finally:
         connection.close()
     return rewritten
 
 
-def compact(path):
+def compact(path, *, on_checkpoint=None):
     """VACUUM one database (keeps every row); returns the file size before and after."""
     path = Path(path)
     before = path.stat().st_size
     connection = _connect(path)
     try:
-        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        _truncate(connection, on_checkpoint)
         connection.execute("VACUUM")
-        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        _truncate(connection, on_checkpoint)
     finally:
         connection.close()
     return {"before_bytes": before, "after_bytes": path.stat().st_size}
 
 
 def main(arguments=None):
+    from . import db_health
     from .config import Settings
+    from .storage import Storage
 
     parser = argparse.ArgumentParser(prog="python -m avn_analytics.storage_report")
     parser.add_argument("--game", help="one game's id (default: every game)")
@@ -149,7 +158,8 @@ def main(arguments=None):
     parser.add_argument("--compact", action="store_true", help="give back free pages (VACUUM)")
     parser.add_argument("--yes", action="store_true", help="confirm --compact")
     options = parser.parse_args(arguments)
-    root = Settings.from_env().data_dir
+    settings = Settings.from_env()
+    root = settings.data_dir
     registry = root / "registry.sqlite3"
     if not registry.is_file():
         print("Registry not found; this reads an existing installation only", file=sys.stderr)
@@ -164,15 +174,18 @@ def main(arguments=None):
         if not options.game or not options.yes:
             print("--slim/--compact need one --game and --yes (see the help)", file=sys.stderr)
             return 2
+    storage = Storage(settings) if options.slim or options.compact else None
     for game_id, name, platform in games:
         path = root / "games" / f"{game_id}.sqlite3"
         if not path.is_file():
             continue
         line = {"game": game_id, "name": name, "platform": platform, **report(path)}
-        if options.slim:
-            line["slimmed_events"] = slim(path)
-        if options.compact:
-            line["compacted"] = compact(path)
+        if storage is not None:
+            on_checkpoint = partial(db_health.record_checkpoint, storage, game_id)
+            if options.slim:
+                line["slimmed_events"] = slim(path, on_checkpoint=on_checkpoint)
+            if options.compact:
+                line["compacted"] = compact(path, on_checkpoint=on_checkpoint)
         print(json.dumps(line))
     return 0 if games else 1
 

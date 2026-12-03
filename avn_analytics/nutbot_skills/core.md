@@ -38,3 +38,15 @@ later reaches an outcome; it shows association, so say what else could explain a
 interval before calling a difference. list_saved_groups shows what the team already saved.
 get_context lists the published builds (newest first): the latest and the build before it are what
 the dashboards compare, so filter by app_versions to put one build next to the other.
+
+Three kinds of question, fastest first. Most tools read small kept summaries (overview, events,
+levels, sessions, ads): ask them freely. Questions about one player read that player's own events
+and are cheap too. A few need ordered raw events across many players and are bounded: run_funnel,
+get_journeys, list_journey_players, get_behaviour, count_events with a parameter test or
+grouping, find_players with conditions, metrics, search or a campaign, earned or paid_back sort, compare_cohorts with conditions, compare_player_groups. For these, start with the
+shortest range that can answer the question (a week or two, not the whole quarter) and add a
+filter (version, country, platform) before widening. When the answer has `range_cut`, say which
+days it really covered. When it has `available: false`, tell the person in plain words what could
+not be answered and why, pass on the hint (a shorter range or a filter), and ask again narrower;
+don't retry the same call and don't guess at a number. When it has `sampled: true`, say it is a
+random sample of that size out of that many players, and don't treat small differences as proof.

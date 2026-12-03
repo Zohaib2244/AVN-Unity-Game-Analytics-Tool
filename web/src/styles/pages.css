@@ -216,3 +216,30 @@ html.has-motion .funnel-bar span,html.has-motion .breakdown-bar span,html.has-mo
 .setup.closed .panel-header p{display:none}
 .setup.closed .panel-header h2{font-size:var(--fs-body);font-weight:600;color:var(--muted)}
 .setup.closed{background:none;border-style:dashed}
+
+/* Admin usage: one answer, then the selected breakdown. */
+.usage-answer { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 26px; margin-bottom: 14px; }
+.usage-answer p { margin: 0; }
+.usage-answer strong { font: 700 1.55rem var(--font-mono); font-variant-numeric: tabular-nums; }
+.usage-answer ul { min-width: 0; list-style: none; padding: 0; margin: 0; overflow-wrap: anywhere; }
+.usage-answer li { margin: 2px 0; }
+.usage-tables { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.usage-column { display: grid; align-content: start; gap: 12px; min-width: 0; }
+.usage-slot { display: grid; min-width: 0; }
+.usage-wide { grid-column: 1 / -1; }
+.usage-slot > .panel, .usage-tables > .panel { min-width: 0; margin: 0; }
+.usage-background { flex-basis: 100%; margin: 0; font-size: var(--fs-sm); }
+.rank-row.usage-surface-row { grid-template-columns: 5em minmax(0, 1fr) 7ch; }
+.usage-surface-row .mono { text-align: right; font-variant-numeric: tabular-nums; }
+.usage-page [aria-label="Usage breakdown"] { margin-bottom: 12px; }
+.usage-table td { overflow-wrap: anywhere; }
+.usage-table th.num, .usage-table td.num { width: 1%; white-space: nowrap; }
+.usage-table small { display: block; color: var(--dim); font-size: var(--fs-sm); }
+.usage-more { padding: 8px 16px; }
+@media (max-width: 740px) {
+  .usage-tables { grid-template-columns: minmax(0, 1fr); }
+  .usage-column { display: contents; }
+  .usage-table th, .usage-table td { padding-inline: 10px; }
+  .usage-table th.num { white-space: normal; }
+}
+.usage-tables .panel > .skeleton-rows { padding: 12px 16px; }

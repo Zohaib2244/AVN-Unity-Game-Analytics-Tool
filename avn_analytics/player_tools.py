@@ -98,7 +98,7 @@ def profile(storage, game_id, player, start, end):
             f"""CREATE TEMP TABLE pe AS
                 SELECT name, client_ts, {source.params} AS params
                 FROM {source.table} WHERE {source.player}=? AND name IN ({marks})
-                ORDER BY client_ts, event_id LIMIT {MAX_PROFILE_ROWS}""",
+                ORDER BY {source.time}, event_id LIMIT {MAX_PROFILE_ROWS}""",
             (player, *PROFILE_EVENTS),
         )
 
@@ -248,8 +248,8 @@ def raw_events(
     storage.get_game(game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
         source = insights.read_source(storage, connection)
-        conditions = [f"{source.player}=?", "client_ts>=?", "client_ts<?"]
-        args = [player, start, end]
+        conditions = [f"{source.player}=?", source.between()]
+        args = [player, source.bound(start), source.bound(end)]
         if event:
             conditions.append("name=?")
             args.append(str(event))
@@ -265,7 +265,8 @@ def raw_events(
         found = connection.execute(
             f"""SELECT client_ts, name, {source.params} AS params FROM {source.table}
                 WHERE {condition}
-                ORDER BY client_ts, CASE WHEN typeof({seq}) IN ('integer', 'real') THEN {seq} END,
+                ORDER BY {source.time},
+                         CASE WHEN typeof({seq}) IN ('integer', 'real') THEN {seq} END,
                          event_id
                 LIMIT ? OFFSET ?""",
             [*args, limit, offset],

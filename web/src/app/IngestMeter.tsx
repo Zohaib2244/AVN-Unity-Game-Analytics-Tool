@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import { useRead } from '@/api';
+import { fileSize } from '@/lib/format';
 import { gameURL } from '@/lib/games';
 import type { Game, IngestMeterData } from '@/lib/types';
 
@@ -25,12 +26,6 @@ export function ago(seconds: number): string {
   if (value < 3600) return `${Math.floor(value / 60)} min ago`;
   if (value < 86400) return `${Math.floor(value / 3600)} h ago`;
   return `${Math.floor(value / 86400)} d ago`;
-}
-/** "1.4 GB", "812 MB", "40 KB". */
-export function size(bytes: number): string {
-  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
-  if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
 }
 export const STATE_WORD: Record<MeterState, string> = { live: 'Live', quiet: 'Quiet', stale: 'Nothing arriving', empty: 'No events yet' };
 const number = (value: number): string => value.toLocaleString();
@@ -54,7 +49,7 @@ function Bars({ hourly }: { hourly: IngestMeterData['hourly'] }): ReactElement {
 }
 
 export function IngestMeter({ game }: { game: Game }): ReactElement {
-  const query = useRead<IngestMeterData>(`${gameURL(game)}/health/live`, { refetchInterval: POLL_MS });
+  const query = useRead<IngestMeterData>(`${gameURL(game)}/health/live`, { refetchInterval: POLL_MS, background: true });
   const data = query.data;
   const age = useAge(data, query.dataUpdatedAt);
   const state = meterState(age);
@@ -96,7 +91,7 @@ export function IngestMeter({ game }: { game: Game }): ReactElement {
             <dt>Last event</dt><dd>{age == null ? 'none yet' : ago(age)}</dd>
             <dt>Rate</dt><dd>{data.per_minute} events / min <small>(last {data.recent_minutes} min)</small></dd>
             {data.versions.length ? <><dt>Sending now</dt><dd>{data.versions.map((item) => `${item.version} · ${Math.round((100 * item.events) / Math.max(1, data.versions.reduce((sum, entry) => sum + entry.events, 0)))}%`).join(', ')}</dd></> : null}
-            <dt>Stored</dt><dd>{size(data.stored_bytes)}</dd>
+            <dt>Stored</dt><dd>{fileSize(data.stored_bytes)}</dd>
           </dl>
         </div>,
         document.body,

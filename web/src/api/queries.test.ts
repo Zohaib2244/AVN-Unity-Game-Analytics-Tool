@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { affectedRead, freshnessMs, queryClient, read, readKey, write } from './queries';
+import { affectedRead, freshnessMs, queryClient, readKey, write } from './queries';
 
 afterEach(() => { queryClient.clear(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -44,30 +44,26 @@ it('refreshes player group counts after save, deletion and Undo', () => {
   }
 });
 
-it('polls a pending view until ready without caching its pending response as data', async () => {
-  vi.useFakeTimers();
-  const fetch = vi.fn()
-    .mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'Preparing this view…' }), { status: 202, headers: { 'Retry-After': '2' } }))
-    .mockResolvedValueOnce(new Response(JSON.stringify({ levels: [1] }), { status: 200 }));
-  vi.stubGlobal('fetch', fetch);
-  const path = '/v1/games/a/insights/levels';
-  const pending = read(path);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(queryClient.getQueryData(readKey(path))).toBeUndefined();
-  await vi.advanceTimersByTimeAsync(2000);
-  expect(await pending).toEqual({ levels: [1] });
-  expect(fetch).toHaveBeenCalledTimes(2);
-});
-
-it('cancels preparation polling when its query is cancelled', async () => {
-  vi.useFakeTimers();
-  const fetch = vi.fn().mockImplementation(async () => new Response('{}', { status: 202 }));
-  vi.stubGlobal('fetch', fetch);
-  const path = '/v1/games/a/insights/levels';
-  const pending = read(path).catch((error: unknown) => error);
-  await vi.advanceTimersByTimeAsync(0);
-  await queryClient.cancelQueries({ queryKey: readKey(path) });
-  await pending;
-  await vi.advanceTimersByTimeAsync(10000);
-  expect(fetch).toHaveBeenCalledTimes(1);
+it('marks the repeats of a polled read as background, but not the first load or a Refresh', async () => {
+  const { QueryObserver } = await import('@tanstack/react-query');
+  const { BACKGROUND_HEADER, personAsked, readFn, refreshAll } = await import('./queries');
+  personAsked(0); // a save in an earlier test
+  const marks: string[] = [];
+  vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
+    marks.push(`${path} ${new Headers(init.headers).get(BACKGROUND_HEADER)}`);
+    return new Response('{}', { status: 200 });
+  });
+  const path = '/v1/games/a/health/live';
+  const polled = new QueryObserver(queryClient, { queryKey: readKey(path), queryFn: readFn(path), refetchInterval: 60000 });
+  const stop = polled.subscribe(() => {});
+  await vi.waitFor(() => expect(polled.getCurrentResult().data).toBeDefined());
+  await polled.refetch();
+  await refreshAll();
+  const once = '/v1/games/a/insights/summary';
+  const plain = new QueryObserver(queryClient, { queryKey: readKey(once), queryFn: readFn(once) });
+  const stopPlain = plain.subscribe(() => {});
+  await vi.waitFor(() => expect(marks).toHaveLength(4));
+  stop(); stopPlain();
+  // First load, the page polling by itself, the person's Refresh, then an ordinary read.
+  expect(marks).toEqual([`${path} null`, `${path} 1`, `${path} null`, `${once} null`]);
 });

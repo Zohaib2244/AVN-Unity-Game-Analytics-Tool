@@ -13,7 +13,7 @@ from datetime import datetime
 from functools import lru_cache
 from statistics import median
 
-from . import session_state
+from . import readbudget, session_state
 from .session_state import SessionState
 
 LEVEL_VERBS = {
@@ -553,7 +553,7 @@ def _seconds(left, right):
 def clean_events(events, labeler, include_hidden=False):
     """Add labels, drop hidden events and fold same-label repeats within a few seconds."""
     cleaned = []
-    for event in events[: MAX_SEGMENT_EVENTS * 50]:
+    for event in readbudget.ticked(events[: MAX_SEGMENT_EVENTS * 50]):
         name, params = event["name"], event.get("params") or {}
         if not include_hidden and (labeler.hidden(name) or name in BOUNDARY_EVENTS):
             continue
@@ -688,7 +688,7 @@ def compress(items):
                 return True
         return False
 
-    for item in items:
+    for item in readbudget.ticked(items):
         if item["level"] is not None:
             run.append(item)
             run_levels.add(item["level"][1])
@@ -715,7 +715,7 @@ def compress(items):
 def story(events, labeler, include_hidden=False):
     """Sessions as chapters: [{number, start, end, seconds, gap, segments}]."""
     sessions, order = {}, []
-    for event in events:
+    for event in readbudget.ticked(events):
         key = event.get("session_id")
         if key not in sessions:
             sessions[key] = []
@@ -723,11 +723,12 @@ def story(events, labeler, include_hidden=False):
         sessions[key].append(event)
     chapters, previous_end = [], None
     now = session_state.clock()
-    for index, key in enumerate(sorted(order, key=lambda k: sessions[k][0]["client_ts"]), start=1):
+    ordered = sorted(order, key=lambda k: sessions[k][0]["client_ts"])
+    for index, key in enumerate(readbudget.ticked(ordered), start=1):
         raw = sessions[key]
         start, end = raw[0]["client_ts"], raw[-1]["client_ts"]
         state = SessionState()
-        for e in raw:
+        for e in readbudget.ticked(raw):
             received = e.get("server_ts") or e["client_ts"]
             state.add(e["name"], e["client_ts"], received, e["params"].get("seq"), e["params"])
         items = clean_events(raw, labeler, include_hidden)
@@ -754,7 +755,7 @@ def story(events, labeler, include_hidden=False):
 def story_signature(chapters, first_session_only):
     """The player's shape as a tuple of short texts (levels folded to their range)."""
     tokens = []
-    for chapter in chapters[: 1 if first_session_only else len(chapters)]:
+    for chapter in readbudget.ticked(chapters[:1] if first_session_only else chapters):
         if tokens:
             gap = chapter["gap"] or 0
             tokens.append("came back later" if gap >= BIG_GAP_SECONDS else "continued")

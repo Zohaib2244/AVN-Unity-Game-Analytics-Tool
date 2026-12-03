@@ -1,8 +1,7 @@
 // Who is signed in, which workspace is open, and the workspace overview (games and totals).
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { request } from '@/api/client';
-import { CACHE_MS, queryClient } from '@/api/queries';
+import { CACHE_MS, queryClient, readFn } from '@/api/queries';
 import { localTimezoneOffset } from '@/lib/format';
 import { canManage, variantsOf, workspaceName, workspaceRole } from '@/lib/games';
 import type { Game, Me, Overview } from '@/lib/types';
@@ -43,18 +42,19 @@ function pickWorkspace(me: Me, preferred: string | null, current: string | null)
  */
 export function SessionProvider({ children, loading, failed }: { children: ReactNode; loading: ReactNode; failed: (error: unknown, retry: () => void) => ReactNode }): ReactElement {
   const [workspace, setWorkspace] = useState<string | null>(readSaved);
-  const me = useQuery({ queryKey: meKey, queryFn: ({ signal }) => request<Me>('/v1/me', { signal }), staleTime: Infinity });
+  // Asked on every page load, so never counted as use (Usage).
+  const me = useQuery({ queryKey: meKey, queryFn: readFn<Me>('/v1/me', undefined, true), staleTime: Infinity });
   const chosen = me.data ? pickWorkspace(me.data, null, workspace) : workspace;
   useEffect(() => { if (me.data && chosen !== workspace) setWorkspace(chosen); }, [me.data, chosen, workspace]);
   const bootstrap = useQuery({
     queryKey: ['workspace', chosen],
-    queryFn: ({ signal }) => request<Overview>(`${overviewURL(chosen)}&totals=false`, { signal }),
+    queryFn: readFn<Overview>(`${overviewURL(chosen)}&totals=false`, undefined, true),
     enabled: !!me.data,
     staleTime: CACHE_MS,
   });
   const overview = useQuery({
     queryKey: overviewKey(chosen),
-    queryFn: ({ signal }) => request<Overview>(overviewURL(chosen), { signal }),
+    queryFn: readFn<Overview>(overviewURL(chosen)),
     enabled: !!me.data && !!bootstrap.data,
     staleTime: CACHE_MS,
     // The totals are heavy to count: every 5 minutes while the tab is open. What is arriving now has its own light 30 s read (app/live.ts).

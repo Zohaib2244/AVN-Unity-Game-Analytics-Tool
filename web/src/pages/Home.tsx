@@ -2,15 +2,18 @@
 // search, an Active / Archived / All filter and a sort, plus the dashed "Register a game" card.
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
+import { Tag } from '@avn/ui';
+import { errorMessage } from '@/api';
 import { useSession } from '@/app/session';
-import { STATE_WORD, ago, size } from '@/app/IngestMeter';
+import { STATE_WORD, ago } from '@/app/IngestMeter';
 import { freshest, useLive, type Live } from '@/app/live';
 import { lastBrowserPage } from '@/app/browserPage';
 import { PLATFORM_ORDER, gameGroups, gamePath, type GameGroup } from '@/lib/games';
-import { displayDate, number, platformLabel } from '@/lib/format';
+import { displayDate, fileSize, number, platformLabel } from '@/lib/format';
 import { Empty, Heading, LoadError, Metric, useNotify } from '@/components/feedback';
 import { GameAvatar } from '@/components/GameAvatar';
 import { Ico } from '@/components/icons';
+import { gameName, useDatabaseHealth, warningLines, type WarningLine } from './status/model';
 
 export type HomeFilter = 'active' | 'archived' | 'all';
 export type HomeSort = 'recent' | 'name' | 'events' | 'newest';
@@ -36,7 +39,7 @@ export const initialHomeFilter = (all: GameGroup[]): HomeFilter => (all.length &
 
 let resumeToast: number | null = null;
 
-export function GameCard({ group, canManage, totalsReady = true, totalsFailed = false, live }: { group: GameGroup; canManage: boolean; totalsReady?: boolean; totalsFailed?: boolean; live?: Live }): ReactElement {
+export function GameCard({ group, canManage, totalsReady = true, totalsFailed = false, live, databaseWarnings = [] }: { group: GameGroup; canManage: boolean; totalsReady?: boolean; totalsFailed?: boolean; live?: Live; databaseWarnings?: WarningLine[] }): ReactElement {
   const missing = canManage ? PLATFORM_ORDER.filter((platform) => !group.variants.some((item) => item.platform === platform)) : [];
   // One word for what is arriving, from the same read as the sidebar chip, so the card never disagrees with it.
   const word = live ? STATE_WORD[live.state] : '';
@@ -44,7 +47,11 @@ export function GameCard({ group, canManage, totalsReady = true, totalsFailed = 
   const stored = group.variants.reduce((sum, item) => sum + (item.storage_bytes ?? 0), 0);
   return (
     <article className={`game-card ${group.archived ? 'archived' : ''}`}>
-      <div className="game-card-header"><GameAvatar name={group.name} games={group.variants} /><span>{status}</span></div>
+      <div className="game-card-header"><GameAvatar name={group.name} games={group.variants} /><span className="game-card-states">
+        {databaseWarnings.length ? <Link className="game-database-warning" to="/status" search={{ warning: databaseWarnings.map((line) => line.gameId).join(',') }}
+          title={databaseWarnings.map((line) => line.text).join('\n')} aria-label={`Database warning for ${group.name}: ${databaseWarnings.map((line) => line.text).join('. ')}. Open server status.`}><Tag kind="warn">Database warning</Tag></Link> : null}
+        {status}
+      </span></div>
       <h2><Link className="card-link" to={gamePath(group.primary)}>{group.name}</Link></h2>
       {group.notes ? <p className="game-notes">{group.notes}</p> : null}
       <div className="card-variants">
@@ -52,7 +59,7 @@ export function GameCard({ group, canManage, totalsReady = true, totalsFailed = 
         {missing.map((platform) => <Link key={platform} className="pill variant-add" to="/games/new" search={{ name: group.name, bundle_id: group.primary.bundle_id, platform }}>+ {platformLabel(platform)}</Link>)}
       </div>
       {group.archived ? null : <p className="card-dau" title="Daily active users: distinct player IDs with an event on that local day, editor and development data left out"><strong>{totalsReady ? number(group.dau_today) : '—'}</strong> DAU today <span>{totalsReady ? `· ${number(group.dau_yesterday)} yesterday` : totalsFailed ? '· Unavailable' : '· Loading…'}</span></p>}
-      <div className="game-card-footer"><span>{totalsReady ? `${number(group.events)} events` : totalsFailed ? 'Totals unavailable' : 'Loading totals…'} · {size(stored)}</span><span>{group.archived ? 'Collection paused' : live?.age != null ? <span title={group.last_event ? displayDate(group.last_event) : undefined}>Last event {ago(live.age)}</span> : live ? 'Awaiting events' : ''} <Ico name="arrow" size={12} /></span></div>
+      <div className="game-card-footer"><span>{totalsReady ? `${number(group.events)} events` : totalsFailed ? 'Totals unavailable' : 'Loading totals…'} · {fileSize(stored)}</span><span>{group.archived ? 'Collection paused' : live?.age != null ? <span title={group.last_event ? displayDate(group.last_event) : undefined}>Last event {ago(live.age)}</span> : live ? 'Awaiting events' : ''} <Ico name="arrow" size={12} /></span></div>
     </article>
   );
 }
@@ -61,6 +68,8 @@ const RegisterButton = (): ReactElement => <Link className="button primary" to="
 
 export function HomePage(): ReactElement {
   const { me, overview, overviewError, retryOverview, workspace, canManageGames, workspaceName } = useSession();
+  const health = useDatabaseHealth(me.is_admin, true);
+  const warnings = warningLines(health.data?.warnings ?? [], new Map((health.data?.games ?? []).map((game) => [game.id, gameName(game)])));
   const totalsReady = overview.totals_ready !== false;
   const resume = lastBrowserPage(workspace, me.email || me.source, overview.games.map((game) => game.id));
   const navigate = useNavigate();
@@ -86,12 +95,14 @@ export function HomePage(): ReactElement {
         <Metric label="Games" value={number(all.length)} note={`${number(overview.games.length)} platform variant${overview.games.length === 1 ? '' : 's'}`} />
         <Metric label="Events collected" value={totalsReady ? number(overview.events) : '—'} note="Safely stored, never double-counted" />
         <Metric label="Players today" value={totalsReady ? number(overview.dau_today) : '—'} note="Unique player IDs · local time, no editor data" />
-        <Metric label="Stored" value={size(overview.storage_bytes ?? 0)} note="What the games' data takes on disk" />
+        <Metric label="Stored" value={fileSize(overview.storage_bytes ?? 0)} note="What the games' data takes on disk" />
       </div>
       {all.length ? (
         <div className="toolbar games-toolbar">
           <div className="search"><Ico name="search" size={16} /><input id="game-search" type="search" aria-label="Search games" placeholder="Search games…" value={state.query} onChange={(event) => setState({ ...state, query: event.target.value })} /></div>
           <div className="range-modes" role="group" aria-label="Show">{filters.map(([key, label]) => <button key={key} type="button" aria-pressed={state.filter === key} onClick={() => setState({ ...state, filter: key })}>{label}</button>)}</div>
+          {/* Without a first answer the warning chips can't show; say so rather than show nothing. A later failure keeps the last answer. */}
+          {me.is_admin && health.isError && !health.data ? <span className="muted games-health-unknown" role="status" title={errorMessage(health.error)}>Database health unknown</span> : null}
           <div className="game-select"><label htmlFor="game-sort">Sort</label><select id="game-sort" value={state.sort} onChange={(event) => setState({ ...state, sort: event.target.value as HomeSort })}><option value="recent">Latest activity</option><option value="name">Name A–Z</option><option value="events">Most events</option><option value="newest">Newest first</option></select></div>
         </div>
       ) : null}
@@ -100,7 +111,7 @@ export function HomePage(): ReactElement {
           <section className="panel">{canManageGames ? <Empty title="Good things begin with a first game" action={<RegisterButton />}>Create a game and we’ll generate its first API key.</Empty> : <Empty title="No games yet">You haven’t been given access to any games. Ask your team lead or the admin.</Empty>}</section>
         ) : groups.length ? (
           <div className="game-grid">
-            {groups.map((group) => <GameCard key={group.primary.id} group={group} canManage={canManageGames} totalsReady={totalsReady} totalsFailed={!!overviewError} live={freshest(group.variants.map((item) => live.get(item.id)))} />)}
+            {groups.map((group) => <GameCard key={group.primary.id} group={group} canManage={canManageGames} totalsReady={totalsReady} totalsFailed={!!overviewError} live={freshest(group.variants.map((item) => live.get(item.id)))} databaseWarnings={me.is_admin ? warnings.filter((line) => group.variants.some((item) => item.id === line.gameId)) : []} />)}
           </div>
         ) : <section className="panel"><Empty title="No games found">Try another search or filter.</Empty></section>}
       </div>

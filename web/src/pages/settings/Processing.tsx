@@ -4,7 +4,7 @@
 // is saved.
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { queryClient, readKey, useRead, write } from '@/api';
-import { agoText, displayDate, number } from '@/lib/format';
+import { agoText, displayDate } from '@/lib/format';
 import type { ProcessingStatus } from '@/lib/types';
 import { QueryRegion, Skeleton, Spinner, useNotify } from '@/components/feedback';
 import { PROCESSING_POLL_MS, PROCESSING_STATES, PROCESSING_URL, processingFacts, processingWaiting } from './processing.ts';
@@ -41,7 +41,7 @@ export function ProcessingPanel(): ReactElement {
         const running = status.desired === 'running';
         return (
           <>
-            <div className="panel-header"><div><h2 title="Prepares the dashboards’ answers in the background, for every game.">Analytics processing</h2></div><span className={`pill ${kind}`}>{label}</span></div>
+            <div className="panel-header"><div><h2 title="Updates facts and summaries for every game.">Analytics processing</h2></div><span className={`pill ${kind}`}>{label}</span></div>
             <div className="panel-body">
               <p className="help" role="status">{explain}</p>
               <ul className="status-list">
@@ -58,7 +58,7 @@ export function ProcessingPanel(): ReactElement {
               </div>
               <details className="section-spacing"><summary className="small">Each game</summary>
                 <ul className="status-list">
-                  {status.games.length ? status.games.map((game) => <li key={game.name}><span>{game.name}</span><strong>{processingFacts(game)}{game.views ? ` · ${number(game.views)} prepared answer${game.views === 1 ? '' : 's'}` : ''}</strong></li>) : <li><span>No games yet</span></li>}
+                  {status.games.length ? status.games.map((game) => <li key={game.name}><span>{game.name}</span><strong>{processingFacts(game)}</strong></li>) : <li><span>No games yet</span></li>}
                 </ul>
               </details>
               <p className="help">Events are always collected; stopping is safe.</p>

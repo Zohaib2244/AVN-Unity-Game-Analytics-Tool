@@ -19,7 +19,15 @@ generous allowance for the many facts tried (a wide 99.9% interval). Players who
 are not necessarily the cause of the outcome: this is association, never cause.
 """
 
-from . import acquisition, insights, player_groups, stability
+from . import (
+    acquisition,
+    insights,
+    player_groups,
+    player_lifetime,
+    player_reads,
+    readbudget,
+    stability,
+)
 from .stories import Labeler
 
 FIRST_OPEN = "first_open"
@@ -91,6 +99,7 @@ def compare(features, outcome_set, eligible, min_group=MIN_GROUP, min_points=MIN
     candidates = []
     total = len(eligible)
     for feature in features:
+        readbudget.check()  # each one intersects sets of every eligible player
         with_ = feature["players"] & eligible
         if len(with_) < min_group or total - len(with_) < min_group:
             continue
@@ -136,11 +145,12 @@ def _cohort(connection, source, start, end, filters, outcome, window_days):
     condition, args = insights.where(start, end, filters, source=source)
     table, player = source.table, source.player
     dims = source.dimensions
+    first = source.text(f"min({source.time})")
     connection.execute("DROP TABLE IF EXISTS temp.sep_cohort")
     connection.execute(
         f"""CREATE TEMP TABLE sep_cohort AS
-            SELECT {player} AS pid, substr(min(client_ts), 1, 10) AS cday,
-                   min(client_ts) AS first_ts, '9999' AS cut,
+            SELECT {player} AS pid, substr({first}, 1, 10) AS cday,
+                   {first} AS first_ts, '9999' AS cut,
                    {dims["country"]} AS country, {dims["platform"]} AS platform,
                    {dims["app_version"]} AS app_version
             FROM {table} WHERE name=? AND {condition} AND {player} IS NOT NULL
@@ -170,12 +180,23 @@ def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=
             f"To look at {window_days} days of play, ask about day {window_days} or later."
         )
     storage.get_game(game_id)
+    player_lifetime.refreshed(storage, game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
         source = insights.read_source(storage, connection)
         table, player, param = source.table, source.player, source.param
-        if (
-            outcome == "pays"
-            and not connection.execute(
+        # The kept player rows (player_lifetime.py) give the cohort, who came back or paid and the
+        # install source without reading any cohort player's history; None means the facts must.
+        kept = (
+            player_reads.who_stays_inputs(
+                connection, source, start, end, filters, outcome, day, MAX_PLAYERS
+            )
+            if source.players_kept
+            else None
+        )
+        if outcome == "pays" and (
+            not kept["has_purchases"]
+            if kept is not None
+            else not connection.execute(
                 f"SELECT 1 FROM {table} WHERE name=? AND {param('STATE')}='Purchased' LIMIT 1",
                 [IAP_EVENT],
             ).fetchone()
@@ -185,7 +206,8 @@ def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=
                 "note": "The game sends no purchases (IAP_ANALYSIS Purchased), so there is "
                 "nobody to compare payers with.",
             }
-        _cohort(connection, source, start, end, filters, outcome, window_days)
+        if kept is None:
+            _cohort(connection, source, start, end, filters, outcome, window_days)
         cohort = {
             row["pid"]: row["cday"]
             for row in connection.execute("SELECT pid, cday FROM sep_cohort")
@@ -197,34 +219,37 @@ def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=
                 "(with these filters).",
             }
         last_day = connection.execute(
-            f"SELECT max(substr(client_ts, 1, 10)) FROM {table}"
+            f"SELECT substr({source.text(f'max({source.time})')}, 1, 10) FROM {table}"
         ).fetchone()[0]
         eligible = {
             pid
             for pid, cday in cohort.items()
             if acquisition._day_after(cday, max(day, window_days - 1)) < last_day
         }
-        if outcome == "pays":
-            met = {
-                row[0]
-                for row in connection.execute(
-                    f"""SELECT DISTINCT sep_cohort.pid FROM {table}
-                        JOIN sep_cohort ON {player} = sep_cohort.pid
-                        WHERE name=? AND {param("STATE")}='Purchased'
-                              AND substr(client_ts, 1, 10)
-                                  <= date(sep_cohort.cday, '+{PAY_DAYS} days')""",
-                    [IAP_EVENT],
-                )
-            }
+        if kept is not None:
+            met = kept["met"]
         else:
-            met = {
-                row[0]
-                for row in connection.execute(
-                    f"""SELECT DISTINCT sep_cohort.pid FROM {table}
-                        JOIN sep_cohort ON {player} = sep_cohort.pid
-                        WHERE substr(client_ts, 1, 10) = date(sep_cohort.cday, '+{day} days')"""
-                )
-            }
+            if outcome == "pays":
+                met = {
+                    row[0]
+                    for row in connection.execute(
+                        f"""SELECT DISTINCT sep_cohort.pid FROM {table}
+                            JOIN sep_cohort ON {player} = sep_cohort.pid
+                            WHERE name=? AND {param("STATE")}='Purchased'
+                                  AND substr(client_ts, 1, 10)
+                                      <= date(sep_cohort.cday, '+{PAY_DAYS} days')""",
+                        [IAP_EVENT],
+                    )
+                }
+            else:
+                met = {
+                    row[0]
+                    for row in connection.execute(
+                        f"""SELECT DISTINCT sep_cohort.pid FROM {table}
+                            JOIN sep_cohort ON {player} = sep_cohort.pid
+                            WHERE substr(client_ts, 1, 10) = date(sep_cohort.cday, '+{day} days')"""
+                    )
+                }
         met &= eligible
         if len(eligible) < 2 * MIN_GROUP or not met or len(met) == len(eligible):
             return {
@@ -238,6 +263,13 @@ def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=
             {*insights.SDK_EVENTS, ATTRIBUTION, *([IAP_EVENT] if outcome == "pays" else [])}
         )
         marks = ",".join("?" * len(skipped))
+        # The first days of each player's play: a time range on the player index when the cohort
+        # came from the kept rows (the same UTC days), else a test of every event's day.
+        early = (
+            f"{source.time} < sep_cohort.cday_us + {window_days * player_lifetime.D}"
+            if kept is not None
+            else f"substr(client_ts, 1, 10) < date(sep_cohort.cday, '+{window_days} days')"
+        )
         labeler = Labeler(storage.get_dictionary(game_id))
         connection.execute("DROP TABLE IF EXISTS temp.sep_early")
         connection.execute(
@@ -246,8 +278,7 @@ def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=
                        name || coalesce(' ' || nullif({param("STATE")}, ''), '') AS key,
                        count(*) AS n
                 FROM {table} JOIN sep_cohort ON {player} = sep_cohort.pid
-                WHERE substr(client_ts, 1, 10) < date(sep_cohort.cday, '+{window_days} days')
-                      AND client_ts < sep_cohort.cut AND name NOT IN ({marks})
+                WHERE {early} AND client_ts < sep_cohort.cut AND name NOT IN ({marks})
                 GROUP BY pid, key""",
             skipped,
         )
@@ -255,40 +286,44 @@ def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=
             row[0]
             for row in connection.execute(
                 f"""SELECT sep_cohort.pid FROM {table} JOIN sep_cohort ON {player} = sep_cohort.pid
-                    WHERE substr(client_ts, 1, 10) < date(sep_cohort.cday, '+{window_days} days')
-                          AND client_ts < sep_cohort.cut
+                    WHERE {early} AND client_ts < sep_cohort.cut
                     GROUP BY sep_cohort.pid HAVING count(DISTINCT {source.session}) >= 2"""
             )
         }
         counts = {}
-        for row in connection.execute("SELECT pid, key, n FROM sep_early"):
+        for row in readbudget.ticked(connection.execute("SELECT pid, key, n FROM sep_early")):
             if row["pid"] in eligible:
                 counts.setdefault(row["key"], {})[row["pid"]] = row["n"]
         stability._device_tables(connection, source, "sep_cohort", "pid")
         attributes = {name: {} for name in CATEGORIES}
-        for pid, country, platform, version in connection.execute(
-            "SELECT pid, country, platform, app_version FROM sep_cohort"
-        ):
+        rows = connection.execute("SELECT pid, country, platform, app_version FROM sep_cohort")
+        for pid, country, platform, version in readbudget.ticked(rows):
             attributes["country"][pid] = country
             attributes["platform"][pid] = platform
             attributes["app_version"][pid] = version
-        for row in connection.execute("SELECT pid, tier, ram_band FROM launch_device"):
+        rows = connection.execute("SELECT pid, tier, ram_band FROM launch_device")
+        for row in readbudget.ticked(rows):
             attributes["tier"][row["pid"]] = row["tier"]
             attributes["ram_band"][row["pid"]] = row["ram_band"]
-        for row in connection.execute("SELECT pid, model, os_version FROM launch_model"):
+        rows = connection.execute("SELECT pid, model, os_version FROM launch_model")
+        for row in readbudget.ticked(rows):
             attributes["model"][row["pid"]] = row["model"]
             attributes["os_version"][row["pid"]] = row["os_version"]
-        for row in connection.execute(
-            f"""SELECT {player} AS pid, {param("MEDIA_SOURCE")} AS source, min(client_ts)
-                FROM {table} WHERE name=? AND {param("STATE")}='Install'
-                      AND {player} IN (SELECT pid FROM sep_cohort) GROUP BY pid""",
-            [ATTRIBUTION],
-        ):
-            attributes["media_source"][row["pid"]] = row["source"]
+        if kept is not None:
+            attributes["media_source"].update(kept["media_source"])
+        else:
+            rows = connection.execute(
+                f"""SELECT {player} AS pid, {param("MEDIA_SOURCE")} AS source, min(client_ts)
+                    FROM {table} WHERE name=? AND {param("STATE")}='Install'
+                          AND {player} IN (SELECT pid FROM sep_cohort) GROUP BY pid""",
+                [ATTRIBUTION],
+            )
+            for row in readbudget.ticked(rows):
+                attributes["media_source"][row["pid"]] = row["source"]
 
     features = []
     popular = sorted(counts.items(), key=lambda item: (-len(item[1]), item[0]))[:MAX_KEYS]
-    for key, per_player in popular:
+    for key, per_player in readbudget.ticked(popular):
         fact_label, human = _event_label(labeler, key, window_days)
         features.append(
             {
@@ -301,7 +336,7 @@ def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=
         )
         values = sorted(per_player.values())
         usual = max(2, values[len(values) // 2])
-        repeat = {pid for pid, n in per_player.items() if n >= usual}
+        repeat = {pid for pid, n in readbudget.ticked(per_player.items()) if n >= usual}
         if repeat and len(repeat) != len(per_player):
             features.append(
                 {
@@ -322,7 +357,7 @@ def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=
     )
     for name, phrase in CATEGORIES.items():
         groups = {}
-        for pid, value in attributes[name].items():
+        for pid, value in readbudget.ticked(attributes[name].items()):
             if value and value != "unknown" and pid in eligible:
                 groups.setdefault(value, set()).add(pid)
         for value, members in groups.items():

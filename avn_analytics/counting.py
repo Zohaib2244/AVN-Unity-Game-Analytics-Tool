@@ -13,7 +13,7 @@ import re
 from math import ceil
 from statistics import median
 
-from . import insights, rules
+from . import event_days, insights, rules
 
 METRICS = ("count", "players", "sessions", "sum", "avg", "min", "max", "median", "p90")
 NUMERIC_METRICS = ("sum", "avg", "min", "max", "median", "p90")
@@ -97,6 +97,77 @@ def _statistic(metric, values):
     return median(values) if metric == "median" else _percentile(values, 0.9)
 
 
+def kept_columns(event):
+    """{PARAMETER: column} of the parameters the kept per-player-day rows (event_days.py) hold for
+    this event name, as sent (a text cut short is left out)."""
+    found = {}
+    for column, param, names, cut in event_days.KEYS:
+        if cut:
+            continue
+        if (names is event_days.ANALYSIS and event.endswith("_ANALYSIS")) or (
+            names is not event_days.ANALYSIS and event in names
+        ):
+            found[param] = column
+    return found
+
+
+def kept_answerable(event, tests, groups, metric):
+    """Whether the kept per-player-day rows (event_days.py) can answer this question exactly,
+    judged from the question alone (nothing is read): only event and player counts, with tests
+    and splits over kept parameters (the other metrics need each event's value, or its session).
+    `tests` are the normalised tests (each with a "param"), `groups` the group_by items."""
+    if metric not in ("count", "players"):
+        return False
+    columns = kept_columns(event)
+    if any(test["param"] not in columns for test in tests):
+        return False
+    return all(
+        item[6:] in columns if item.startswith("param:") else True  # day and dimensions: columns
+        for item in groups
+    )
+
+
+def _kept_hits(storage, connection, source, start, end, filters, event, tests, groups, metric):
+    """temp.hits (player, num, events, g0...) of the matching events from the kept rows, or False
+    when they can't answer exactly (`kept_answerable`, or the rows are not usable now)."""
+    if not kept_answerable(event, tests, groups, metric):
+        return False
+    columns = kept_columns(event)
+    splits = [
+        columns[item[6:]] if item.startswith("param:") else item  # else: a column of the rows
+        for item in groups
+    ]
+    if not event_days.scoped(storage, connection, source, start, end, filters, [event]):
+        return False
+    clauses, args = ["1"], []
+    if tests:
+        # The kept value of a parameter is what json_extract(params) gives, so the same tests apply
+        # to a one-key document made from the column.
+        document = (
+            "json_object("
+            + ", ".join(
+                f"'{param}', {column}"
+                for param, column in columns.items()
+                if param in {test["param"] for test in tests}
+            )
+            + ")",
+            "$",
+        )
+        for test in tests:
+            sql, test_args = rules.test_sql(test["param"], test["op"], test["value"], document)
+            clauses.append(sql)
+            args += test_args
+    names = "".join(f", {column} AS g{i}" for i, column in enumerate(splits))
+    connection.execute("DROP TABLE IF EXISTS temp.hits")
+    connection.execute(
+        f"""CREATE TEMP TABLE hits AS
+            SELECT player, NULL AS num, events{names}
+            FROM temp.day_events WHERE {" AND ".join(clauses)}""",
+        args,
+    )
+    return True
+
+
 def count_events(
     storage,
     game_id,
@@ -129,36 +200,43 @@ def count_events(
             raise ValueError(f"metric {metric} needs param, the numeric parameter to measure.")
         param = _name(param, "param")
     storage.get_game(game_id)
+    event_days.refreshed(storage, game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
         source = insights.read_source(storage, connection)
-        condition, args = insights.where(start, end, filters, source=source)
-        document = rules.PARAMS if source.facts else rules.PAYLOAD
-        clauses = [f"name=? AND {condition}"]
-        args = [event, *args]
-        for test in tests:
-            sql, test_args = rules.test_sql(test["param"], test["op"], test["value"], document)
-            clauses.append(sql)
-            args += test_args
-        measured = source.param(param) if numeric else None
-        number = (
-            f"CASE WHEN {rules._is_number(measured)} THEN CAST({measured} AS REAL) END"
-            if numeric
-            else "NULL"
-        )
-        columns = ", ".join(f"{_group_sql(item, source)} AS g{i}" for i, item in enumerate(groups))
-        connection.execute("DROP TABLE IF EXISTS temp.hits")
-        connection.execute(
-            f"""CREATE TEMP TABLE hits AS
-                SELECT client_ts, {source.player} AS player, {source.session} AS session_id,
-                       {number} AS num{", " + columns if columns else ""}
-                FROM {source.table} WHERE {" AND ".join(clauses)}""",
-            args,
-        )
+        # `hits` has one row per matching event, or per kept row standing for `events` of them.
+        if not _kept_hits(
+            storage, connection, source, start, end, filters, event, tests, groups, metric
+        ):
+            condition, args = insights.where(start, end, filters, source=source)
+            document = rules.PARAMS if source.facts else rules.PAYLOAD
+            clauses = [f"name=? AND {condition}"]
+            args = [event, *args]
+            for test in tests:
+                sql, test_args = rules.test_sql(test["param"], test["op"], test["value"], document)
+                clauses.append(sql)
+                args += test_args
+            measured = source.param(param) if numeric else None
+            number = (
+                f"CASE WHEN {rules._is_number(measured)} THEN CAST({measured} AS REAL) END"
+                if numeric
+                else "NULL"
+            )
+            columns = ", ".join(
+                f"{_group_sql(item, source)} AS g{i}" for i, item in enumerate(groups)
+            )
+            connection.execute("DROP TABLE IF EXISTS temp.hits")
+            connection.execute(
+                f"""CREATE TEMP TABLE hits AS
+                    SELECT client_ts, {source.player} AS player, {source.session} AS session_id,
+                           {number} AS num, 1 AS events{", " + columns if columns else ""}
+                    FROM {source.table} WHERE {" AND ".join(clauses)}""",
+                args,
+            )
         names = [f"g{i}" for i in range(len(groups))]
         by = f" GROUP BY {', '.join(names)}" if names else ""
         in_sql = metric in ("count", "players", "sessions", "sum", "avg", "min", "max")
         value_sql = {
-            "count": "count(*)",
+            "count": "sum(events)",
             "players": "count(DISTINCT player)",
             "sessions": "count(DISTINCT session_id)",
             "sum": "sum(num)",
@@ -166,8 +244,9 @@ def count_events(
             "min": "min(num)",
             "max": "max(num)",
         }.get(metric, "NULL")
-        shape = f"""count(*) AS events, count(DISTINCT player) AS players,
-                    count(*) FILTER (WHERE num IS NULL) AS ignored, {value_sql} AS value"""
+        shape = f"""sum(events) AS events, count(DISTINCT player) AS players,
+                    coalesce(sum(events) FILTER (WHERE num IS NULL), 0) AS ignored,
+                    {value_sql} AS value"""
         total = dict(connection.execute(f"SELECT {shape} FROM hits").fetchone())
         if not total["events"]:
             return {

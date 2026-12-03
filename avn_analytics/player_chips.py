@@ -16,7 +16,10 @@ The chip shapes are checked here; anything unexpected is a ValueError with a sen
 """
 
 import math
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+
+from . import activity, player_lifetime, segments, summaries
 
 ATTRIBUTION = "ATTRIBUTION_ANALYSIS"
 AD = "AD_ANALYSIS"
@@ -301,7 +304,7 @@ def resolve_costs(storage, game_id, found):
             value = storage.scans.get(
                 storage, game_id, ("player-cost-values",), lambda: _cost_values(storage, game_id)
             )
-        low, high = item["min"], item["max"]
+        low, high = segments.money(item["min"]), segments.money(item["max"])
         keep = [
             pid
             for pid, numbers in value.items()
@@ -337,8 +340,11 @@ def _cost_values(storage, game_id):
         if not bought.get(key) or not spend.get(key):
             continue
         cpi = spend[key] / bought[key]
-        earned = sum(item["days"].values())
-        value[item["pid"]] = {"cost": cpi, "paid_back": 100 * earned / cpi}
+        earned = segments.money(sum(item["days"].values()))
+        value[item["pid"]] = {
+            "cost": segments.money(cpi),
+            "paid_back": segments.money(100 * earned / cpi),
+        }
     return value
 
 
@@ -359,40 +365,120 @@ def apply_filters(storage, game_id, filters):
 
 def members(storage, game_id, chips):
     """Membership is lifetime-wide and independent of the days displayed on a page."""
-    from .insights import read_source, where
+    from .insights import pinned, read_source, where
+    from .insights import rolled as insights_rolled
 
     def compute():
         found = resolved(storage, game_id, chips)
+        player_lifetime.refreshed(storage, game_id)
         with storage.connect(storage.game_path(game_id)) as connection:
+            # Every condition a kept player row can answer (install source, earned, level, install
+            # day, last seen, ad format...) is a test of one row per player; the facts are read
+            # only for the others.
+            with player_lifetime.reading(connection, storage.settings) as view:
+                if view is not None:
+                    row_source = player_lifetime.open_source("s", view.through)
+                    if segments.summarised(found, row_source):
+                        tests, args = [], []
+                        for condition in found:
+                            sql, values = segments.clause(condition, row_source)
+                            tests.append(sql)
+                            args += values
+                        return frozenset(
+                            row[0]
+                            for row in connection.execute(
+                                f"SELECT s.player FROM {view.summary} AS s"
+                                f" WHERE {' AND '.join(tests) or '1'}",
+                                args,
+                            )
+                        )
             source = read_source(storage, connection)
-            sql, args = where("0001-01-01", "9999-12-31", {"segments": found}, source=source)
-            return frozenset(
-                row[0]
-                for row in connection.execute(
+            first, last = "0001-01-01", "9999-12-31"
+
+            def cursor():
+                # one snapshot for the hourly rows, the kept player rows and the facts tail
+                nonlocal source
+                source = pinned(connection, source)
+                if source.integer_times and activity.SUMMARY.enabled(storage.settings):
+                    return activity.current(connection)
+                return None
+
+            with summaries.reading(connection, cursor) as through:
+                if through:
+                    history, args = activity.history(through)
+                    rolled = replace(insights_rolled(source), table="chip_activity")
+                    tests = []
+                    bindings = [*args, first, last]
+                    for item in found:
+                        can_roll = item.get("aggregate") in (
+                            "count",
+                            "days",
+                            "sessions",
+                            "first_seen",
+                            "last_seen",
+                        ) and not (item.get("tests") or item.get("rule"))
+                        test, values = segments.clause(
+                            item, rolled if can_roll else source, rolled=can_roll
+                        )
+                        tests.append(f"AND {test}")
+                        bindings.extend(values)
+                    rows = connection.execute(
+                        f"""WITH chip_activity AS (SELECT * FROM {history})
+                            SELECT DISTINCT player FROM chip_activity
+                            WHERE first_ts>=? AND first_ts<? AND player IS NOT NULL
+                            {" ".join(tests)}""",
+                        bindings,
+                    )
+                    return frozenset(row[0] for row in rows)
+                sql, args = where(first, last, {"segments": found}, source=source)
+                rows = connection.execute(
                     f"SELECT DISTINCT {source.player} FROM {source.table} "
                     f"WHERE {sql} AND {source.identified}",
                     args,
                 )
-            )
+                return frozenset(row[0] for row in rows)
 
     return storage.scans.get(storage, game_id, ("chip-members", chips), compute)
 
 
 def counts(storage, game_id, start, end, filters, items):
     """Saved-group counts within the current days/build/filters; scan that population once."""
-    from .insights import read_source, where
+    from .insights import pinned, read_source, rollup_through, where
+    from .insights import rolled as insights_rolled
 
+    rollup = storage.settings.activity_rollup
+    if rollup:
+        activity.refreshed(storage, game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
         source = read_source(storage, connection)
-        sql, args = where(start, end, filters, source=source)
-        population = {
-            row[0]
-            for row in connection.execute(
-                f"SELECT DISTINCT {source.player} FROM {source.table} "
-                f"WHERE {sql} AND {source.identified}",
-                args,
-            )
-        }
+        seen = source
+
+        def cursor():
+            # The kept player rows (segments) must be read in the snapshot of the hourly rows.
+            nonlocal seen
+            seen = pinned(connection, source)
+            if not activity.SUMMARY.enabled(storage.settings):
+                return None
+            return rollup_through(connection, seen, start, end, filters)
+
+        with summaries.reading(connection, cursor) as through:
+            if through:
+                kept, kept_args = where(start, end, filters, source=insights_rolled(seen))
+                sql, args = where(start, end, filters, source=seen)
+                rows = connection.execute(
+                    f"""SELECT player FROM activity_hours WHERE {kept} AND player IS NOT NULL
+                        UNION SELECT {seen.player} FROM {seen.table}
+                        WHERE {sql} AND {seen.identified} AND id > ?""",
+                    (*kept_args, *args, through),
+                )
+            else:
+                sql, args = where(start, end, filters, source=seen)
+                rows = connection.execute(
+                    f"SELECT DISTINCT {seen.player} FROM {seen.table}"
+                    f" WHERE {sql} AND {seen.identified}",
+                    args,
+                )
+            population = {row[0] for row in rows}
     return {
         "all": len(population),
         "counts": {
@@ -411,7 +497,24 @@ def options(storage, game_id):
     from .insights import read_source
 
     storage.get_game(game_id)
+    player_lifetime.refreshed(storage, game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
+        with player_lifetime.reading(connection, storage.settings) as view:
+            if view is not None:
+                # One row per (player, value) is kept, so a value's players are a count of rows.
+                def values(event, key, tests=(), limit=50):
+                    state = dict(tests).get("STATE")
+                    return [
+                        {"value": row["value"], "players": row["players"]}
+                        for row in connection.execute(
+                            f"""SELECT value, count(DISTINCT player) AS players
+                                FROM {view.values} WHERE src=? AND param=? AND state=?
+                                GROUP BY value ORDER BY players DESC, value LIMIT ?""",
+                            (event, key, state, limit),
+                        )
+                    ]
+
+                return _option_lists(values)
         source = read_source(storage, connection)
         table, player, param = source.table, source.player, source.param
 
@@ -423,18 +526,22 @@ def options(storage, game_id):
                     f"""SELECT CAST({param(key)} AS TEXT) AS value,
                                count(DISTINCT {player}) AS players
                         FROM {table} WHERE name=? {filters} AND {param(key)} IS NOT NULL
-                        GROUP BY value ORDER BY players DESC LIMIT ?""",
+                        GROUP BY value ORDER BY players DESC, value LIMIT ?""",
                     (event, *[value for _, value in tests], limit),
                 )
             ]
 
-        return {
-            "campaign": values(ATTRIBUTION, "CAMPAIGN", (("STATE", "Install"),)),
-            "media_source": values(ATTRIBUTION, "MEDIA_SOURCE", (("STATE", "Install"),)),
-            "ad_format": values(AD, "FORMAT", (("STATE", "Show"),)),
-            "ad_network": values(AD, "NETWORK", (("STATE", "Revenue"),)),
-            "ad_creative": values(AD, "CREATIVE_ID", (("STATE", "Revenue"),), TOP_CREATIVES),
-        }
+        return _option_lists(values)
+
+
+def _option_lists(values):
+    return {
+        "campaign": values(ATTRIBUTION, "CAMPAIGN", (("STATE", "Install"),)),
+        "media_source": values(ATTRIBUTION, "MEDIA_SOURCE", (("STATE", "Install"),)),
+        "ad_format": values(AD, "FORMAT", (("STATE", "Show"),)),
+        "ad_network": values(AD, "NETWORK", (("STATE", "Revenue"),)),
+        "ad_creative": values(AD, "CREATIVE_ID", (("STATE", "Revenue"),), TOP_CREATIVES),
+    }
 
 
 def player_values(storage, game_id, players):
@@ -447,23 +554,27 @@ def player_values(storage, game_id, players):
 
     game = storage.get_game(game_id)
     marks = ",".join("?" * len(players))
+    player_lifetime.refreshed(storage, game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
-        source = read_source(storage, connection)
-        table, player, param = source.table, source.player, source.param
-        rows = connection.execute(
-            f"""SELECT {player} AS pid,
-                       max(CASE WHEN name=? AND {param("STATE")}='Install'
-                                THEN coalesce({param("CAMPAIGN")}, {param("MEDIA_SOURCE")}) END)
-                           AS campaign,
-                       min(CASE WHEN name='first_open' THEN substr(client_ts, 1, 10) END) AS cday,
-                       sum(CASE WHEN name=? AND {param("STATE")}='Revenue'
-                                THEN coalesce(CAST({param("REVENUE")} AS REAL), 0)
-                                WHEN name=?
-                                THEN coalesce(CAST({param("BANNER_REVENUE")} AS REAL), 0)
-                                ELSE 0 END) AS earned
-                FROM {table} WHERE {player} IN ({marks}) GROUP BY pid""",
-            (ATTRIBUTION, AD, LEVEL, *players),
-        ).fetchall()
+        rows = _kept_player_values(storage, connection, players, marks)
+        if rows is None:
+            source = read_source(storage, connection)
+            table, player, param = source.table, source.player, source.param
+            rows = connection.execute(
+                f"""SELECT {player} AS pid,
+                           max(CASE WHEN name=? AND {param("STATE")}='Install'
+                                    THEN coalesce({param("CAMPAIGN")}, {param("MEDIA_SOURCE")})
+                                    END) AS campaign,
+                           min(CASE WHEN name='first_open' THEN substr(client_ts, 1, 10) END)
+                               AS cday,
+                           sum(CASE WHEN name=? AND {param("STATE")}='Revenue'
+                                    THEN coalesce(CAST({param("REVENUE")} AS REAL), 0)
+                                    WHEN name=?
+                                    THEN coalesce(CAST({param("BANNER_REVENUE")} AS REAL), 0)
+                                    ELSE 0 END) AS earned
+                    FROM {table} WHERE {player} IN ({marks}) GROUP BY pid""",
+                (ATTRIBUTION, AD, LEVEL, *players),
+            ).fetchall()
     found = {row["pid"]: dict(row) for row in rows}
     days = sorted({item["cday"] for item in found.values() if item["cday"]})
     spend, bought = {}, {}
@@ -477,7 +588,7 @@ def player_values(storage, game_id, players):
     for pid, item in found.items():
         key = (item["campaign"], item["cday"])
         cpi = spend[key] / bought[key] if bought.get(key) and spend.get(key) else None
-        earned = round(item["earned"] or 0.0, 4)
+        earned = round(segments.money(item["earned"] or 0.0), 4)
         result[pid] = {
             "campaign": item["campaign"],
             "install_day": item["cday"],
@@ -486,3 +597,17 @@ def player_values(storage, game_id, players):
             "paid_back": round(earned / cpi, 4) if cpi else None,
         }
     return result
+
+
+def _kept_player_values(storage, connection, players, marks):
+    """player_values' rows (pid, campaign, cday, earned) from the kept player rows, or None."""
+    with player_lifetime.reading(connection, storage.settings) as view:
+        if view is None:
+            return None
+        return connection.execute(
+            f"""SELECT s.player AS pid, s.campaign_max AS campaign,
+                       {player_lifetime.day_of("s.open_us")} AS cday,
+                       s.ad_revenue + s.banner_revenue AS earned
+                FROM {view.summary} AS s WHERE s.player IN ({marks})""",
+            list(players),
+        ).fetchall()

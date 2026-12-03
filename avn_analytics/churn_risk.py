@@ -19,7 +19,7 @@ staying (`separators.py`).
 from datetime import date, timedelta
 from statistics import median
 
-from . import insights
+from . import insights, player_lifetime, player_reads, readbudget
 from .exports import period_bounds
 
 SESSION_EVENT = "session_start"
@@ -81,54 +81,71 @@ def sentence(item):
     )
 
 
+def _classify(last, rows):
+    """{"as_of", "risky", "totals"} from the day the data runs to (text) and (player, day number)
+    rows ordered by player then day (day numbers are date ordinals)."""
+    if not last:
+        return {"as_of": None, "risky": {}, "totals": {}}
+    as_of = date.fromisoformat(last).toordinal()
+    totals = {"players": 0, "too_new": 0, "steady": 0, "slipping": 0, "gone": 0, "long_gone": 0}
+    risky = {}
+    current, days = None, []
+
+    def finish():
+        if current is None:
+            return
+        totals["players"] += 1
+        found = classify(days, as_of)
+        if found is None:
+            totals["too_new"] += 1
+            return
+        totals[found["state"]] += 1
+        if found["state"] in STATES:
+            risky[current] = found
+
+    for pid, day in readbudget.ticked(rows):
+        if pid != current:
+            finish()
+            current, days = pid, []
+        days.append(day)
+    finish()
+    return {"as_of": last, "risky": risky, "totals": totals}
+
+
 def _scan(storage, game_id):
     """The players at risk as of the data's last day ({pid: numbers}), and totals for everyone."""
 
     def compute():
+        player_lifetime.refreshed(storage, game_id)
         with storage.connect(storage.game_path(game_id)) as connection:
+            # The kept player rows hold each player's days with a session start (and the last day
+            # of any event), so no session_start of all history is read.
+            with player_reads.churn_days(storage, connection, EXCLUDED) as found:
+                if found is not None:
+                    last, rows = found
+                    return _classify(
+                        last, ((pid, day + player_lifetime.ORDINAL_EPOCH) for pid, day in rows)
+                    )
             source = insights.read_source(storage, connection)
             condition, args = insights.where("0001-01-01", "9999-12-31", EXCLUDED, source=source)
             last = connection.execute(
                 f"SELECT max(substr(client_ts, 1, 10)) FROM {source.table} WHERE {condition}", args
             ).fetchone()[0]
             if not last:
-                return {"as_of": None, "risky": {}, "totals": {}}
-            as_of = date.fromisoformat(last).toordinal()
-            totals = {
-                "players": 0,
-                "too_new": 0,
-                "steady": 0,
-                "slipping": 0,
-                "gone": 0,
-                "long_gone": 0,
-            }
-            risky = {}
-            current, days = None, []
-
-            def finish():
-                if current is None:
-                    return
-                totals["players"] += 1
-                found = classify(days, as_of)
-                if found is None:
-                    totals["too_new"] += 1
-                    return
-                totals[found["state"]] += 1
-                if found["state"] in STATES:
-                    risky[current] = found
-
-            for pid, day in connection.execute(
-                f"""SELECT {source.player}, substr(client_ts, 1, 10) AS day FROM {source.table}
-                    WHERE name=? AND {source.identified} AND {condition}
-                    GROUP BY {source.player}, day ORDER BY {source.player}, day""",
-                [SESSION_EVENT, *args],
-            ):
-                if pid != current:
-                    finish()
-                    current, days = pid, []
-                days.append(date.fromisoformat(day).toordinal())
-            finish()
-            return {"as_of": last, "risky": risky, "totals": totals}
+                return _classify(None, ())
+            return _classify(
+                last,
+                (
+                    (pid, date.fromisoformat(day).toordinal())
+                    for pid, day in connection.execute(
+                        f"""SELECT {source.player}, substr(client_ts, 1, 10) AS day
+                            FROM {source.table}
+                            WHERE name=? AND {source.identified} AND {condition}
+                            GROUP BY {source.player}, day ORDER BY {source.player}, day""",
+                        [SESSION_EVENT, *args],
+                    )
+                ),
+            )
 
     return storage.scans.get(storage, game_id, ("churn-scan",), compute)
 

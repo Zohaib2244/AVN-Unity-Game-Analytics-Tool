@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from fastapi import HTTPException
 
 from . import activity as activity_totals
-from . import conditions, event_stats, stories
+from . import conditions, event_stats, stories, summaries
 from .insights import (
     HIDDEN_PARAMS,
     LEGACY,
@@ -45,11 +45,13 @@ def _each_param(source):
     return "events, json_each(events.payload, '$.params') AS p"
 
 
-def _observed_params(connection, app_version="", source=LEGACY):
+def _observed_params(connection, app_version="", source=LEGACY, *, use_totals=True):
     """name -> key -> {types, count} for every parameter ever sent."""
     seen = defaultdict(dict)
     version = source.envelope("app_version")
-    rows = event_stats.param_totals(connection, app_version) if source.facts else None
+    rows = (
+        event_stats.param_totals(connection, app_version) if source.facts and use_totals else None
+    )
     if rows is None:
         rows = connection.execute(
             f"""SELECT name, p.key AS key, p.type AS type, count(*) AS count
@@ -89,9 +91,10 @@ def overview(storage, game_id, start, end, filters, timezone_offset_minutes=0):
     day = day_expression(timezone_offset_minutes)
     event_stats.refreshed(storage, game_id)
     activity_totals.refreshed(storage, game_id)
+    use_totals = event_stats.enabled(storage.settings)
     with storage.connect(storage.game_path(game_id)) as connection:
         source = read_source(storage, connection)
-        totals = event_stats.name_totals(connection) if source.facts else None
+        totals = event_stats.name_totals(connection) if source.facts and use_totals else None
         players = event_stats.name_players(connection) if totals is not None else None
         if totals is not None and players is not None:
             ever = {
@@ -136,7 +139,7 @@ def overview(storage, game_id, start, end, filters, timezone_offset_minutes=0):
             f"SELECT name, {day} AS day, sum(events) AS events FROM {scoped} GROUP BY name, day"
         ):
             series[row["name"]][row["day"]] = row["events"]
-        params = _observed_params(connection, source=source)
+        params = _observed_params(connection, source=source, use_totals=use_totals)
     days = _days(start, end, timezone_offset_minutes)
     now = datetime.now(UTC)
     similar = defaultdict(list)
@@ -277,9 +280,34 @@ def detail(storage, game_id, name, start, end, filters, timezone_offset_minutes=
         condition, args = where(start, end, filters, source=source)
         scope = f"name=? AND {condition}"
         base = (name, *args)
-        if not connection.execute("SELECT 1 FROM events WHERE name=? LIMIT 1", (name,)).fetchone():
-            if not definition:
-                raise HTTPException(404, "No such event")
+        with summaries.reading(
+            connection,
+            lambda: (
+                activity_totals.current(connection)
+                if source.facts and activity_totals.SUMMARY.enabled(storage.settings)
+                else None
+            ),
+        ) as through:
+            if not through:
+                version_rows, version_args = table, (name,)
+                version_scope = "WHERE name=?"
+                count, last, player = "count(*)", "client_ts", source.player
+            else:
+                version_rows, version_args = activity_totals.history(through, name=name)
+                version_scope = ""
+                count, last, player = "sum(events)", "last_ts", "player"
+            versions = [
+                dict(row)
+                for row in connection.execute(
+                    f"""SELECT coalesce({version}, 'unknown') AS version,
+                               {count} AS events, count(DISTINCT {player}) AS players,
+                               max({last}) AS last_seen
+                        FROM {version_rows} {version_scope} GROUP BY version""",
+                    version_args,
+                )
+            ]
+        if not versions and not definition:
+            raise HTTPException(404, "No such event")
         scoped = scope_events(connection, start, end, filters, only=name, source=source)
         series = {
             row["day"]: dict(row)
@@ -288,17 +316,8 @@ def detail(storage, game_id, name, start, end, filters, timezone_offset_minutes=
                     FROM {scoped} GROUP BY day"""
             )
         }
-        versions = [
-            dict(row)
-            for row in connection.execute(
-                f"""SELECT coalesce({version}, 'unknown') AS version,
-                           count(*) AS events, count(DISTINCT {source.player}) AS players,
-                           max(client_ts) AS last_seen
-                    FROM {table} WHERE name=? GROUP BY version""",
-                (name,),
-            )
-        ]
-        every_version = (event_stats.versions(connection) if source.facts else None) or [
+        totals_enabled = source.facts and event_stats.enabled(storage.settings)
+        every_version = (event_stats.versions(connection) if totals_enabled else None) or [
             row["version"]
             for row in connection.execute(
                 f"SELECT DISTINCT coalesce({version}, 'unknown') AS version FROM {table}"
@@ -366,7 +385,7 @@ def detail(storage, game_id, name, start, end, filters, timezone_offset_minutes=
             for row in connection.execute(
                 f"""SELECT client_ts, {version} AS version,
                            {source.environment} AS environment, {source.params} AS params
-                    FROM {table} WHERE {scope} ORDER BY client_ts DESC, event_id LIMIT ?""",
+                    FROM {table} WHERE {scope} ORDER BY {source.time} DESC, event_id LIMIT ?""",
                 (*base, SAMPLES),
             )
         ]
@@ -456,18 +475,34 @@ def mappings(storage, game_id, app_version="", detail=True, verdict=False):
     examples = defaultdict(lambda: defaultdict(list))
     if detail:
         event_stats.refreshed(storage, game_id)
+    use_totals = event_stats.enabled(storage.settings)
     with storage.connect(storage.game_path(game_id)) as connection:
         source = read_source(storage, connection)
         rows_from, version = source.table, source.envelope("app_version")
         scope = f"(? = '' OR {version} = ?)"
         if detail:
-            versions = [
-                row[0]
-                for row in connection.execute(
-                    f"SELECT DISTINCT {version} FROM {rows_from} WHERE {version} IS NOT NULL"
-                )
-            ]
-            totals = event_stats.name_totals(connection, app_version) if source.facts else None
+            kept_versions = (
+                event_stats.versions(connection, include_missing=False)
+                if source.facts and use_totals
+                else None
+            )
+            # The stable sort preserves first observation order for case-only spelling variants.
+            if kept_versions is None or len({version_key(item) for item in kept_versions}) != len(
+                kept_versions
+            ):
+                versions = [
+                    row[0]
+                    for row in connection.execute(
+                        f"SELECT DISTINCT {version} FROM {rows_from} WHERE {version} IS NOT NULL"
+                    )
+                ]
+            else:
+                versions = kept_versions
+            totals = (
+                event_stats.name_totals(connection, app_version)
+                if source.facts and use_totals
+                else None
+            )
             if totals is not None:
                 observed = {
                     name: {"name": name, "events": item["events"], "last_seen": item["last_seen"]}
@@ -482,14 +517,14 @@ def mappings(storage, game_id, app_version="", detail=True, verdict=False):
                         scope_args,
                     )
                 }
-            params = _observed_params(connection, app_version, source)
+            params = _observed_params(connection, app_version, source, use_totals=use_totals)
             # Example values come from the same most recent events the meanings below read:
             # counting every value the game ever sent grew with its whole history (minutes on a
             # large game) for a handful of examples per parameter.
             for row in connection.execute(
                 f"""SELECT name, p.key AS key, p.value AS value, count(*) AS count
                    FROM (SELECT name, {source.params} AS params FROM {rows_from}
-                         WHERE {scope} ORDER BY client_ts DESC, event_id
+                         WHERE {scope} ORDER BY {source.time} DESC, event_id
                          LIMIT {MAPPING_SCAN}) AS recent, json_each(recent.params) AS p
                    WHERE p.type IN ('text', 'integer', 'real')
                    GROUP BY name, p.key, p.value ORDER BY count DESC LIMIT 4000""",
@@ -501,7 +536,7 @@ def mappings(storage, game_id, app_version="", detail=True, verdict=False):
             f"""SELECT name, {source.params} AS params, {source.player} AS player,
                        {version} AS app_version
                 FROM {rows_from} WHERE {scope}
-                ORDER BY client_ts DESC, event_id LIMIT {MAPPING_SCAN}""",
+                ORDER BY {source.time} DESC, event_id LIMIT {MAPPING_SCAN}""",
             scope_args,
         )
         # What an event means depends only on its name, parameters and version, and most events

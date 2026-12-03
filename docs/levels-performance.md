@@ -20,32 +20,8 @@ shows a preparation message, and keeps previous results during refresh. A prepar
 retry action. The 60-second individual request limit is unchanged. A stopped/unavailable worker and
 callers that do not request asynchronous preparation retain the live fallback.
 
-## Reproducible capacity test
-
-[`scripts/benchmark_levels.py`](../scripts/benchmark_levels.py) creates a **marked synthetic**
-fixture: 400 players, 200 levels for most players, one player reaching 4,000 levels, changing SDK
-sequence numbers/attempt/ad IDs and five events per level. It resets only derived prepared tables
-between implementations. It refuses unmarked directories and applies the benchmark disk reserve.
-
-```bash
-. scripts/_env.sh
-.venv/bin/python scripts/benchmark_levels.py generate --dir /tmp/avn-long-levels
-.venv/bin/python scripts/benchmark_levels.py measure --dir /tmp/avn-long-levels \
-  --baseline-ref <baseline-commit> --json /tmp/avn-long-levels/results.json --check-refresh
-```
-
-For a resource-limited candidate run, mount this checkout read-only and the marked fixture at
-`/fixture` in the project's Python runtime image. Use `--network none --read-only --cpus 0.5
---memory 512m` and a writable scratch tmpfs, then run:
-
-```bash
-python scripts/benchmark_levels.py phase --dir /fixture \
-  --output /fixture/candidate.json --check-refresh
-```
-
-Use only a synthetic fixture mount. This is a separate disposable benchmark container, not a
-deployment. The baseline command needs Git to load the requested source revision; the normal
-runtime image can run the candidate without Git.
+The prepared Levels pipeline described here has been retired. The commands for this
+historical benchmark are available in the revision that recorded the results.
 
 ## Measured result, 2026-11-12
 

@@ -169,7 +169,7 @@ def test_backfill_and_ingest_can_run_at_the_same_time(storage):
     assert _check_facts(storage, game_id) > 2900
 
 
-def test_a_session_environment_is_recorded_as_a_change_only_when_it_changes(storage):
+def test_session_environment_is_normalized_and_updated(storage):
     game_id = _game(storage)
 
     def send(environment, event_id, session="s1", params=None):
@@ -195,21 +195,18 @@ def test_a_session_environment_is_recorded_as_a_change_only_when_it_changes(stor
             ),
         )
 
-    def changes():
+    def environments():
         with storage.connect(storage.game_path(game_id)) as connection:
-            return [
-                row["session_id"]
-                for row in connection.execute("SELECT * FROM analytics_changes ORDER BY seq")
-            ]
+            return dict(connection.execute("SELECT session_id, environment FROM sessions"))
 
     send("development", "00000000-0000-4000-8000-000000000001")
-    send("development", "00000000-0000-4000-8000-000000000002")  # same: no change
-    assert changes() == ["s1"]
+    send("development", "00000000-0000-4000-8000-000000000002")
+    assert environments() == {"s1": "development"}
     send("production", "00000000-0000-4000-8000-000000000003")
-    send("Production", "00000000-0000-4000-8000-000000000004")  # same once lowered
-    send(None, "00000000-0000-4000-8000-000000000005", "s2")  # no environment: nothing to record
+    send("Production", "00000000-0000-4000-8000-000000000004")
+    send(None, "00000000-0000-4000-8000-000000000005", "s2")
     send(None, "00000000-0000-4000-8000-000000000006", "s2", {"environment": "editor"})
-    assert changes() == ["s1", "s1", "s2"]
+    assert environments() == {"s1": "production", "s2": "editor"}
 
 
 def test_missing_or_wrong_facts_are_found_and_rewritten(storage):
@@ -307,18 +304,25 @@ def test_an_older_app_writing_raw_events_still_gets_facts(storage):
     assert _check_facts(storage, game_id) == 1
 
 
-def test_facts_from_an_older_layout_are_rebuilt_from_the_events(storage):
+def test_facts_from_an_older_layout_are_rebuilt_from_the_events_in_the_background(storage):
     game_id = _game(storage)
     _ingest(storage, game_id, events=300)
     with storage.connect(storage.game_path(game_id)) as connection:
         connection.execute("UPDATE analytics_meta SET value='0' WHERE key='schema_version'")
+        connection.execute("DELETE FROM analytics_meta WHERE key='layout'")
         connection.execute("UPDATE analytics_facts SET build='stale'")
     before = _events_digest(storage, game_id)
     _install(storage, game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
-        assert analytics.progress(connection)["phase"] == "backfill"
-        assert connection.execute("SELECT count(*) FROM analytics_facts").fetchone()[0] == 0
-    _finish(storage, game_id)
+        state = analytics.progress(connection)
+        # Nothing dropped at install: the facts stay readable until the new table is swapped in.
+        assert state["ready"] and state["migration"]["phase"] == "backfill"
+        assert connection.execute("SELECT count(*) FROM analytics_facts").fetchone()[0] > 250
+    while True:
+        with storage.connect(storage.game_path(game_id)) as connection:
+            if not analytics.pending(connection):
+                break
+            analytics.step(connection)
     _check_facts(storage, game_id)
     assert _events_digest(storage, game_id) == before
 

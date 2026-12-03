@@ -411,7 +411,8 @@ def player_summary(storage, game_id, player):
         spans = [
             (row["first"], row["last"])
             for row in connection.execute(
-                f"""SELECT min(client_ts) AS first, max(client_ts) AS last
+                f"""SELECT {source.text(f"min({source.time})")} AS first,
+                           {source.text(f"max({source.time})")} AS last
                     FROM {table} WHERE {source.player}=?
                     GROUP BY {source.session} ORDER BY first""",
                 (player,),
@@ -420,7 +421,7 @@ def player_summary(storage, game_id, player):
         rows = connection.execute(
             f"""SELECT name, client_ts, {source.params} AS params FROM {table}
                 WHERE {source.player}=? AND name IN ({marks})
-                ORDER BY client_ts DESC, event_id DESC LIMIT ?""",
+                ORDER BY {source.time} DESC, event_id DESC LIMIT ?""",
             (player, *READ_EVENTS, MAX_ROWS + 1),
         ).fetchall()
     events = [
@@ -456,7 +457,7 @@ def _cost(storage, game_id, summary, first_seen_day):
     with storage.connect(storage.game_path(game_id)) as connection:
         source = read_source(storage, connection)
         first_day = connection.execute(
-            f"SELECT min(substr(client_ts, 1, 10)) FROM {source.table}"
+            f"SELECT substr({source.text(f'min({source.time})')}, 1, 10) FROM {source.table}"
         ).fetchone()[0]
     probe = {"cday": day, "click": install.get("click_time")}
     if day and first_day and acquisition_report._updated(probe, first_day):

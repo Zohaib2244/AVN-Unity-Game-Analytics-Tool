@@ -16,8 +16,8 @@ describe('analytics processing panel', () => {
 
   it('says what is waiting', () => {
     expect(processingWaiting({ pending: {} })).toBe('Nothing');
-    expect(processingWaiting({ pending: { facts_remaining: 1200, views_waiting: 2, lag_seconds: 41.6 } })).toBe(
-      `${number(1200)} older events to copy or check · 2 answers to bring up to date · oldest prepared answer 42 s old`,
+    expect(processingWaiting({ pending: { facts_remaining: 1200 } })).toBe(
+      `${number(1200)} older events to copy or check`,
     );
   });
 

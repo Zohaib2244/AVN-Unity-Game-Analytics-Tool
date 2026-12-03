@@ -50,9 +50,6 @@ the development machine's disk would be left with less than its 5 GB reserve
   roll back together and an older version of the app (which knows nothing about facts) still
   maintains them. Ingest names its insert columns and takes the accepted count from the insert's
   own row count, which does not include rows the trigger writes.
-- Triggers on `sessions` record each session whose environment arrives or changes in
-  `analytics_changes`, in commit order. Such a change re-counts the session's events, old ones
-  included. The order of new events is the facts' `id`, so events need no separate change rows.
 - Installation is cheap and atomic: it creates the tables and triggers and records the highest
   existing event row in the same transaction, so every event is either older (copied by the
   backfill) or newer (written by the trigger). Older events are copied by `analytics.step()`, 5,000
@@ -60,13 +57,67 @@ the development machine's disk would be left with less than its 5 GB reserve
   nothing behind, and running again carries on. Then every event's facts are checked to exist
   (missing ones are added) and every fact is compared with what its event says (a wrong one is
   rewritten). Only then is the game's facts `ready`. A cheap audit (two counts) restarts the
-  checks if events and facts ever disagree. A schema version change drops the derived tables and
-  rebuilds them from the events.
+  checks if events and facts ever disagree. A layout change is migrated in the background (below);
+  nothing is rebuilt at startup.
+- Times (layout 2): `client_us` / `server_us` hold whole microseconds since the Unix epoch, and
+  `client_ts` / `server_ts` are virtual columns that decode them back to exactly the text
+  `models.timestamp()` wrote (UTC, six fractional digits, years 0001 to 9999, floor division before
+  1970). Encoding and decoding are plain SQL (`unixepoch`, `datetime`), checked by a round trip: a
+  stored time that wouldn't come back identical is kept as its text instead, the virtual column
+  passes it through, and a trigger marks the game `irregular_times`. Indexes: `client_us`;
+  `(player, client_us, event_id)`; session. Readers range and order on the integers through
+  `insights.Source` (`time`, `between()`, `bound()`): `bound()` turns any text bound into the
+  smallest microseconds whose text is at least that bound, so the integer test keeps exactly the
+  events the text test kept. A game with irregular times, or still on layout 1, is read as
+  `FACTS_TEXT` (the same SQL on the text columns), and the hourly totals aren't used for it.
+  Verification compares both the integers and the decoded text with the raw events.
 - What the facts don't store: the session's environment, environment fixes and the dictionary.
   Those are applied when facts are read, so a late `session_start`, a new fix or a mapping edit
   changes old answers at once.
 - `python -m avn_analytics.analytics status|prepare [--game ID] [--dry-run]` reports or runs the
   backfill by hand; normally the analytics worker does it.
+
+### Changing the layout: a background migration
+
+Bumping `analytics.SCHEMA_VERSION` used to drop and rebuild every game's facts inside the startup
+transaction, which held the write lock long enough on a big game that the other services gave up
+(a live deploy failed on it) and pages fell back to raw JSON until the rebuild ended. Now:
+
+1. `install()` (every service, at startup) sees meta `layout` older than `SCHEMA_VERSION` and only
+   creates an empty `analytics_facts_next` in the new layout (its index names carry the layout, so
+   both tables can exist), a trigger that writes every newly stored event into it as well, and the
+   event row boundary; 13 ms on a 250k-event game. Several services starting at once wait for the
+   lock and find it done. The current facts stay in place, `ready` and read as before. A game with
+   no facts yet, or no events, gets the new layout at once.
+2. The worker (`materialize.py`, through `analytics.step` → `migrate_step`) fills the next table in
+   short transactions exactly like a first backfill: copy the events up to the boundary, check that
+   every event has a row (coverage), check every row against its event (values). While the current
+   facts are ready, its turns alternate between the migration and its usual work, so derived
+   summaries keep catching up. A failed or interrupted step leaves nothing behind and carries on.
+3. Swap, one short transaction: drop every trigger on or naming either table (ALTER TABLE RENAME
+   rewrites trigger bodies to the new name and moves triggers with their table, so the old events
+   trigger would otherwise go on filling the renamed old table), rename `analytics_facts` to
+   `analytics_facts_old` and `analytics_facts_next` to `analytics_facts`, create the layout's
+   triggers again, and record the new `layout`, `installed_at` and `ready_at`. The derived tables
+   then rebuild on their own. Registered summaries find their triggers gone and the facts'
+   generation changed. Prepared answers' fingerprints include `ready_at`.
+4. The old table is emptied 20,000 rows per transaction and dropped once empty, so no single
+   commit frees a whole table's pages. Freed pages stay in the file for new rows (the file grows by
+   about one facts table at the peak; `storage_report --compact` gives it back).
+
+Readers pick their SQL per read from meta (`insights.read_source`): until the swap the old
+layout's (text times), after it the new one's. The new layout keeps `client_ts`/`server_ts`, so
+text SQL that meets the new table across a swap is still right, only slower. `cleanup.delete`
+removes facts from both tables (`analytics.delete_facts`). Meta `schema_version` stays "1": a
+release from before layout 2 rebuilds at startup whenever it differs, and can still read layout 2,
+so rolling back starts no rebuild (the real layout is meta `layout`). `python -m
+avn_analytics.analytics status` shows the migration's phase and progress; `prepare` finishes it.
+
+On a copy of the 250,081-event synthetic game (tmpfs): 12.4 s in 91 steps; backfill 51 steps
+(worst transaction 150 ms), coverage 13 (49 ms), values 13 (270 ms), swap 3 ms, emptying the old
+table 13 steps (203 ms). Rebuilding the hourly and event totals afterwards: 7.6 s. Every
+dashboard answer was the same before and after (`tests/test_parity.py` also runs the frozen
+reference on layout-1 facts and after migrating them; `tests/test_facts_migration.py`).
 
 Measured (synthetic games, compacted databases):
 
@@ -91,13 +142,277 @@ On the 250k synthetic game, warm 30-day facts computation took 0.78 s for Overvi
 separate measurements; the first facts Overview read after disk eviction took 3.06 s. These are
 local measurements, not predictions for a particular deployment.
 
+### Adding a derived summary
+
+The existing examples are `event_stats.py` (all-time totals and distinct player pairs),
+`activity.py` (hourly counts and replayed session rows) and `event_days.py` (player-day event
+counts and sums, see below). `summaries.py` owns their lifecycle.
+
+1. Define a `Summary` with a stable name, its own `VERSION`, the owned table names, and SQL
+   to create them and their indexes. Register the module in `summaries.registered()`. It
+   exports `SUMMARY` and `catch_up = SUMMARY.catch_up`. Storage installs registered summaries,
+   and the worker gives one backlogged summary a turn of up to `summaries.TURN_SECONDS`
+   (each chunk its own short transaction), taking summaries in turn so a long rebuild can't
+   starve the others; a summary whose catch-up raises is logged and skipped. Summary versions
+   are independent of the facts `SCHEMA_VERSION`.
+2. Implement `add(connection, low_id, high_id)` for facts `low_id < id <= high_id`. If a late
+   fact changes an entire session, attempt or other unit, supply `redo` with the same arguments.
+   It replays touched units from their facts through `high_id`. Keep each batch small. The
+   writer commits changes and `through` together, so a failed batch can be retried. Store the
+   values the game sent, then apply mappings, environment fixes and other filters at read time.
+3. Facts DELETE and UPDATE mark a summary stale. Missing triggers or tables, a version change or
+   a new facts `installed_at` (fresh install, layout swap) also invalidate its cursor. An audit
+   repair (`ready_at` reset and set again) does not: repairs add facts above the cursor or fire
+   the stale trigger. Refresh clears unusable rows in bounded batches
+   before replaying facts. Use the optional `reset(connection, limit)` for extra cleanup beyond
+   the listed tables. It returns the number of rows removed, at most `limit`, and returns zero
+   when finished. Existing event and activity totals adopt the new metadata in place.
+4. Use `with SUMMARY.read(connection) as through:` to read both the kept rows and facts with
+   `id > through` in one snapshot. If eligibility itself depends on database state, use
+   `summaries.reading(connection, cursor)` with a callback that checks eligibility and returns
+   the cursor. Consume the rows inside the snapshot. When the cursor is `None` or the query
+   cannot be answered exactly, use the existing live path. For an environment switch, add a
+   boolean `Settings` field, set `Summary.setting` to its name, and check `SUMMARY.enabled`
+   before reading. `SUMMARY.refreshed(storage, game_id)` respects that setting. The worker continues to prepare summaries so they can be enabled again.
+5. Use `tests/summary_parity.py::assert_summary_parity` with synthetic data and the existing
+   live answer as the reference. It checks nothing kept, a partial cursor, all kept, new facts
+   in the live tail, deletion with a stale cursor, and the rebuilt answer.
+
+### Player-day event rows
+
+`event_days.py` keeps `player_day_events`: for each event name, UTC day, player, app version, build,
+country, platform and reported environment, one row with the number of events, the first and last
+time (integer microseconds) and the sums the readers use. The few parameters the readers group or
+filter by are part of the key (`event_days.KEYS`, each only for the event names that send it); the
+numeric ones the readers add up are sums (`event_days.SUMS`). Both lists are in one place, so
+keeping another parameter is a one-line change plus a `VERSION` bump. A parameter with unbounded
+distinct values (ids, free text) is not a key: it would give one row per event.
+
+Rows are stored as sent. An event that reports no environment keeps its session id in the key so
+the session's environment (and a later environment fix) still applies at read time, exactly as it
+does on the facts. Absent parameters are stored as the empty blob `x''` (a primary key cannot hold
+NULL) and read back as NULL.
+
+`event_days.scoped()` builds, in one snapshot (`summaries.reading`), the rows a reader needs: the
+kept rows for the whole UTC days in the range up to the cursor, the facts newer than the cursor in
+those days, and the two edge ranges of a range that does not start or end at midnight, read from
+the facts with the same expressions. Readers weight each row by its `events` and take distinct
+players from the player column. It answers `None` (the reader uses the facts) when the setting
+`AVN_EVENT_DAY_ROLLUP` is off, the cursor is unusable (never built, stale after a deletion), the
+cursor is at 0 or more than `summaries.REFRESH_ROWS` facts behind the newest (after a deploy, a
+version bump, a layout swap or a deletion: the facts newer than the rows would all go through the
+wide GROUP BY, which is slower than the reader's own path, so the facts are read until the worker
+has caught up), or the range holds no whole day. Float sums of row sums differ from sums of events in the last digits; the
+parity tests compare floats to nine places.
+
+Ads revenue is only partly served by the rows: money, groups, banner sums and active players come
+from the kept rows or the hourly rows, but shown/paid counts distinct `AD_ID`, which the rows do
+not hold, so that part still scans the range's ad events in the facts (a narrow read, not every
+event).
+
+Questions the rows cannot answer exactly stay on the facts: medians, distinct ad ids, per-session
+counts, attempt joins, parameters that are not kept and the shapes of `count_events` that need a
+raw value. The readers say so in a comment where they fall back.
+
+### Player rows
+
+`player_lifetime.py` keeps three tables beside the facts (summary name `players`, switch
+`AVN_PLAYER_ROLLUP`): `player_summary` (one row per player), `player_days` (per player, UTC day and
+the context it was sent in) and `player_values` (distinct attribution and ad parameter values).
+They hold what the game sent; the environment fix (an event's own, else its session's, else the
+platform's), the viewer's time zone and every filter are applied when a page reads them, so a
+setting change never needs a rebuild. A chunk of new facts merges into a summary row with min, max
+and sum, or by the earliest event by (time, id), so a late event lands correctly. `player_days`
+rows are appended per chunk and added up by every read.
+
+Readers on the rows: retention and version comparison (cohort starts), churn risk, Acquisition and
+LTV, Ad impact, Who stays, Players chips, chip options and group counts, player-group first-seen
+and the install-source segment conditions. Each reads the kept rows plus the facts newer than the
+cursor in one snapshot (`player_lifetime.reading`). Where it can't be exact it uses the live path:
+
+- A viewer offset that is not a whole number of hours (day boundaries would split a UTC hour) and
+  session starts mapped by the dictionary (retention).
+- Players with more than one `first_open` (cohort pages filter on the first one, which the row keeps
+  as one record, so those players are read from their facts).
+- A tail larger than `TAIL_LIMIT` facts or `MAX_TAIL_PLAYERS` players, a stale or missing cursor,
+  irregular times, a layout older than 2, or the switch off.
+
+One snapshot. A segment answered from the kept rows needs the cursor the rows are exact up to,
+and the rows and the facts newer than the cursor must come from one snapshot: a chunk the worker
+keeps in between would be counted twice from the facts above the old cursor (sums), or a rebuild
+would clear the rows being read. `insights.read_source` therefore sets `Source.players_through`
+only on a connection with a transaction open (inside `summaries.reading`), and `insights.pinned`
+re-reads it there (`scope_events`, `player_table` and the group counts do, in the cursor callback
+of their own read). Outside a transaction a segment reads the facts. `Source.players_kept` only says
+the rows may be used (the setting is on, facts are read); the readers of `player_reads.py` open
+their own snapshot and go by it. `insights.rolled(source)` gives the hourly rows the same cursor,
+and a segment on the hourly rows without one raises instead of answering from columns they lack.
+`AVN_ANALYTICS_READ_MODE=legacy` switches every use of the kept rows off, like the other summaries.
+
+Money at a threshold. The kept `earned` is merged from per-chunk sums and a live one is a single
+`sum()`, which can differ in the last binary digit (1.3900000000000001 against 1.39). Wherever a
+sum meets a threshold, on the kept rows and on the facts alike (earned chips and segments, paid
+back), the sum and the threshold are compared at USD micro, six decimals (`segments.money`,
+`segments.money_sql`); displayed money rounds the same way first. Money has no finer meaning, so a
+player is never moved across a threshold by the order the cents were added in.
+
+Not moved (still read the events): the device tables of Who stays, distinct ad ids in Ad impact, value
+sorts on Players, the `level` and `country` sorts of `find_players`, and the early-window raw scans of
+churn. Sums of money can differ from the live path by float order (about 1e-12).
+
+Measured on a synthetic 700,000-event game (about 90 days, `scripts/benchmark.py generate --shape
+players`), warm, best of two, seconds, `AVN_PLAYER_ROLLUP=false` then default, for 7 / 30 / 60 days:
+
+| page | before | after |
+| --- | --- | --- |
+| retention | 0.84 / 0.96 / 1.06 | 0.05 / 0.19 / 0.36 |
+| churn risk | 6.55 / 6.56 / 6.50 | 2.92 / 2.89 / 2.92 |
+| Acquisition | 0.56 / 1.63 / 2.70 | 0.09 / 0.14 / 0.20 |
+| LTV | 0.58 / 1.68 / 2.84 | 0.10 / 0.19 / 0.31 |
+| Who stays | 0.12 / 2.27 / 4.07 | 0.01 (an empty answer: too few players) / 1.28 / 2.26 |
+| Ad impact | 0.21 / 1.00 / 1.81 | 0.11 / 0.39 / 0.66 |
+| Overview, install-source segment | 1.54 / 2.83 / 3.64 | 0.26 / 0.51 / 0.70 |
+| Players, install-source segment | 1.43 / 3.38 / 5.08 | 0.23 / 0.45 / 0.66 |
+| chip options | 1.65 / 1.61 / 1.64 | 0.01 / 0.01 / 0.01 |
+| chip members | 0.23 / 0.22 / 0.22 | 0.01 / 0.01 / 0.01 |
+
+Building the three tables for that game took 39 s and grew the database by about 5%. The `docs/scale/`
+run log belongs to the scale plan's owner and was not edited here.
+
+### Levels
+
+`level_rows.py` keeps each player's level-start blocks in client time and event ID order
+(`level_attempts`, a plain rowid table with a unique `(player, start_us, event_id)` key).
+An hour or reported-envelope change splits a block, and so does every `MAX_BLOCK_EVENTS`
+events, so a busy session is never rewritten whole for each new event. Activity before the
+first start is kept because it may become a start under a new mapping or supply context for a
+later exit. Blocks retain the parameters as sent, including state, attempt ID and ordinal,
+result values and the signals that explain the end of a session. The dictionary can interpret
+any event, so physical block boundaries do not decide which events count as a level start.
+
+The worker advances by facts `id` in smaller chunks. For each touched player and client hour it
+starts at the retained block at or immediately before the earliest changed position, then
+rewrites the suffix of that hour through the new cursor. Later hours retain their own anchors.
+Like the other summaries it leaves up to `CATCH_UP_ROWS` newer facts to reads (they are read
+live), so a busy game does not take a worker turn for every new event.
+
+Each block keeps its original events (zlib-compressed JSON, the last column so reads of the small
+columns stop before it) and, for count-only reads, an interpretation made with the game's
+dictionary at the time, tagged with a fingerprint of the dictionary's `canonical`, `labels` and
+`hidden` settings (`decoded_as`; other dictionary edits don't change it): the level starts it
+holds (`observed`) and a compact form in which consecutive non-level events become ordered
+caption counts (`compact`, also zlib-compressed). A count-only read uses whole blocks' compact
+form, takes only the observed starts and evidence of earlier activity from blocks before the
+range, and interprets blocks crossing a range edge from their original events, event by event.
+It does so only when every kept row carries the fingerprint of the dictionary it reads with;
+otherwise (a dictionary edit the worker has not re-interpreted yet) it interprets every kept
+event with the current mappings and labels, which is exact but slower. After an edit the worker
+re-interprets the kept blocks one player at a time (`redecode_step`, at most `REDECODE_BLOCKS`
+per transaction) in the same turn whenever the backlog of new facts is under `CATCH_UP_ROWS`,
+so a dictionary change never needs a rebuild and is applied on a busy game too. Player lists
+(one level's groups) read the original events, but only of the kept players with an
+interpreted start of that level or the next in the range. Environment corrections and segment
+membership are evaluated in the same snapshot as the kept rows and tail.
+
+For a player with at most `MAX_PART_BLOCKS` blocks the worker also keeps that player's whole
+contribution to the level table and features (`level_player_parts`, worked out from the compact
+blocks, zlib-compressed, with the same fingerprint). A count-only read in "all" scope adds it as
+it is when every one of the player's blocks lies inside the range and passes the filters, the
+player has no newer facts, and returners are not excluded; otherwise it reduces the blocks.
+
+The Levels reducer uses live histories for players with newer facts before the range end.
+Player lists compute captions and session endings for the requested level. The SDK attempt
+tools (`level_attempts.py`, `level_difficulty.py`) and Where it breaks read the facts as
+before; Where it breaks' launches and ads are left to the per-day event summary.
+
+The kept path reads a whole range without the `AVN_MAX_SCAN_EVENTS` cap: it never sets
+`too_many`, so Levels never answers "too many events in this range" or "too much player
+history" from it. That cap and its 400 warnings apply only when the original queries answer:
+legacy reads, older layouts, irregular times, an empty or invalid cursor, a summary more than
+`MAX_BEHIND` facts behind the newest fact (replaying every changed player would be unbounded)
+and `AVN_LEVEL_ROLLUP=false`. The parallel scan remains available on that path.
+
+### Tiers of questions, and the bounded fallback
+
+Every NutBot / MCP question belongs to one of three tiers (the scale plan, `docs/scale/PLAN.md`):
+
+1. **Summaries.** Answered from small kept rows (`activity`, `activity_sessions`, `event_stats`
+   and the summaries that join them): cost depends on the days, players and levels shown, not on
+   how long the game has collected.
+2. **One player.** The `(player, client_us, event_id)` index: cheap whatever the game's size.
+3. **Bounded fallback.** Questions with no summary that need ordered raw facts across many
+   players: `run_funnel`, `get_journeys`, `list_journey_players`, `get_behaviour`,
+   `compare_player_groups`, and, only when the question asks for it, `count_events` (a parameter
+   test, a parameter, or grouping by one), `find_players` (conditions, metrics, search, or a
+   `campaign`, `earned`, `paid_back` sort) and `compare_cohorts` (conditions or search);
+   `compare_player` reads the kept player table, so only its time and its sample are bounded. `avn_analytics/bounded.py` keeps them honest. The tool layer (`nutbot.py`
+   `_answer_tool`, which MCP shares) calls it; pages keep their own HTTP behaviour.
+   - **Range:** cut to the last `AVN_FREEFORM_MAX_DAYS` days (default 90). The answer carries
+     `range_cut` (asked, used, why).
+   - **Time:** the work runs under a read budget of its own (`bounded.budget`): a child of the
+     caller's (the MCP request or NutBot tool call), sharing its "nobody waits" signal and
+     counting its SQLite steps into the caller's, and ending a margin before it (the smaller of
+     2 s and a tenth of what is left), so the honest answer is sent while the caller's budget is
+     unspent. It is checked again after the work, because SQLite can interrupt a statement but
+     not a Python loop (the replay loops use `readbudget.ticked`).
+   - **Size:** the existing caps (`AVN_MAX_SCAN_EVENTS`, "Too many players", "Too much player
+     history") are turned from 400 errors into an answer, as is a spent budget:
+     `{"available": false, "reason": ..., "hint": "Narrow the date range to N days or fewer, or
+     add a filter ..."}`. It is not a tool error, so the agent passes it on in words. The usage
+     log records the call's outcome as `timeout` or `too_many`.
+   - **Samples are stated and fair.** `compare_cohorts` and `compare_player` list the 500 players
+     with the most events when at most 500 match (unchanged). With more they use a random sample
+     instead of the heaviest players: the players whose id hash is below a threshold
+     (`bounded.player_hash`, about 1 in N players), stated as `sampled`, `sample_size`,
+     `players_in_range` and `how_chosen`. The same data gives the same sample, and as the crowd
+     grows the smaller sample is part of the earlier one. `compare_player` reads the asked
+     player's own row exactly and ranks it against the sample. The sampled read stays on the kept
+     player table when the plain read is. `get_behaviour` does the same for its sequences (pairs,
+     triples, loops) once the range holds more than 300,000 events (`sequences_sample`), instead
+     of the first 300,000 rows by player id; its other numbers always count everyone.
+   - `find_players` sorted by `campaign`, `earned` or `paid_back` reads each matching player's
+     history, so it answers `available: false` when more than `bounded.MAX_VALUE_SORT_PLAYERS`
+     (20,000) players match.
+
+   A new tool that needs ordered raw facts is added to `bounded.ALWAYS` (or to `SOMETIMES` with a
+   rule in `bounded.freeform`); its description then tells the agent about `range_cut` and
+   `available: false`. The agent's guidance is in `nutbot_skills/core.md`.
+
 ## 4. Worker and persistent controls
 
 `python -m avn_analytics.materialize` is the separate Compose `worker` service. Its container has a
 512 MB memory limit, 0.5 CPU, no published ports and no Docker socket. It supervises one game at a
-time, rotates between games, and uses an expiring worker claim and per-game leases. Backfill commits
-small batches; SQL progress callbacks notice Stop during copying. Prepared reduction checkpoints at
-player batches. A stale worker cannot advance staging or publication after its lease is taken over.
+time, rotates between games, and uses an expiring worker claim. Backfill commits in small
+batches. SQL progress callbacks notice Stop during copying.
+
+Between turns the worker rests for `AVN_WORKER_REST_MS` (100 ms by default), then checks each
+game's WAL and the registry's WAL. A checkpoint is due every `AVN_WAL_CHECKPOINT_SECONDS` (300),
+or sooner if the WAL exceeds `AVN_WAL_CHECKPOINT_MB` (256 MiB). The worker first runs
+`PASSIVE` checkpoints, which copy the log into the database without blocking writers, while they
+make progress (for up to 2 s). `RESTART` and then `TRUNCATE` hold the write lock while they copy,
+and ingest waits only a few seconds for it, so they run (with a 250 ms busy timeout) only when at
+most 1,000 pages are left to copy (`walguard.RESTART_PAGES`). A blocked checkpoint logs the busy
+flag, pages in the log, pages checkpointed and the database's last worker job. It is tried again
+after 5 s, then 10, 20, 40 and every 60 s while it stays blocked; a success starts that over.
+A game's `TRUNCATE` that gets through is recorded as its last full checkpoint
+(`db_health.record_checkpoint`, shown on the Status page).
+A database connection open for `AVN_LONG_READ_SECONDS` (60) is logged once with its route, tool
+name or opening stack. This measures how long the **connection** has been open, not how long a
+read transaction has held its snapshot: a pooled or idle connection that is open but not reading
+is logged too, and does not hold back a checkpoint. Treat the log as a pointer to look at.
+
+`AVN_WORKER_SNAPSHOT_SECONDS` caps individual worker snapshots at 30 seconds by default.
+
+A facts audit (`analytics.audit`, two `count(*)`) cut
+off by the cap is logged and skipped. The rest of that turn still runs, and the audit is tried
+again after `AUDIT_SECONDS`.
+
+NutBot's MCP tools use the same `AVN_READ_DEADLINE_SECONDS` budget as dashboard and external
+MCP reads. A tool also checks the answer's deadline and stops at its next budget check when the
+answer ends. The checks cover SQLite statements, Python replays and parallel scan processes.
+A tool that changes something (`nutbot.WRITING_TOOLS`: saving, labelling, proposal cards,
+dashboard buttons) is not checked again once its handler has returned, so its change is never
+reported as a failure the agent would repeat.
 
 Global admins see Settings → Analytics processing. The desired state and revision are durable in
 the registry, separate from the acknowledged state and heartbeat. Stop remains stored over restarts;
@@ -105,93 +420,22 @@ changing the installation default cannot override it. Missing/exited/expired wor
 Unavailable. Start persists a request without claiming an absent process has started. Start/Stop
 changes are audited; team leads and members cannot inspect or change global jobs. Game readers get
 only a scoped paused hint for slow-load feedback. Errors survive a supervisor restart and remain
-visible while a failing view waits for retry; one failed view does not block every other view.
+visible until the game completes a successful turn. Other games can continue.
 
-The lifecycle tests cover Stop during backfill and player reduction, ingestion while stopped,
-resume, rapid controls, lost heartbeat, two workers, lease expiry, per-game errors and persisted Off.
+The lifecycle tests cover Stop during backfill, ingestion while stopped,
+resume, rapid controls, lost heartbeat, two workers, per-game errors and persisted Off.
 The Settings controls were exercised in a browser at desktop and 390px width in both themes;
 Start reached Running, Stop reached Stopped, keyboard focus survived status updates and writes,
 touch targets were 44px and the phone page had no horizontal overflow.
 
-## 5. Exact prepared answers
+## 5. Retired prepared views
 
-`AVN_ANALYTICS_READ_MODE=prepared` registers requested Overview and Levels specifications and uses
-complete, fresh generations. Levels publishes its compact summary and an immutable map to indexed
-player details atomically. Table and feature reads decode only counts and exact samples; a player
-drill-down decodes the selected level's bucket (64 levels per compressed bucket), not every level's
-groups. Membership masks share each player's record across groups without losing distinct entry
-and exit records. Pagination/sorting happens after selecting a level. Equivalent filter lists share a key;
-dates, scope, filters and Overview time zone remain part of the exact specification.
-
-The worker retains compressed per-player contributions. New facts identify dirty players, including
-late events with old client timestamps. Their contributions are replaced rather than added twice.
-The final reduction retains exact duration samples and recomputes neighbouring-level counts.
-Anonymous counts are separate. Overview starts with a full exact facts calculation, preserving
-cross-day identities and partial-session/time-zone semantics.
-
-A generation records its stable definition/fix/algorithm digest, fact-ID watermark, session-change
-watermark and source time. It publishes one atomic complete answer; readers cannot see staging.
-Each batch uses a consistent short SQLite snapshot. Unrelated new sessions after its fact watermark
-do not invalidate it. Session-context changes affecting covered facts or mapping/fix edits make the
-old answer ineligible. Before publishing, the worker rechecks interpretation, context and its lease.
-No read snapshot remains open between ticks. SQL checks controls every approximately 100 ms; a
-single computation has a 30-second snapshot ceiling and reports an error if it cannot finish.
-
-An expired or missing Levels generation returns HTTP 202 with `Retry-After` to browser reads using
-`Prefer: respond-async` while the worker is healthy. The browser keeps its loading state and polls
-automatically, for at most 300 retries, instead of running a cold scan in a 60-second request. A
-current preparation failure returns an actionable error; failures from an older reducer version do
-not delay a corrected rebuild. Other callers and stopped/unavailable workers retain live fallback.
-Incomplete facts use raw events for the whole query. Prepared Overview and Levels bypass the server response cache so it cannot extend
-the source freshness budget; other dashboard families retain their existing cache. Threshold edits rerender confidence without changing facts. Existing
-browser UI may explicitly show previous results while a fresh request runs, as before this change.
-
-Storage is bounded to 12 recently used specifications per game by default, with 24-hour inactivity
-expiry and a global 256 MiB logical budget for prepared rows (compressed answers, contributions,
-queues and conservative row overhead). This budget excludes raw events, stable facts and their
-change log. SQLite may retain freed pages, so it is not a physical database-file limit. No raw rows,
-database files, WAL or SHM files are removed by eviction. Additional memory guards bound a prepared
-specification to 100k players and a player batch to 25k history rows / 16 MiB of row text; one heavy
-player is retried alone within its existing 200k-row / 128 MiB allowance. Final reduction bounds
-each decoded summary to 16 MiB and conservatively accounts retained aggregate state and exact
-samples against 64 MiB. It does not charge discarded contributions cumulatively or retain every
-player's detail records. A larger query reports a recoverable preparation error; callers using live
-fallback retain its existing limits. Staging and published detail tokens are separate, so dirty
-player updates cannot leak into an older answer. All detail tables count toward the logical budget
-and cascade with their prepared view; raw data is never removed.
-
-### Measured prepared reads
-
-`scripts/benchmark_prepared.py --dir <marked-synthetic-fixture>` verifies exact answers, prepares
-from scratch, creates a new Storage instance (empty process cache), keeps the supervisor active
-and checks source freshness before timing reads. It deliberately refuses to report a stale fallback
-as a prepared measurement. Ten samples are used per endpoint; reported p95 is their maximum.
-
-For 250,013 events, in a network-isolated container limited to **512 MB and 0.5 CPU**, initial
-preparation took **24.7 s**, and peak process RSS was **115.5 MiB**. The three prepared specifications
-occupied about **5.1 MB** of logical derived storage. Restarted reads (p95):
-
-| Answer | Time |
-| --- | --- |
-| Overview | 7.7 ms |
-| Levels | 446 ms |
-| First-session Levels | 210 ms |
-| Level players | 445 ms |
-
-The same fixture without the CPU limit prepared in approximately 10 s and read Levels in
-approximately 165 ms. Both measurements had exact output parity. These are computation-path
-measurements; the earlier baseline harness separately measures HTTP/auth/serialization overhead.
-The memory/CPU-limited probe uses the project's image under a scratch tag and only a marked
-synthetic mount, never a deployment mount.
-
-The corrected 1M-event run verified prepared eligibility before every sample. Initial preparation
-was 54.7 s, peak process RSS 277.7 MiB, and derived rows occupied 20.3 MB. Restarted p95 was 6.9 ms
-for Overview, 807 ms for Levels, 323 ms for first-session Levels and 634 ms for player lists.
-Those measurements are unrestricted local computation; they do not establish the 0.5-CPU budget
-at 1M. Earlier runs that aged answers into live fallback were rejected. The 10M capacity run
-remains unvalidated because scratch preflight would leave less than the disk reserve. A 10M total
-game size is a design target, not a claim that every date/filter query at that size fits the
-interactive or prepared-memory budget.
+Set `AVN_ANALYTICS_READ_MODE=facts` in `.env` before deploying this release if you used
+`prepared`. A leftover `prepared` setting uses `facts` and logs one warning per process.
+Once a game catches up, the worker clears published and staged answers in one transaction
+before deleting child rows in bounded batches. It drops empty tables in dependency order.
+Startup leaves retired views alone. SQLite reuses the freed pages. The session-change log
+and its two triggers remain for one release so rollback can still read them.
 
 ### Ingest cost is above the target
 
@@ -204,16 +448,9 @@ measurements**. The 54% disk expansion and this write cost must be reviewed befo
 
 ## Deliberate differences from the plan
 
-- SQL triggers maintain facts/change records atomically, including writes by older binaries,
+- SQL triggers maintain facts atomically, including writes by older binaries,
   instead of duplicating extraction logic in Python ingest. Raw insertion still determines
   accepted/duplicate counts. A failed statement rolls back raw events and facts together.
-- Mapped interpretations live in versioned per-player contributions and published answers;
-  there is no second global per-event interpretation table. The same Labeler is used throughout.
-- A session-context change affecting covered history rebuilds the specification. New event
-  changes refresh affected player contributions. Context changes are expected to be less common
-  and keep a single correctness path; their full-rebuild cost is visible.
-- Prepared specifications are registered on demand. The normal 30-day Overview and both Levels
-  scopes are retained after first use; the worker does not eagerly scan every unused game/time zone.
 - Memory and query limits produce explicit fallback rather than growing worker memory to satisfy
   an arbitrarily large query. Ten-million-event capacity and higher sustained ingest rates still need
   qualification on a larger isolated benchmark host.
@@ -239,25 +476,10 @@ memory, durable SQLite-to-ClickHouse delivery, history-aware Levels, correction/
 crash replay, authorization integration or operating effort at 10M events. Those are adoption gates,
 not properties inferred from a fast count.
 
-The decision for this branch is to keep SQLite: the primary 250k prepared-read budget is met within
-the worker resource limit, while switching engines would still require a durable delivery boundary
-and the same player reducer. Do not add best-effort dual writes to hide the measured ingest cost.
-Review that cost before rollout; run a full isolated backend comparison if the agreed ingestion or
+Switching engines would still require a durable delivery boundary and the same player reducer.
+Review the measured write cost before rollout; run a full isolated backend comparison if the agreed ingestion or
 larger-capacity workload makes it unacceptable. The probe is retained to make that decision
 reproducible; this branch adds no ClickHouse dependency or service to the application.
-
-### Concurrent freshness probe
-
-`scripts/benchmark_freshness.py` copies a marked synthetic fixture to an owned scratch directory,
-runs the worker concurrently with ingestion, checks every committed watermark against all three
-prepared specifications, and compares caught-up answers with exact live facts. In the 250k local
-probe, 1,165 new events were accepted over 20 seconds (58.2 events/s). The maximum measured
-commit-to-all-views time was 17.2 s, with exact final parity. This meets the 60-second freshness
-target at that measured rate; it does not qualify higher ingest rates or a production CPU budget.
-
-The accepted numeric reports are retained in
-[`benchmarks/analytics-20261022.json`](benchmarks/analytics-20261022.json). Re-run the scripts for
-new hardware, budgets or algorithms rather than treating these local samples as service guarantees.
 
 ## Reproducing the probes
 
@@ -269,8 +491,6 @@ nonempty destination and checks its disk reserve; later commands require its syn
 .venv/bin/python scripts/benchmark.py generate --events 250000 --dir /tmp/avn-synthetic-benchmark
 .venv/bin/python scripts/benchmark.py facts --dir /tmp/avn-synthetic-benchmark
 .venv/bin/python scripts/benchmark.py measure --mode facts --dir /tmp/avn-synthetic-benchmark
-.venv/bin/python scripts/benchmark_prepared.py --dir /tmp/avn-synthetic-benchmark
-.venv/bin/python scripts/benchmark_freshness.py --dir /tmp/avn-synthetic-benchmark --seconds 20
 ```
 
 The optional ClickHouse engine probe requires Docker and the pinned image in its script. It uses
@@ -285,18 +505,6 @@ Regression tests verify unchanged database hashes on an older synthetic installa
 
 New configurations default to `facts`; existing explicit `legacy` settings still take precedence.
 Facts are used only after backfill and verification, with raw-event fallback for incomplete games.
-For persistent Overview and Levels answers, set `AVN_ANALYTICS_READ_MODE=prepared` in the
-deployment environment and keep the worker running. The owner applies deployment changes.
-Check worker lag against `AVN_ANALYTICS_FRESHNESS_SECONDS` before increasing retained views.
-
-The `avn_analytics.views` logger emits INFO records for prepared lookups: `kind`,
-`source`, and `elapsed_ms`. Live fallbacks additionally include `fallback`: missing,
-facts_not_ready, expired, definitions_changed, context_changed, or worker_unavailable.
-Elapsed time includes lookup and live computation on a miss. These records cover lookups
-that reach the prepared layer, not browser or response-cache hits; enable INFO for this logger
-in the server logging configuration when diagnosing misses. No player IDs or filter values
-are logged.
-
 Browser analytics remain fresh for 30 seconds; dictionary and saved funnel/group lists use five
 minutes. Writes invalidate affected game reads, with isolated invalidation for keys, saved
 funnels/groups and chat history. Global/access changes retain broad invalidation. Uncertain write
@@ -310,7 +518,7 @@ data directory. Longer cache windows improve reuse, not the first computation.
 For a slow Levels request, `scripts/profile_levels.py` profiles one cold calculation with the
 same inclusive dates, version, scope and time-zone offset as the browser. Run it through the
 admin container's Python as shown in its module docstring. It opens databases with `mode=ro`,
-does not initialize storage or register prepared views, prints aggregate counts and function
+does not initialize storage, prints aggregate counts and function
 timings rather than event payloads, and stops after 90 seconds by default. A partial profile is
 still useful. `--timing-only` measures without profiler overhead; distinguish that calculation
 time from HTTP response encoding and browser rendering. This is an owner diagnostic, not part
@@ -338,3 +546,28 @@ workspace totals separately. Counting a busy game cannot block the shell or game
 Until those totals arrive, Home and Status show loading states; an error stays local to those
 totals with Retry. Daily workspace counts share a two-day event scope and use verified facts
 when available, while raw events remain authoritative.
+
+### Session, journey and all-history reads
+
+- Sessions reads kept closure inputs and play seconds when the filtered hourly counts cover
+  every fact of a single-player session and the live tail has no event for it. It reads the
+  boundary and watched facts for version, launch, background, return and end detail. Partial
+  sessions, sessions with multiple starts or ends, fractional-hour range bounds and segments
+  use the complete bounded replay. Multiple starts or ends can make the result depend on the
+  replay's order. Delivery is absent from facts, so the read restricts the range and filters
+  on facts before looking up only that envelope field by event ID. When ingest tallies cover
+  the delivery counts, only session ends need the lookup.
+- Funnel and Journeys select verified facts in the requested time range. Their cap checks and
+  replays share a snapshot. The Journeys overview and its player drill-down share the same
+  short-lived flow result for the dates, steps and filters.
+- Environment fixes, deletion-by-version statistics and the event detail version table group
+  the hourly rows and the live tail. Distinct players are deduplicated across rows. Session
+  environments and fixes are evaluated against current settings. Mappings lists the recorded
+  versions from event totals. The workspace-wide count sums kept event counts plus new facts.
+- Saved player group counts use hourly rows for the population and for lifetime conditions
+  based on event counts without parameter predicates, days, sessions and first or last seen.
+  Parameter tests, lengths or sums requiring other inputs, and cost and churn resolution keep
+  the existing paths. Chip options need distinct players per combination of parameter values.
+  The catalog used by `list_events` and `get_game_setup` needs per-range frequencies of distinct
+  parameter values. The existing summaries lack those inputs, so the tools retain their range
+  catalog query. The setup tool's app version table uses the same summary as `/versions`.

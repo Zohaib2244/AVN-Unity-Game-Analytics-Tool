@@ -9,7 +9,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from fastapi import HTTPException
 
-from . import insights
+from . import insights, usage
 from .models import timestamp
 from .storage import full_event
 
@@ -162,6 +162,7 @@ def build_export(storage, game_id, period, selected_date, basis, end_date=None, 
     ) as temp:
         output = Path(temp.name)
     count = 0
+    usage.mark("raw")
     raw_bytes = 0
     observed = {}
     name_counts = {}

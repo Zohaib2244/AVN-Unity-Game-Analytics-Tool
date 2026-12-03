@@ -124,20 +124,20 @@ def _build(connection, source, start, end, filters, level=None):
                    {param("ACTION")} AS action, {param("REASON")} AS reason,
                    {param("RECOVERED")} AS recovered
             FROM {table}
-            WHERE name=? AND client_ts>=?
+            WHERE name=? AND {source.time}>=?
               AND {param("STATE")} IN ('Completed', 'Failed', 'Left', 'Choice')
               AND {param("ATTEMPT_ID")} IN (SELECT attempt_id FROM att_started)""",
-        [LEVEL_EVENT, start],
+        [LEVEL_EVENT, source.bound(start)],
     )
     connection.execute("DROP TABLE IF EXISTS temp.att_ads")
     connection.execute(
         f"""CREATE TEMP TABLE att_ads AS
             SELECT {param("ATTEMPT_ID")} AS attempt_id, count(*) AS shown
             FROM {table}
-            WHERE name=? AND client_ts>=? AND {param("STATE")}='Show'
+            WHERE name=? AND {source.time}>=? AND {param("STATE")}='Show'
               AND {param("ATTEMPT_ID")} IN (SELECT attempt_id FROM att_started)
             GROUP BY attempt_id""",
-        [AD_EVENT, start],
+        [AD_EVENT, source.bound(start)],
     )
     connection.execute("DROP TABLE IF EXISTS temp.attempts")
     connection.execute(
@@ -186,9 +186,9 @@ def _has_attempt_ads(connection, source, start):
     return bool(
         connection.execute(
             f"""SELECT 1 FROM {source.table}
-                WHERE name=? AND client_ts>=? AND {source.param("ATTEMPT_ID")} IS NOT NULL
+                WHERE name=? AND {source.time}>=? AND {source.param("ATTEMPT_ID")} IS NOT NULL
                 LIMIT 1""",
-            [AD_EVENT, start],
+            [AD_EVENT, source.bound(start)],
         ).fetchone()
     )
 

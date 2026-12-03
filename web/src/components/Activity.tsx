@@ -2,7 +2,7 @@
 // and Server status. Counts come live from /health (never cached).
 import { useState, type ReactElement } from 'react';
 import { useRead } from '@/api';
-import { addDays, number, prettyDay } from '@/lib/format';
+import { addDays, number } from '@/lib/format';
 import { gameURL } from '@/lib/games';
 import type { DayRange } from '@/lib/filters';
 import type { Game, Health } from '@/lib/types';
@@ -17,13 +17,12 @@ export function RangeResult({ health, range }: { health: Health; range: DayRange
   const days: Array<{ day: string; events: number }> = [];
   for (let day = range.from; day <= range.to; day = addDays(day, 1)) days.push({ day, events: counts.get(day) || 0 });
   const peak = Math.max(1, ...days.map((day) => day.events));
-  const span = days.length;
   return (
     <>
-      <div className="range-total"><strong>{number(health.total)}</strong><span>events · {prettyDay(range.from)}{span > 1 ? ` → ${prettyDay(range.to)}` : ''} · {span} day{span === 1 ? '' : 's'}</span></div>
+      <div className="range-total"><strong>{number(health.total)}</strong><span>events</span></div>
       {health.total ? (
         <div className="table-wrap"><table><thead><tr><th>Day</th><th>Events</th><th><span className="sr-only">Relative volume</span></th></tr></thead><tbody>
-          {days.map((day) => <tr key={day.day}><td>{day.day}</td><td>{number(day.events)}</td><td className="range-bar"><progress className="progress mini" max={peak} value={day.events} aria-label={`${day.events} events on ${day.day}`} /></td></tr>)}
+          {days.map((day) => <tr key={day.day}><td className="range-day">{day.day}</td><td>{number(day.events)}</td><td className="range-bar"><progress className="progress mini" max={peak} value={day.events} aria-label={`${day.events} events on ${day.day}`} /></td></tr>)}
         </tbody></table></div>
       ) : <div className="empty-scene"><NightScene /><p>No events in this range.</p></div>}
     </>

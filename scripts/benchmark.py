@@ -3,6 +3,7 @@
 Everything happens in a scratch directory this script creates (never a real data directory):
 
     scripts/benchmark.py generate --events 250000 --dir ~/temp/scratch/avn-bench/250k
+    scripts/benchmark.py summaries --dir ~/temp/scratch/avn-bench/250k
     scripts/benchmark.py measure  --dir ~/temp/scratch/avn-bench/250k [--mode facts] [--json out]
     scripts/benchmark.py ingest   --dir ~/temp/scratch/avn-bench/250k --seconds 20
     scripts/benchmark.py facts    --dir ~/temp/scratch/avn-bench/250k
@@ -12,7 +13,11 @@ Everything happens in a scratch directory this script creates (never a real data
 generate writes a deterministic synthetic game (tests/synthetic.py) through the real ingest code.
 It checks the free disk space first and refuses a size that would leave the disk short.
 
-measure times each page over 7, 30 and 90 days in a fresh process with the response cache off
+summaries builds every kept summary (summaries.registered()) to the newest fact, as the worker
+would, and prints how long each took and its tables' size. Measure after it to time the kept
+reads; with AVN_LEVEL_ROLLUP=false (or before it) the pages read the facts as before.
+
+measure times each page over 7, 30 and 90 days (or --ranges) in a fresh process with the cache off
 (the underlying computation), once right after evicting the database from the operating system's
 page cache ("cold disk") and then warm; then the same request over HTTP with the cache on, first
 and repeated. Each process reports its peak memory. --mode picks the dashboards' read path
@@ -55,7 +60,18 @@ BYTES_PER_EVENT = 2048  # raw event, its indexes and derived analytics data, wit
 RESERVE = 5 * 1024**3  # never leave less than this free on the disk
 HIDE_TEST = {"exclude_environments": ["editor", "development", "test", "debug"]}
 FILTERS = {"default": HIDE_TEST, "us_android": {"countries": ["US"], "platforms": ["android"]}}
-RANGES = (7, 30, 90)
+RANGES = tuple(int(day) for day in os.environ.get("AVN_BENCH_RANGES", "7,30,90").split(","))
+DEFAULT_PAGES = (
+    "overview",
+    "facets",
+    "players",
+    "mapping_status",
+    "levels",
+    "levels_first",
+    "level_players",
+    "timeline",
+    "story",
+)
 
 
 def storage_for(directory, **options):
@@ -64,6 +80,15 @@ def storage_for(directory, **options):
     from avn_analytics.storage import Storage
 
     options.setdefault("analytics_read_mode", os.environ.get("AVN_ANALYTICS_READ_MODE", "legacy"))
+    # AVN_EVENT_DAY_ROLLUP=0 measures the same pages reading every event (the "before").
+    options.setdefault(
+        "event_day_rollup",
+        os.environ.get("AVN_EVENT_DAY_ROLLUP", "true").lower() not in ("0", "false", "no"),
+    )
+    options.setdefault(
+        "player_rollup", os.environ.get("AVN_PLAYER_ROLLUP", "true").lower() not in ("0", "false")
+    )
+    options.setdefault("level_rollup", os.environ.get("AVN_LEVEL_ROLLUP", "true") == "true")
     settings = Settings(data_dir=Path(directory), admin_token="b" * 40, **options)
     storage = Storage(settings)
     storage.initialize()
@@ -134,11 +159,13 @@ def command_generate(options):
         )
     began = time.perf_counter()
     stored = 0
-    if options.shape == "sdk":
+    if options.shape in ("sdk", "players"):
         from synthetic_sdk import generate as generator
+
+        extra = {"lifecycle": options.shape == "players"}
     else:
-        generator = generate
-    for country, batch in generator(options.events, seed=options.seed, days=options.days):
+        generator, extra = generate, {}
+    for country, batch in generator(options.events, seed=options.seed, days=options.days, **extra):
         stored += storage.ingest(game_id, Batch.model_validate(batch), country=country)["accepted"]
         if stored // 100_000 != (stored - len(batch["events"])) // 100_000:
             print(f"  {stored:,} events ({time.perf_counter() - began:.0f} s)", flush=True)
@@ -147,9 +174,22 @@ def command_generate(options):
         connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     print(f"{stored:,} events in {seconds:.0f} s ({stored / seconds:,.0f}/s) into {directory}")
     print("database bytes:", database_bytes(storage, game_id))
+    build_summaries(storage, game_id)
+    print("database bytes with the kept rows:", database_bytes(storage, game_id))
 
 
-# ---- one measurement, in its own process
+def build_summaries(storage, game_id):
+    """What the analytics worker does: bring every kept summary up to the newest fact, so reads
+    measure the steady state rather than a first backfill."""
+    from avn_analytics import summaries
+
+    began = time.perf_counter()
+    with storage.connect(storage.game_path(game_id)) as connection:
+        connection.isolation_level = None
+        for module in summaries.registered():
+            module.SUMMARY.refresh(connection, max_rows=10**12, chunk_rows=summaries.CHUNK_ROWS)
+            print(f"  {module.SUMMARY.name} kept up to {module.SUMMARY.current(connection)}")
+    print(f"kept rows built in {time.perf_counter() - began:.0f} s", flush=True)
 
 
 def heaviest_player(storage, game_id, directory):
@@ -170,10 +210,119 @@ def heaviest_player(storage, game_id, directory):
 
 def pages(storage, game_id, directory):
     """name -> (function(start, end, filters), depends on the range?)."""
-    from avn_analytics import events, insights, journeys
+    from avn_analytics import (
+        acquisition,
+        ads,
+        churn_risk,
+        cleanup,
+        counting,
+        events,
+        game_setup,
+        insights,
+        journeys,
+        level_attempts,
+        level_difficulty,
+        player_chips,
+        segment_performance,
+        segments,
+        separators,
+        session_report,
+        stability,
+        systems,
+        website,
+    )
 
     player = heaviest_player(storage, game_id, directory)
-    return {
+    paid = {"segments": segments.parse({"media_source": ["googleadwords_int", "applovin_int"]})}
+    steps = [{"event": "session_start"}, {"event": "session_end"}]
+    saved = [
+        {"id": "active", "definition": {"chips": [{"kind": "sessions", "min": 2}]}},
+        {
+            "id": "banner",
+            "definition": {"chips": [{"kind": "ad_format", "values": ["Banner"]}]},
+        },
+    ]
+    level_done = [{"param": "STATE", "op": "eq", "value": "Completed"}]
+    reads = {
+        "sessions": (lambda s, e, f: session_report.report(storage, game_id, s, e, f), True),
+        "funnel": (
+            lambda s, e, f: insights.funnel(storage, game_id, s, e, {"steps": steps, "filters": f}),
+            True,
+        ),
+        "journeys": (
+            lambda s, e, f: journeys.journeys(
+                storage, game_id, s, e, {"steps": steps, "filters": f}
+            ),
+            True,
+        ),
+        "journey_players": (
+            lambda s, e, f: journeys.journey_players(
+                storage,
+                game_id,
+                s,
+                e,
+                {"steps": steps, "filters": f, "target": {"exit": "__start__"}},
+            ),
+            True,
+        ),
+        "environment_fixes": (lambda s, e, f: insights.environment_fixes(storage, game_id), False),
+        "versions": (lambda s, e, f: cleanup.versions(storage, game_id), False),
+        "mappings": (lambda s, e, f: events.mappings(storage, game_id), False),
+        "event_detail": (
+            lambda s, e, f: events.detail(storage, game_id, "session_start", s, e, f),
+            True,
+        ),
+        "chip_options": (lambda s, e, f: player_chips.options(storage, game_id), False),
+        "group_counts": (
+            lambda s, e, f: player_chips.counts(storage, game_id, s, e, f, saved),
+            True,
+        ),
+        "workspace_totals": (lambda s, e, f: website.overview(storage), False),
+        "catalog": (lambda s, e, f: insights.catalog(storage, game_id, s, e, f), True),
+        "game_setup": (lambda s, e, f: game_setup.setup(storage, game_id, s, e), True),
+        "ads_revenue": (
+            lambda s, e, f: ads.revenue(storage, game_id, s, e, f, "network", 15, "format"),
+            True,
+        ),
+        "ads_health": (lambda s, e, f: ads.health(storage, game_id, s, e, f, "format"), True),
+        "economy_powerups": (
+            lambda s, e, f: systems.economy(storage, game_id, s, e, f, "powerups"),
+            True,
+        ),
+        "store": (lambda s, e, f: systems.store(storage, game_id, s, e, f), True),
+        "stability": (lambda s, e, f: stability.stability(storage, game_id, s, e, f, "none"), True),
+        "performance": (
+            lambda s, e, f: segment_performance.report(storage, game_id, s, e, f, 1),
+            True,
+        ),
+        "count_events": (
+            lambda s, e, f: counting.count_events(
+                storage, game_id, s, e, f, "LEVEL_ANALYSIS", where=level_done, group_by=["day"]
+            ),
+            True,
+        ),
+        "compare_versions": (lambda s, e, f: _compare_versions(storage, game_id, s, e, f), True),
+        # the player readers (WS5): retention, churn risk, Acquisition, who stays, segments, chips
+        "retention": (lambda s, e, f: insights.retention(storage, game_id, s, e, f, 0), True),
+        "churn": (lambda s, e, f: churn_risk.at_risk(storage, game_id, "any", 100), False),
+        "acquisition": (lambda s, e, f: acquisition.acquisition(storage, game_id, s, e, f), True),
+        "ltv": (lambda s, e, f: acquisition.ltv(storage, game_id, s, e, f), True),
+        "who_stays": (lambda s, e, f: separators.analyse(storage, game_id, s, e, f, "day_7"), True),
+        "ad_impact": (lambda s, e, f: ads.impact(storage, game_id, s, e, f), True),
+        "overview_segment": (
+            lambda s, e, f: insights.summary(storage, game_id, s, e, {**f, **paid}, 0),
+            True,
+        ),
+        "players_segment": (
+            lambda s, e, f: insights.players(storage, game_id, s, e, {**f, **paid}),
+            True,
+        ),
+        "chip_members": (
+            lambda s, e, f: player_chips.members(
+                storage, game_id, [{"kind": "media_source", "values": ["googleadwords_int"]}]
+            ),
+            False,
+        ),
         "overview": (lambda s, e, f: insights.summary(storage, game_id, s, e, f, 0), True),
         "facets": (lambda s, e, f: insights.facets(storage, game_id, s, e), True),
         "players": (lambda s, e, f: insights.players(storage, game_id, s, e, f), True),
@@ -187,6 +336,26 @@ def pages(storage, game_id, directory):
             lambda s, e, f: journeys.level_players(storage, game_id, s, e, f, 3),
             True,
         ),
+        "level_features": (
+            lambda s, e, f: journeys.level_features(storage, game_id, s, e, f),
+            True,
+        ),
+        "level_attempts": (
+            lambda s, e, f: level_attempts.attempts(storage, game_id, s, e, f, 3),
+            True,
+        ),
+        "level_designs": (
+            lambda s, e, f: level_attempts.designs(storage, game_id, s, e, f),
+            True,
+        ),
+        "level_outliers": (
+            lambda s, e, f: level_difficulty.find(storage, game_id, s, e, f),
+            True,
+        ),
+        "where_it_breaks": (
+            lambda s, e, f: segment_performance.report(storage, game_id, s, e, f),
+            True,
+        ),
         "timeline": (
             lambda s, e, f: insights.journey(storage, game_id, player, s, e),
             True,
@@ -196,6 +365,17 @@ def pages(storage, game_id, directory):
             True,
         ),
     }
+    reads["journey_players_warm"] = reads["journey_players"]
+    return reads
+
+
+def _compare_versions(storage, game_id, start, end, filters):
+    from avn_analytics import cleanup, compare
+
+    versions = [row["app_version"] for row in cleanup.versions(storage, game_id)["versions"]]
+    if len(versions) < 2:
+        return None
+    return compare.versions(storage, game_id, start, end, filters, versions[0], versions[1])
 
 
 def peak_megabytes():
@@ -216,16 +396,22 @@ def evict(storage, game_id):
 def command_one(options):
     """Prints one JSON line: the page's computation time and this process's peak memory."""
     directory = checked(options.dir)
-    storage = storage_for(directory, read_cache_seconds=0)
+    os.environ["AVN_ANALYTICS_READ_MODE"] = options.mode  # storage_for reads it
+    warm_journey = options.page == "journey_players_warm"
+    storage = storage_for(directory, read_cache_seconds=60 if warm_journey else 0)
     game_id = game_of(storage)
-    function, _ = pages(storage, game_id, directory)[options.page]
+    reads = pages(storage, game_id, directory)
+    function, _ = reads[options.page]
     start, end = window(options.days)
     if options.cold:
         evict(storage, game_id)
+    filters = FILTERS[options.filter]
+    if warm_journey:
+        reads["journeys"][0](start, end, filters)
     before = peak_megabytes()
     began = time.perf_counter()
     try:
-        function(start, end, FILTERS[options.filter])
+        function(start, end, filters)
         error = None
     except Exception as failure:  # report it; the summary shows which page failed
         error = f"{type(failure).__name__}: {failure}"
@@ -314,7 +500,7 @@ def command_measure(options):
     storage = storage_for(directory)
     game_id = game_of(storage)
     names = pages(storage, game_id, directory)
-    chosen = options.pages.split(",") if options.pages else list(names)
+    chosen = options.pages.split(",") if options.pages else DEFAULT_PAGES
     results = {
         "mode": options.mode,
         "database_bytes": database_bytes(storage, game_id),
@@ -329,7 +515,7 @@ def command_measure(options):
     )
     for page in chosen:
         ranged = names[page][1]
-        for days in RANGES if ranged else (30,):
+        for days in options.ranges if ranged else (30,):
             for filters in FILTERS if days == 30 else ("default",):
                 cold = run_one(directory, page, days, filters, options.mode, cold=True)
                 warm = [
@@ -548,6 +734,38 @@ def command_facts(options):
         Path(options.json).write_text(json.dumps(report, indent=2) + "\n")
 
 
+def command_summaries(options):
+    """Catch every kept summary up on the benchmark game, timing each and counting its rows."""
+    from avn_analytics import summaries
+
+    directory = checked(options.dir)
+    storage = storage_for(directory)
+    game_id = game_of(storage)
+    report = {"events": events_count(storage, game_id), "summaries": {}}
+    for module in summaries.registered():
+        summary = module.SUMMARY
+        began = time.perf_counter()
+        chunks = 0
+        with storage.connect(storage.game_path(game_id)) as connection:
+            connection.isolation_level = None
+            while summary.behind(connection) > 0:
+                summary.refresh(connection, max_rows=summaries.CHUNK_ROWS)
+                chunks += 1
+            rows = {
+                table: connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                for table in summary.tables
+            }
+        report["summaries"][summary.name] = {
+            "seconds": round(time.perf_counter() - began, 1),
+            "chunks": chunks,
+            "rows": rows,
+        }
+        print(summary.name, report["summaries"][summary.name], flush=True)
+    print(json.dumps(report, indent=2))
+    if options.json:
+        Path(options.json).write_text(json.dumps(report, indent=2) + "\n")
+
+
 # ---- query plans and answer comparison
 
 
@@ -628,16 +846,28 @@ def main():
     generate_parser.add_argument("--days", type=int, default=120)
     generate_parser.add_argument(
         "--shape",
-        choices=("classic", "sdk"),
+        choices=("classic", "sdk", "players"),
         default="classic",
-        help="classic: tests/synthetic.py; sdk: today's plugin events (tests/synthetic_sdk.py)",
+        help="classic: tests/synthetic.py; sdk: today's plugin events (tests/synthetic_sdk.py); "
+        "players: sdk plus first_open and purchases, for the player readers",
     )
-    for name in ("measure", "ingest", "facts", "plans", "compare", "_load", "_one", "_http"):
+    for name in (
+        "measure",
+        "ingest",
+        "facts",
+        "summaries",
+        "plans",
+        "compare",
+        "_load",
+        "_one",
+        "_http",
+    ):
         sub = commands.add_parser(name)
         sub.add_argument("--dir", required=True)
         sub.add_argument("--mode", default=os.environ.get("AVN_ANALYTICS_READ_MODE", "legacy"))
         sub.add_argument("--json")
         sub.add_argument("--runs", type=int, default=3)
+        sub.add_argument("--ranges", nargs="+", type=int, default=RANGES)
         sub.add_argument("--pages", default="")
         sub.add_argument("--seconds", type=int, default=20)
         sub.add_argument("--page")
@@ -648,6 +878,7 @@ def main():
     handlers = {
         "generate": command_generate,
         "measure": command_measure,
+        "summaries": command_summaries,
         "ingest": command_ingest,
         "facts": command_facts,
         "plans": command_plans,

@@ -55,7 +55,7 @@ export function ExportsPage({ game }: { game: Game }): ReactElement {
             <div><Ico name="settings" size={17} /><span>manifest.json<small>Time range, filters and export details</small></span></div>
             <div><Ico name="pulse" size={17} /><span>ANALYSIS.md<small>Guide for AI assistants (Claude, Codex…)</small></span></div>
           </div>
-          <p className="small">Capped at 256 MiB before compression.</p>
+          <p className="small">Capped at 256 MB before compression.</p>
         </aside>
       </div>
     </>

@@ -46,6 +46,11 @@ def clock():
 
 
 def seconds_between(first, last):
+    """Seconds from first to last: times as text, or both as integer microseconds since the
+    epoch (facts layout 2), which give the same float (a timedelta's total_seconds() is its
+    microseconds divided by 10**6)."""
+    if type(first) is int and type(last) is int:
+        return (last - first) / 1_000_000
     return (datetime.fromisoformat(last) - datetime.fromisoformat(first)).total_seconds()
 
 

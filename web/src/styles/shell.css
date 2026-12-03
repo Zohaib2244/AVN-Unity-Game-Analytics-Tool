@@ -67,6 +67,8 @@ button.grp-label:hover .eyebrow { color: var(--text); }
 .sheet-bg { position: absolute; inset: 0; z-index: 30; background: rgba(0, 0, 0, .45); animation: fade .2s both; }
 .sheet { position: absolute; left: 0; right: 0; bottom: 0; z-index: 31; max-height: 78%; overflow: auto; padding: 8px 12px 18px; border-radius: 18px 18px 0 0; background: var(--panel); border-top: 1px solid var(--line-strong); animation: sheet .3s var(--ease) both; }
 .sheet[hidden], .sheet-bg[hidden] { display: none; }
+.sheet[aria-label="More"] { max-height: 60dvh; overscroll-behavior: contain; }
+html:has(.sheet[aria-label="More"]) { overflow: hidden; }
 .sheet .grab { width: 38px; height: 4px; border-radius: 2px; background: var(--line-strong); margin: 4px auto 10px; }
 .sheet .ni { height: 44px; }
 .sheet .eyebrow { display: block; margin: 12px 10px 4px; }

@@ -227,26 +227,6 @@ def test_levels_calculate_a_sessions_seconds_once(monkeypatch):
     assert Counted.calls == 1
 
 
-def test_summary_memory_is_bounded_by_retained_state_and_exact_samples():
-    rows = long_session()
-    part = journeys.player_levels(
-        "player", rows, None, "all", rows[0]["client_ts"], journeys._Reader(stories.Labeler())
-    )
-    for progress in part["progress"].values():
-        progress["seconds"] = []
-    summary = journeys._LevelSummary()
-    summary.add(part)
-    initial = summary.memory_used
-    summary.memory_budget = initial
-    for _ in range(1000):
-        summary.add(part)
-    assert summary.memory_used == initial
-    assert summary.levels[1]["started"] == 1001
-    part["progress"][1]["seconds"] = [1.5]
-    with pytest.raises(ValueError, match="memory budget"):
-        summary.add(part)
-
-
 def test_occurrence_session_exit_work_is_linear_in_player_history():
     class CountedHistory(list):
         visits = 0
@@ -302,8 +282,8 @@ def test_summary_keeps_exact_seconds_compactly():
         totals.add(part)
     # The same exact samples, so the same median and percentile, at 8 bytes a sample.
     assert sorted(compact.levels[1]["seconds"]) == sorted(plain.levels[1]["seconds"])
-    assert compact.levels[1]["seconds"].itemsize == journeys.SECOND_BYTES
-    # Packing (what a prepared answer stores) turns them into a plain list.
+    assert compact.levels[1]["seconds"].itemsize == 8
+    # JSON encoding turns the samples into a plain list.
     assert json.loads(json.dumps(compact.levels[1]["seconds"], default=sorted)) == sorted(
         plain.levels[1]["seconds"]
     )
@@ -311,7 +291,7 @@ def test_summary_keeps_exact_seconds_compactly():
 
 @pytest.mark.parametrize("value", ["Infinity", "-Infinity", "inf", "NaN", float("inf"), 1e999])
 def test_non_finite_level_values_are_not_level_numbers(value):
-    # A game sent LEVEL_NUMBER "Infinity"; int(float("inf")) raised and stopped prepared Levels.
+    # A game sent LEVEL_NUMBER "Infinity"; int(float("inf")) raised and stopped Levels reads.
     assert stories._int(value) is None
     params = {"STATE": "Started", "LEVEL_NUMBER": value}
     labeler = stories.Labeler()
@@ -406,3 +386,65 @@ def test_session_runs_are_walked_only_when_asked_and_match_a_full_walk():
         for position in positions:
             assert runs.run(position) == run_of[position]
             assert runs.next_action(position) == next_action[position]
+
+
+def test_levels_read_integer_times_exactly_as_their_text():
+    """Levels reads facts layout 2 times as microseconds and never decodes most of them: every
+    comparison, difference and shown value must match what the text gives."""
+    import random
+
+    from avn_analytics import analytics, session_state
+
+    generator = random.Random(11)
+    edges = [analytics.FIRST_US, analytics.LAST_US, 0, -1, 1, 999_999, 1_000_000, -1_000_001]
+    values = edges + [
+        generator.randrange(analytics.FIRST_US, analytics.LAST_US) for _ in range(3000)
+    ]
+    bounds = [
+        "0001-01-01",
+        "2026-08-30",
+        "2026-08-30T01:00:00+00:00",
+        "9999-12-31T23:59:59.9999999",
+    ]
+    for first, last in zip(values, values[1:] + values[:1], strict=True):
+        text_first, text_last = analytics.text_of_us(first), analytics.text_of_us(last)
+        assert (
+            journeys._time_text(first) == text_first
+            and journeys._time_text(text_first) == text_first
+        )
+        assert journeys._moment({"client_ts": first}) == journeys._moment({"client_ts": text_first})
+        assert session_state.seconds_between(first, last) == session_state.seconds_between(
+            text_first, text_last
+        )
+        assert (first < last) == (text_first < text_last)
+        for bound in [*bounds, text_last]:
+            assert (first < journeys._time_bound(bound, first)) == (text_first < bound)
+            assert journeys._time_bound(bound, text_first) == bound
+
+
+def test_levels_seconds_from_integer_times_match_sqlite():
+    """Rows read from integer facts times carry no ts: level_exits.seconds works it out in Python,
+    and must be the float SQLite's unixepoch(client_ts, 'subsec') gives."""
+    import random
+    import sqlite3
+
+    from avn_analytics import analytics, level_exits
+
+    generator = random.Random(13)
+    fractions = (0, 1, 499, 500, 998_999, 999_000, 999_499, 999_500, 999_999)
+    values = [analytics.FIRST_US, analytics.LAST_US, 0, -1, -500, 59_999_999]
+    values += [
+        generator.randrange(-(10**10), 10**10) * 1_000_000 + fraction
+        for fraction in fractions
+        for _ in range(40)
+    ]
+    values += [generator.randrange(analytics.FIRST_US, analytics.LAST_US + 1) for _ in range(2000)]
+    connection = sqlite3.connect(":memory:")
+    query = (
+        f"SELECT {analytics.seconds_sql('?1')}, unixepoch({analytics.decode_sql('?1')}, 'subsec')"
+    )
+    for value in values:
+        integer, text = connection.execute(query, (value,)).fetchone()
+        moment = level_exits.seconds({"client_ts": value})
+        assert moment == integer == text and type(moment) is float
+        assert level_exits.seconds({"client_ts": analytics.text_of_us(value), "ts": text}) == text

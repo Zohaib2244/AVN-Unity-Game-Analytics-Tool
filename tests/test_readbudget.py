@@ -67,6 +67,8 @@ def test_a_read_stops_when_the_client_goes_away(tmp_path, method, path):
     outcome = []
 
     async def app(scope, receive, send):
+        if path.startswith("/mcp/"):
+            assert "test-key" not in readbudget.what()
         try:
             await asyncio.to_thread(run_forever, storage, tmp_path / "scratch.sqlite3")
         except Exception as error:  # the interruption, reported the way the website gets it
@@ -121,7 +123,7 @@ def test_only_dashboard_and_external_mcp_reads_get_a_budget():
     assert reads("POST", f"{game}/insights/journeys/players")
     assert reads("POST", "/mcp")
     assert reads("POST", "/mcp/test-key")
-    # changes, exports and NutBot are never interrupted
+    # NutBot puts its per-tool budget inside the authenticated MCP handler.
     assert not reads("POST", f"{game}/insights/highlights")
     assert not reads("PUT", f"{game}/insights/funnels/f1")
     assert not reads("POST", f"{game}/insights/group-library")

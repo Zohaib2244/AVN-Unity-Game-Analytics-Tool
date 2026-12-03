@@ -176,14 +176,17 @@ def test_storage_report_reads_only_and_compact_keeps_every_row(tmp_path, monkeyp
 
 def test_starting_up_does_not_rebuild_a_games_facts(tmp_path):
     """Every service upgrades every game at startup; a rebuild there starves the others of the
-    write lock (a live deploy failed on it), so the facts layout must not change by release."""
+    write lock (a live deploy failed on it). A new facts layout is migrated in the background
+    instead (tests/test_facts_migration.py), and "schema_version" stays what older releases
+    expect, so rolling back can't rebuild either."""
     storage = make_storage(tmp_path)
     game_id = _game(storage)
     path = storage.game_path(game_id)
     with storage.connect(path) as connection:
         meta = analytics.read_meta(connection)
         facts = connection.execute("SELECT count(*) FROM analytics_facts").fetchone()[0]
-    assert meta["schema_version"] == "1" and analytics.SCHEMA_VERSION == 1
+    assert meta["schema_version"] == analytics.COMPATIBLE_VERSION == "1"
+    assert meta["layout"] == str(analytics.SCHEMA_VERSION)
     storage.initialize()
     with storage.connect(path) as connection:
         assert analytics.read_meta(connection) == meta

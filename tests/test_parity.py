@@ -1,6 +1,7 @@
 """The production dashboards give exactly the answers of the frozen reference (tests/reference),
 whichever way they read the events (AVN_ANALYTICS_READ_MODE)."""
 
+import shutil
 from datetime import timedelta
 
 import pytest
@@ -10,7 +11,9 @@ from parity import (
     build_fixture,
     compare,
     make_storage,
+    migrate,
     snapshot,
+    to_layout_1,
     without_added_level_fields,
 )
 
@@ -41,7 +44,7 @@ def _source(storage, game_id):
 def test_production_answers_match_the_frozen_reference(fixture, mode):
     path, game_id, expected = fixture
     storage = make_storage(path, analytics_read_mode=mode)
-    assert _source(storage, game_id) is (insights.FACTS if mode == "facts" else insights.LEGACY)
+    assert _source(storage, game_id) == (insights.FACTS if mode == "facts" else insights.LEGACY)
     actual = snapshot(storage, game_id, PRODUCTION)
     assert len(expected) > 500
     assert compare(expected, actual) == []
@@ -55,15 +58,31 @@ def test_facts_are_read_only_once_every_event_has_them(tmp_path):
         for kind, name in analytics.DERIVED:  # as if written before facts existed
             connection.execute(f"DROP {kind} IF EXISTS {name}")
         analytics.install(connection)
-    assert _source(storage, game_id) is insights.LEGACY
+    assert _source(storage, game_id) == insights.LEGACY
     assert compare(expected, snapshot(storage, game_id, PRODUCTION, full=False)) == []
     with storage.connect(storage.game_path(game_id)) as connection:
         analytics.step(connection, backfill_rows=300)  # some facts, not all
-    assert _source(storage, game_id) is insights.LEGACY
+    assert _source(storage, game_id) == insights.LEGACY
     assert compare(expected, snapshot(storage, game_id, PRODUCTION, full=False)) == []
     analytics.prepare_all(storage, game_id)
-    assert _source(storage, game_id) is insights.FACTS
+    assert _source(storage, game_id) == insights.FACTS
     assert compare(expected, snapshot(storage, game_id, PRODUCTION, full=False)) == []
+
+
+def test_older_layout_facts_and_their_migration_give_the_same_answers(fixture, tmp_path):
+    """Layout-1 facts (text times, as older releases wrote them) are read with text ranges; the
+    background migration to layout 2 then changes no answer either."""
+    path, game_id, expected = fixture
+    copy = tmp_path / "copy"
+    shutil.copytree(path, copy)
+    storage = make_storage(copy, analytics_read_mode="facts")
+    to_layout_1(storage, game_id)
+    storage.initialize()  # a service starting: the migration is prepared, nothing rebuilt
+    assert _source(storage, game_id) == insights.FACTS_TEXT
+    assert compare(expected, snapshot(storage, game_id, PRODUCTION)) == []
+    migrate(storage, game_id, backfill_rows=500)
+    assert _source(storage, game_id) == insights.FACTS
+    assert compare(expected, snapshot(storage, game_id, PRODUCTION)) == []
 
 
 def _answer(function, *args, **kwargs):
