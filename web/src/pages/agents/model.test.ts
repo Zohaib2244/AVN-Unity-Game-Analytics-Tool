@@ -74,3 +74,31 @@ it('says what a model name may hold, before and after the server is asked', () =
   expect(agentError('Unknown model name')).toMatch(/letters, digits/);
   expect(agentError('That folder isn\'t allowed')).toBe('That folder isn\'t allowed');
 });
+
+describe('API agents', () => {
+  const api = (extra: Partial<Agent> = {}) => agent('gpt', { driver: 'openai-api', api: true, ...extra });
+  it('say they need a key, not a sign-in, and have no folder or command', async () => {
+    const { stateWord, isApi, DRIVER_LABELS } = await import('./model');
+    const waiting = api({ available: false, reason: 'It has no API key yet. Edit the agent and paste one.' });
+    expect(agentState(waiting)).toBe('signin');
+    expect(stateWord(waiting)).toBe('Needs a key');
+    expect(stateWord(agent('c', { available: false, reason: 'It isn’t signed in yet.' }))).toBe('Needs sign-in');
+    expect(isApi('anthropic-api') && isApi('openai-api') && !isApi('claude')).toBe(true);
+    expect(DRIVER_LABELS['openai-api']).toBe('OpenAI API');
+    expect(modelLine(api({ default_model: null }))).toContain('Not chosen yet');
+  });
+  it('sends a key and address on add, and a key on edit only when one was typed', () => {
+    const form = { name: ' GPT ', home: '/ignored', bin: '/ignored', model: ' gpt-5.1 ', key: ' sk-abc12345 ', baseUrl: ' https://api.openai.com/v1 ' };
+    expect(createBody('openai-api', form)).toEqual({ driver: 'openai-api', label: 'GPT', model: 'gpt-5.1', api_key: 'sk-abc12345', base_url: 'https://api.openai.com/v1' });
+    expect(createBody('anthropic-api', { ...form, key: '', baseUrl: '' })).toEqual({ driver: 'anthropic-api', label: 'GPT', model: 'gpt-5.1' });
+    const row = { driver: 'openai-api' as const, label: 'GPT', home: '', bin: '', model: 'gpt-5.1', base_url: '' };
+    expect(patchBody(row, { ...form, name: 'GPT', key: '', baseUrl: '' })).toEqual({});
+    expect(patchBody(row, { ...form, name: 'GPT', key: 'sk-new-key-123', baseUrl: '' })).toEqual({ api_key: 'sk-new-key-123' });
+    expect(patchBody(row, { ...form, name: 'GPT', key: '', baseUrl: 'https://gw.example/v1' })).toEqual({ base_url: 'https://gw.example/v1' });
+  });
+  it('asks for the key before the server is asked, on an add only', () => {
+    expect(formProblem({ name: 'A', home: '', bin: '', model: '' }, true)).toBe('Paste the API key.');
+    expect(formProblem({ name: 'A', home: '', bin: '', model: '', key: 'sk-abc12345' }, true)).toBe('');
+    expect(formProblem({ name: 'A', home: '', bin: '', model: '' }, false)).toBe('');
+  });
+});

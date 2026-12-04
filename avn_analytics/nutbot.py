@@ -35,10 +35,11 @@ from .models import (
     FunnelQuery,
     MetricAgg,
 )
-from .nutbot_acp import AcpHarness, Turn, hidden_model, scrub
+from .nutbot_acp import AcpHarness, Turn, hidden_model, instance_spec, scrub
 from .nutbot_acquisition import ACQUISITION_TOOLS, AcquisitionTools
 from .nutbot_ads import AD_TOOLS, AdTools
 from .nutbot_agents import Agents
+from .nutbot_api import API_DRIVERS
 from .nutbot_base import (
     RANGE_PROPS,
     STEPS,
@@ -445,6 +446,7 @@ class NutBot(
         self.storage = storage
         self.accounts = accounts
         self.harness = AcpHarness(settings)
+        self.harness.tool_server = self.mcp
         self.agents = Agents(storage)
         self.chats = Chats(storage)
         self.reports = Reports(storage)
@@ -501,6 +503,11 @@ class NutBot(
                         "label": row["label"],
                         "driver": row["driver"],
                         "builtin": False,
+                        "api": row["driver"] in API_DRIVERS,
+                        "endpoint": "",
+                        "has_key": instance_spec(self.settings, row).has_key()
+                        if row["driver"] in API_DRIVERS
+                        else None,
                         "available": False,
                         "reason": "Turned off",
                         "login_hint": "",

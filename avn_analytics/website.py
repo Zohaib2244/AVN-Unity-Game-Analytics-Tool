@@ -130,6 +130,8 @@ def add_website(app):
         "/settings",
         "/team",
         "/agent-access",
+        "/ai-agents",
+        "/experimental",
         "/workspaces",
     ):
         app.add_api_route(route, page, methods=["GET"], include_in_schema=False)

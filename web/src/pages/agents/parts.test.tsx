@@ -91,3 +91,48 @@ it('the form checks the fields itself: no browser bubble, the app’s own messag
   expect(await screen.findByRole('alert')).toHaveTextContent(/letters, digits and \. _ : \/ - \[ \]/);
   expect(onSave).not.toHaveBeenCalled();
 });
+
+const gpt = agent('gpt', { label: 'GPT', driver: 'openai-api', api: true, has_key: true, endpoint: 'https://api.openai.com/v1', default_model: 'gpt-5.1', home: '/h/agents/gpt', row: { id: 'gpt', driver: 'openai-api', label: 'GPT', home: '', bin: '', model: 'gpt-5.1', base_url: '', enabled: true, created_by: 'a', created_at: '', updated_at: '' } });
+
+it('an API agent shows its address and whether a key is saved, never a config folder', () => {
+  const view = render(<ul><AgentItem agent={gpt} busy={false} onEdit={noop} onToggle={noop} onRemove={noop} onCheck={noop} /></ul>);
+  expect(screen.getByText('OpenAI API')).toBeInTheDocument();
+  expect(screen.getByText('https://api.openai.com/v1')).toBeInTheDocument();
+  expect(screen.getByText('Saved on the server')).toBeInTheDocument();
+  expect(screen.queryByText('Config folder')).toBeNull();
+  view.rerender(<ul><AgentItem agent={{ ...gpt, has_key: false, available: false, reason: 'It has no API key yet. Edit the agent and paste one.' }} busy={false} onEdit={noop} onToggle={noop} onRemove={noop} onCheck={noop} /></ul>);
+  expect(screen.getByText('Needs a key')).toBeInTheDocument();
+  expect(screen.getByText('It has no API key yet. Edit the agent and paste one.')).toBeInTheDocument();
+  expect(screen.queryByText(/Run this once on the server/)).toBeNull();
+});
+
+it('adding an API agent asks for a key (hidden as it is typed) and sends it with the address', async () => {
+  const user = userEvent.setup();
+  const onSave = vi.fn().mockResolvedValue(undefined);
+  render(<AgentDialog existing={null} created={null} onClose={noop} onSave={onSave} onCheck={async () => {}} />);
+  expect(screen.queryByLabelText('API key')).toBeNull();
+  await user.click(screen.getByRole('radio', { name: 'OpenAI API' }));
+  expect(screen.queryByLabelText(/Config folder/)).toBeNull();
+  expect(screen.getByLabelText('API key')).toHaveAttribute('type', 'password');
+  await user.type(screen.getByLabelText('Name'), 'GPT');
+  await user.click(screen.getByRole('button', { name: 'Add agent' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Paste the API key.');
+  await user.type(screen.getByLabelText('API key'), 'sk-abc12345');
+  await user.type(screen.getByLabelText(/Default model/), 'gpt-5.1');
+  await user.click(screen.getByRole('button', { name: 'Add agent' }));
+  expect(onSave).toHaveBeenCalledWith({ driver: 'openai-api', label: 'GPT', model: 'gpt-5.1', api_key: 'sk-abc12345' }, null);
+});
+
+it('editing an API agent never shows the saved key and sends one only when a new one is typed', async () => {
+  const user = userEvent.setup();
+  const onSave = vi.fn().mockResolvedValue(undefined);
+  render(<AgentDialog existing={gpt} created={null} onClose={noop} onSave={onSave} onCheck={async () => {}} />);
+  const key = screen.getByLabelText('API key') as HTMLInputElement;
+  expect(key.value).toBe('');
+  expect(key).toHaveAttribute('placeholder', expect.stringMatching(/Saved/));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(onSave).toHaveBeenLastCalledWith({}, gpt);
+  await user.type(key, 'sk-new-key-123');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(onSave).toHaveBeenLastCalledWith({ api_key: 'sk-new-key-123' }, gpt);
+});

@@ -393,6 +393,8 @@ NutBot is a chat assistant on every game page. You ask in plain words ("where do
 
 **More than one sign-in of the same CLI.** On the admin's **AI agents** page, add another Claude or Codex (say a personal and a work Claude): each gets its own config folder (empty = a folder of its own under NutBot's home), where its CLI keeps its sign-in, and optionally its own CLI binary and default model. The page shows the one-line command to sign it in on the server, a Check button, and two choosers: which agent NutBot chats start on and which one the test planner uses. Added agents never use the server's environment tokens, only the sign-in in their own folder.
 
+**API keys instead of a CLI.** The same page can add an **Anthropic API** or **OpenAI API** agent (OpenAI-compatible gateways and local servers work too): paste a key, optionally set a default model, then press Check, which lists the models the key can use. The key is kept in a private file (mode 600) in the agent's folder under NutBot's home, never in the database, never shown again and never sent to the browser; removing the agent deletes it. A key is only ever sent to api.anthropic.com or api.openai.com, or a host the owner lists in `AVN_NUTBOT_API_HOSTS` (https only, no redirects), so an admin can't aim it elsewhere. An API agent runs NutBot's tools itself, in-process, with the same budgets and audit as the CLIs, and rebuilds the chat from NutBot's own record on every message (an API has no session). API agents bill per token to that key's account and show no allowance windows. They answer once per step rather than streaming word by word.
+
 Then open **Workspaces** and choose who may use it. The panel's Assistant list shows which agents are signed in. To run other adapter builds than the image's, see `deploy/nutbot.compose.example.yaml`. Don't point NutBot at an agent that keeps a shell.
 
 ## Read-only MCP server
@@ -634,6 +636,7 @@ Environment variables (see `.env.example`):
 | `AVN_ADMIN_EMAIL` | none | Always an admin; the person named on the "no access" page |
 | `AVN_LAN_ADMIN` | `true` | Requests from your own network (not through Cloudflare) count as admin |
 | `AVN_NUTBOT*` | see `.env.example` | NutBot assistant: on/off (`AVN_NUTBOT`, default on), default agent, default and cheap model per agent, daily limit, run time, chat retention (`AVN_NUTBOT_KEEP_DAYS`), allowance warning (`AVN_NUTBOT_LIMIT_WARN`), adapter paths |
+| `AVN_NUTBOT_API_HOSTS` | empty | Comma-separated extra hosts an admin may point an API agent at (a gateway or your own OpenAI-compatible server), beside api.anthropic.com and api.openai.com. https only |
 | `AVN_NUTBOT_HIDE_MODELS` | empty | Comma-separated model names never offered or run, any case; `*` matches anything (e.g. `*fable*,opus`). NutBot already lists only the models each agent reports |
 
 ## Storage layout

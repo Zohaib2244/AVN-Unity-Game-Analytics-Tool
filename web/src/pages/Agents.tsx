@@ -1,6 +1,6 @@
-// AI agents (admin): the CLIs NutBot and the test planner run on the server (Claude, Codex, OpenCode).
-// An admin may add more than one sign-in of the same CLI, say a personal and a work Claude, and chooses which
-// one chats and the planner start on. Reversible changes undo from the toast; Remove asks for the name.
+// AI agents (admin): the agents NutBot and the test planner run on: the server's CLIs (Claude, Codex, OpenCode)
+// and API keys (Anthropic, OpenAI or compatible). An admin may add more than one sign-in of the same CLI, say a
+// personal and a work Claude, or an API key, and chooses which one chats and the planner start on. Reversible changes undo from the toast; Remove asks for the name.
 import { useState, type ReactElement } from 'react';
 import { Link } from '@tanstack/react-router';
 import { ConfirmDelete } from '@avn/ui';
@@ -46,8 +46,9 @@ export function AgentsPage(): ReactElement {
     try {
       const fresh = (await write<AgentView>(`${PATH}/${encodeURIComponent(agent.id)}/check`, send('POST'))).agents.find((item) => item.id === agent.id);
       const state = fresh ? agentState(fresh) : 'missing';
-      if (state === 'ready') toast(fresh?.models.length ? `${agent.label} is ready, with ${plural(fresh.models.length, 'model')}` : `${agent.label} is ready, but it listed no models`);
-      else if (state === 'signin') toast(`${agent.label} still needs a sign-in`, null, 'warn', 'Run the command on the server, then press Check.');
+      if (state === 'ready' && fresh?.api && fresh.probe_error) toast(`${agent.label} can’t reach its API`, null, 'warn', fresh.probe_error);
+      else if (state === 'ready') toast(fresh?.models.length ? `${agent.label} is ready, with ${plural(fresh.models.length, 'model')}` : `${agent.label} is ready, but it listed no models`);
+      else if (state === 'signin') toast(fresh?.api ? `${agent.label} still needs an API key` : `${agent.label} still needs a sign-in`, null, 'warn', fresh?.api ? 'Edit the agent and paste a key.' : 'Run the command on the server, then press Check.');
       else toast(`${agent.label} can’t be used yet`, null, 'warn', fresh?.reason);
     } catch (error) { toastError(error); }
     finally { setChecking((ids) => ids.filter((id) => id !== agent.id)); }
@@ -111,7 +112,7 @@ export function AgentsPage(): ReactElement {
       {dialog?.kind === 'edit' && editing ? <AgentDialog key={editing.id} existing={editing} created={null} onClose={closeDialog} onSave={save} onCheck={check} /> : null}
       <ConfirmDelete open={!!removing} onClose={() => { if (!busyRemove) setRemoving(null); }} onConfirm={() => { if (removing) void remove(removing); }} name={removing?.label ?? ''} busy={busyRemove}
         title={`Remove ${removing?.label ?? 'this agent'}?`} confirmLabel="Remove agent"
-        consequences={['NutBot chats and the test planner can no longer use it. Where it was the one chosen, they go back to another agent.', 'Its sign-in files stay in its config folder; only the entry here is removed.']} />
+        consequences={['NutBot chats and the test planner can no longer use it. Where it was the one chosen, they go back to another agent.', removing?.api ? 'Its saved API key is deleted from the server.' : 'Its sign-in files stay in its config folder; only the entry here is removed.']} />
     </>
   );
 }

@@ -551,3 +551,6 @@ are never changed.
   agents are instances of Claude or Codex with their own config folder (T3 Code's "provider
   instances"); the page chooses which one NutBot chats and the planner use. `AVN_EXPERIMENT_AGENT`
   is gone: the planner runs for games with the feature on and AI set to "propose".
+  An agent can also be an **API key** (Anthropic or OpenAI-style): the key is kept in a 0600 file
+  and never shown, the host is limited (`AVN_NUTBOT_API_HOSTS`), and the planner works on it the
+  same way, since both use the one harness.

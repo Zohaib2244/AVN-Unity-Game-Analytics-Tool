@@ -427,7 +427,17 @@ INSTANCE_DRIVERS = {"claude": ClaudeInstance, "codex": CodexInstance}
 
 
 def instance_spec(settings, row):
-    return INSTANCE_DRIVERS[row["driver"]](settings, row)
+    if row["driver"] in INSTANCE_DRIVERS:
+        return INSTANCE_DRIVERS[row["driver"]](settings, row)
+    from .nutbot_api import API_SPECS
+
+    return API_SPECS[row["driver"]](settings, row)
+
+
+def known_driver(driver):
+    from .nutbot_api import API_SPECS
+
+    return driver in INSTANCE_DRIVERS or driver in API_SPECS
 
 
 # ---------------------------------------------------------------------------- the client
@@ -622,6 +632,7 @@ class AcpHarness:
             for spec in (ClaudeSpec(settings), CodexSpec(settings), OpenCodeSpec(settings))
         }
         self.extra = {}  # admin-added instances by id (set_instances)
+        self.tool_server = None  # NutBot.mcp: how API agents call this app's tools in-process
         self.probed = {}  # harness id -> {"at", "options", "models", "error"}
         self.instructions_written = {}
 
@@ -634,7 +645,7 @@ class AcpHarness:
         fresh = {
             row["id"]: instance_spec(self.settings, row)
             for row in rows
-            if row["enabled"] and row["driver"] in INSTANCE_DRIVERS
+            if row["enabled"] and known_driver(row["driver"])
         }
         for agent_id, spec in list(self.extra.items()):
             if agent_id not in fresh or fresh[agent_id].row != spec.row:
@@ -668,6 +679,9 @@ class AcpHarness:
             "label": spec.label,
             "driver": spec.driver,
             "builtin": spec.builtin,
+            "api": bool(getattr(spec, "api", False)),
+            "endpoint": spec.endpoint() if getattr(spec, "api", False) else "",
+            "has_key": spec.has_key() if getattr(spec, "api", False) else None,
             "login_hint": "" if ok else spec.login_hint(),
             "available": ok,
             "reason": reason,
@@ -697,6 +711,11 @@ class AcpHarness:
 
     async def _probe(self, spec, result):
         """Fills `result` as it goes, so a slow agent still leaves the models it already listed."""
+        if getattr(spec, "api", False):
+            from . import nutbot_api
+
+            result["models"] = await nutbot_api.list_models(spec)
+            return
         home, work = self._dirs(spec)
         client = TurnClient(Turn(token="", prompt="", system="", model=""), asyncio.Queue(), [])
         async with spawn_agent_process(
@@ -733,6 +752,10 @@ class AcpHarness:
 
         Ends by putting None on the queue. Never raises: problems become `turn.error`.
         """
+        if getattr(spec, "api", False):
+            from . import nutbot_api
+
+            return await nutbot_api.run(self, spec, turn, events, log)
         home, work = self._dirs(spec)
         self._write_instructions(spec, work, turn.system)
         client = TurnClient(turn, events, log)

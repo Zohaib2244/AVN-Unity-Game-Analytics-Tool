@@ -33,6 +33,8 @@ def test_pages_assets_and_api_separation(website):
         "/settings",
         "/team",
         "/agent-access",
+        "/ai-agents",
+        "/experimental",
         "/workspaces",
         "/games/some-game/event-setup",
         "/games/some-game/mappings",

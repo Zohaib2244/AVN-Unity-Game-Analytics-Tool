@@ -109,6 +109,9 @@ class Settings:
     nutbot_home_dir: str = ""
     nutbot_limit_warn: int = 80  # warn when an agent's allowance window is this % used
     nutbot_hide_models: tuple[str, ...] = ()  # lowercase shell-style patterns never offered
+    # Extra hosts an admin may point an API agent at (beside api.anthropic.com and api.openai.com),
+    # for a gateway or a self-hosted OpenAI-compatible server. Lowercase host names.
+    nutbot_api_hosts: tuple[str, ...] = ()
     # The ACP adapters (path or glob; empty = look on PATH) and, for Claude and Codex, the CLI
     # the adapter should run (empty = the one the adapter bundles or finds).
     nutbot_claude_acp: str = ""
@@ -247,6 +250,11 @@ class Settings:
             nutbot_hide_models=tuple(
                 item.strip().lower()
                 for item in _text("AVN_NUTBOT_HIDE_MODELS").split(",")
+                if item.strip()
+            ),
+            nutbot_api_hosts=tuple(
+                item.strip().lower()
+                for item in _text("AVN_NUTBOT_API_HOSTS").split(",")
                 if item.strip()
             ),
             nutbot_claude_acp=_text("AVN_NUTBOT_CLAUDE_ACP"),
