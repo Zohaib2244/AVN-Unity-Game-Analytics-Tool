@@ -25,7 +25,7 @@ import { workspacePagesFor } from './workspacePages';
 const NAV_GROUPS: NavGroup[] = [
   { label: 'Analyze', items: GAME_SECTIONS.slice(0, 9).map(([id, icon, label]) => ({ id, icon: icon as IconName, label })) },
   { label: 'Data', items: GAME_SECTIONS.slice(9, 13).map(([id, icon, label]) => ({ id, icon: icon as IconName, label })) },
-  { label: 'Tune', items: GAME_SECTIONS.slice(13, 16).map(([id, icon, label]) => ({ id, icon: icon as IconName, label })) },
+  { label: 'Tune', collapsible: true, defaultClosed: true, items: GAME_SECTIONS.slice(13, 16).map(([id, icon, label]) => ({ id, icon: icon as IconName, label })) },
   { label: 'Manage', collapsible: true, defaultClosed: true, items: GAME_SECTIONS.slice(16).map(([id, icon, label]) => ({ id, icon: icon as IconName, label })) },
 ];
 const PHONE_TABS = ['overview', 'levels', 'players', 'sessions'];
@@ -135,12 +135,15 @@ export function Shell({ children }: { children: ReactNode }): ReactElement {
     return () => document.removeEventListener('keydown', onKey);
   }, [nutbot, sheet]);
 
-  const title = game ? (GAME_SECTIONS.find(([key]) => key === section)?.[2] ?? 'Overview') : ({ '/': 'Games', '/games': 'Games', '/games/new': 'Register game', '/team': 'Team', '/agent-access': 'Agent access', '/workspaces': 'Workspaces', '/status': 'Server status', '/usage': 'Usage', '/settings': 'Settings' } as Record<string, string>)[pathname] || 'AVN Analytics';
+  const title = game ? (GAME_SECTIONS.find(([key]) => key === section)?.[2] ?? 'Overview') : ({ '/': 'Games', '/games': 'Games', '/games/new': 'Register game', '/team': 'Team', '/agent-access': 'Agent access', '/workspaces': 'Workspaces', '/status': 'Server status', '/usage': 'Usage', '/ai-agents': 'AI agents', '/experimental': 'Experimental', '/settings': 'Settings' } as Record<string, string>)[pathname] || 'AVN Analytics';
   useEffect(() => { document.title = `${game ? `${title} · ${game.name}` : title} · AVN Analytics`; }, [title, game]);
 
   // One list of workspace pages, filtered by what this person may open: the sidebar lists them in its
   // order, the account menu keeps Workspaces first and adds the theme switch.
   const pages = useMemo(() => workspacePagesFor(!!me.can_manage_team), [me.can_manage_team]);
+  // Config, Audiences and Tests only for games an admin switched Remote Config on for.
+  const tuneOn = !!game?.features?.remote_config;
+  const navGroups = useMemo(() => (tuneOn ? NAV_GROUPS : NAV_GROUPS.filter((group) => group.label !== 'Tune')), [tuneOn]);
   const accountItems = useMemo(() => [
     ...pages.filter((page) => page.id === 'workspaces'), ...pages.filter((page) => page.id !== 'workspaces'),
   ].map(({ path, label, icon }) => ({ id: path as string, label, icon })).concat({ id: 'theme', label: 'Light or dark theme', icon: 'eye' }), [pages]);
@@ -161,7 +164,7 @@ export function Shell({ children }: { children: ReactNode }): ReactElement {
   }, [navigate, pathname]);
   const onAccount = (id: string) => (id === 'theme' ? toggleTheme() : openPage(id));
   const commands = useMemo<CommandItem[]>(() => [
-    ...(game ? NAV_GROUPS.flatMap((group) => group.items.map((item) => ({ id: `page:${item.id}`, group: 'Pages', label: item.label, icon: item.icon, hint: game.name, run: () => navigate({ to: gamePath(game, item.id) }) }))) : []),
+    ...(game ? navGroups.flatMap((group) => group.items.map((item) => ({ id: `page:${item.id}`, group: 'Pages', label: item.label, icon: item.icon, hint: game.name, run: () => navigate({ to: gamePath(game, item.id) }) }))) : []),
     { id: 'page:games', group: 'Pages', label: 'All games', icon: 'grid', run: () => navigate({ to: '/' }) },
     ...accountItems.filter((item) => item.id !== 'theme').map((item) => ({ id: `page:${item.id}`, group: 'Pages', label: item.label, icon: item.icon, run: () => openPage(item.id) })),
     ...gameGroups(overview.games).map((group) => ({ id: `game:${group.primary.id}`, group: 'Games', label: group.name, icon: 'pad' as IconName, hint: game && sameGame(group.primary, game) ? 'this game' : group.primary.bundle_id, run: () => navigate({ to: gamePath(variantFor(group, game?.platform), game ? section : 'overview') }) })),
@@ -169,7 +172,7 @@ export function Shell({ children }: { children: ReactNode }): ReactElement {
     { id: 'act:link', group: 'Actions', label: 'Copy link to this view', icon: 'link', run: () => void copyLink() },
     { id: 'act:theme', group: 'Actions', label: 'Switch light or dark theme', icon: 'eye', run: toggleTheme },
     ...(nutbot.usable ? [{ id: 'act:nutbot', group: 'Actions', label: 'Ask NutBot', icon: 'bot' as IconName, run: () => nutbot.setOpen(true) }] : []),
-  ], [game, accountItems, overview.games, navigate, openPage, refresh, copyLink, toggleTheme, nutbot]);
+  ], [game, navGroups, accountItems, overview.games, navigate, openPage, refresh, copyLink, toggleTheme, nutbot]);
 
   const accountName = me.name || (me.email || '').split('@')[0] || 'Administrator';
   const variants = game ? variantsOf(game) : [];
@@ -181,7 +184,7 @@ export function Shell({ children }: { children: ReactNode }): ReactElement {
   const navInNewTab = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!(event.button === 1 || event.metaKey || event.ctrlKey)) return;
     const label = (event.target as Element).closest('button')?.textContent?.trim();
-    const item = (game ? NAV_GROUPS : workspaceNav).flatMap((group) => group.items).find((entry) => entry.label === label);
+    const item = (game ? navGroups : workspaceNav).flatMap((group) => group.items).find((entry) => entry.label === label);
     if (!item) return;
     event.preventDefault(); event.stopPropagation();
     window.open(game ? gamePath(game, item.id) : item.id, '_blank', 'noopener');
@@ -189,7 +192,7 @@ export function Shell({ children }: { children: ReactNode }): ReactElement {
   const labels = Object.fromEntries(NAV_GROUPS.flatMap((group) => group.items.map((item) => [item.id, item])));
   const tabs = game ? PHONE_TABS.map((key) => labels[key]!) : [{ id: '/', label: 'Games', icon: 'grid' as IconName }, ...accountItems.filter((item) => item.id !== '/agent-access').slice(0, 3).map((item) => ({ ...item, label: item.label.replace('Server status', 'Status') }))];
   const sheetSections = [
-    ...(game ? NAV_GROUPS.map((group) => ({ label: group.label, items: group.items.filter((item) => !PHONE_TABS.includes(item.id)) })).filter((group) => group.items.length) : []),
+    ...(game ? navGroups.map((group) => ({ label: group.label, items: group.items.filter((item) => !PHONE_TABS.includes(item.id)) })).filter((group) => group.items.length) : []),
     { label: 'Account', items: accountItems },
   ];
 
@@ -205,6 +208,21 @@ export function Shell({ children }: { children: ReactNode }): ReactElement {
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [toggleRail]);
+  // When the list is taller than the window it scrolls on its own: keep the current page's item in view.
+  useEffect(() => {
+    const reveal = () => {
+      const list = document.querySelector<HTMLElement>('.side .nav');
+      const item = list?.querySelector<HTMLElement>('.ni.on');
+      if (!list || !item) return;
+      const room = list.getBoundingClientRect();
+      const box = item.getBoundingClientRect();
+      if (box.bottom > room.bottom) list.scrollTop += box.bottom - room.bottom + 8;
+      else if (box.top < room.top) list.scrollTop -= room.top - box.top + 8;
+    };
+    reveal();
+    const later = setTimeout(reveal, 400); // a group that opens for this page finishes its slide first
+    return () => clearTimeout(later);
+  }, [section, game?.id, pathname, rail]);
   // In the rail the labels are hidden: give each icon its name as a tooltip.
   const nameInRail = (event: ReactMouseEvent<HTMLDivElement>) => {
     const item = (event.target as HTMLElement).closest('.ni');
@@ -232,7 +250,7 @@ export function Shell({ children }: { children: ReactNode }): ReactElement {
       ) : null}
       {/* The shared nav draws buttons, not links: give them what a link does with Ctrl/Cmd-click and middle-click. */}
       <div className="nav-links" onClickCapture={navInNewTab} onAuxClick={navInNewTab} onMouseOver={nameInRail}>
-        <SidebarNav groups={game ? NAV_GROUPS : workspaceNav} active={navActive} onSelect={onNav} label={game ? 'Game' : 'Workspace'} />
+        <SidebarNav key={game ? (tuneOn ? 'tune' : 'plain') : 'workspace'} groups={game ? navGroups : workspaceNav} active={navActive} onSelect={onNav} label={game ? 'Game' : 'Workspace'} />
       </div>
       <AccountMenu name={accountName} role={`${ROLE_LABELS[role] || role}${me.source === 'lan' ? ' · local network' : ''}`} initial={accountName.slice(0, 1).toUpperCase()} items={accountItems} onSelect={onAccount} />
     </Sidebar>

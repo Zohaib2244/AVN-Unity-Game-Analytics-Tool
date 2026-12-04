@@ -4,7 +4,7 @@ from pathlib import Path
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import activity, event_stats, insights
+from . import activity, event_stats, features, insights
 
 ASSETS = Path(__file__).parent / "static"
 
@@ -25,6 +25,7 @@ def overview(storage, allowed=None, timezone_offset_minutes=0, *, totals=True):
             "SELECT count(*) FROM api_keys WHERE revoked_at IS NULL"
         ).fetchone()[0]
     for game in games:
+        game["features"] = features.for_game(storage, game["id"])
         # What the game's files take on disk: cheap (a stat), so it is there before the totals are.
         game["storage_bytes"] = sum(
             path.stat().st_size for path in storage.game_files(game["id"]) if path.exists()

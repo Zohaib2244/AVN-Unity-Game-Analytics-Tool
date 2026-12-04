@@ -85,7 +85,6 @@ class Settings:
     remote_config: bool = False
     # Let NutBot's test planner wake up by itself on triggers (a test ready to decide, a safety
     # stop, a weekly goal review) for games whose AI setting is "propose". It only ever proposes.
-    experiment_agent: bool = False
     # Team access. Enabled when both the Cloudflare Access team domain and the application's
     # audience tag are set; otherwise every request is an admin (the original single-user mode).
     access_team_domain: str = ""  # e.g. example.cloudflareaccess.com
@@ -230,7 +229,6 @@ class Settings:
             not in ("0", "false", "no", "off"),
             cost_api_url=os.environ.get("AVN_COST_API_URL", "").strip(),
             remote_config=_flag("AVN_REMOTE_CONFIG", False),
-            experiment_agent=_flag("AVN_EXPERIMENT_AGENT", False),
             mcp_enabled=_flag("AVN_MCP", True),
             mcp_public_url=os.environ.get("AVN_PUBLIC_MCP_URL", "").strip().rstrip("/"),
             mcp_calls_per_minute=int(_text("AVN_MCP_CALLS_PER_MINUTE", "60")),

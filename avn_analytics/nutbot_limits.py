@@ -9,6 +9,7 @@ Answers are cached for a few minutes; nothing here ever counts against the allow
 
 import asyncio
 import contextlib
+import functools
 import json
 import os
 import time
@@ -53,12 +54,18 @@ class Limits:
         self.settings = settings
         self.cache = {}
 
-    async def read(self, harness_id, force=False):
-        """{"windows": [...], "checked_at", "error"} for one agent, from the cache when fresh."""
+    async def read(self, harness_id, force=False, spec=None):
+        """{"windows": [...], "checked_at", "error"} for one agent, from the cache when fresh.
+
+        `spec` (an AgentSpec) says which CLI it is and where its sign-in lives; without it the
+        built-in agent with that id is meant."""
         entry = self.cache.get(harness_id)
         if entry and not force and time.time() - entry["at"] < CACHE_SECONDS:
             return entry["result"]
-        reader = {"claude": self._claude, "codex": self._codex}.get(harness_id)
+        driver = spec.driver if spec is not None else harness_id
+        reader = {"claude": self._claude, "codex": self._codex}.get(driver)
+        if reader is not None and spec is not None and not spec.builtin:
+            reader = functools.partial(reader, spec)
         if reader is None:
             result = {"windows": [], "checked_at": None, "error": ""}
         else:
@@ -76,19 +83,22 @@ class Limits:
 
     # ---- Claude
 
-    def _claude_token(self):
-        token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip()
-        if token:
-            return token
-        path = self.settings.nutbot_home / ".claude" / ".credentials.json"
+    def _claude_token(self, spec=None):
+        if spec is not None:  # an added instance: only the sign-in in its own folder
+            path = spec.config_dir() / ".credentials.json"
+        else:
+            token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip()
+            if token:
+                return token
+            path = self.settings.nutbot_home / ".claude" / ".credentials.json"
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return ""
         return str((data.get("claudeAiOauth") or {}).get("accessToken") or "")
 
-    async def _claude(self):
-        token = self._claude_token()
+    async def _claude(self, spec=None):
+        token = self._claude_token(spec)
         if not token:
             raise RuntimeError("No Claude sign-in found")
         return await asyncio.to_thread(self._claude_fetch, token)
@@ -111,17 +121,19 @@ class Limits:
 
     # ---- Codex
 
-    async def _codex(self):
+    async def _codex(self, spec=None):
         from .nutbot_acp import resolve_binary
 
-        codex = resolve_binary(self.settings.nutbot_codex_bin, "codex")
+        codex = resolve_binary(
+            (spec.row.get("bin") if spec else "") or self.settings.nutbot_codex_bin, "codex"
+        )
         if not codex:
             raise RuntimeError("The codex command wasn't found")
         home = self.settings.nutbot_home
         env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
             "HOME": str(home),
-            "CODEX_HOME": str(home / ".codex"),
+            "CODEX_HOME": str(spec.config_dir() if spec else home / ".codex"),
             "NO_COLOR": "1",
         }
         process = await asyncio.create_subprocess_exec(

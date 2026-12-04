@@ -32,7 +32,7 @@ import threading
 import time
 from datetime import UTC, datetime
 
-from . import analytics, summaries
+from . import analytics, features, summaries
 from .models import timestamp
 from .walguard import Guard
 
@@ -556,7 +556,7 @@ class Worker:
                 if retire_views_step(connection):
                     self.job = (game_id, "removing retired views")
                     return True
-            if self.storage.settings.remote_config and self._experiments_turn(game_id):
+            if features.enabled(self.storage, game_id) and self._experiments_turn(game_id):
                 return True
             return False
         except sqlite3.OperationalError as error:

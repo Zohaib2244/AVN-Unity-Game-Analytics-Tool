@@ -3,7 +3,7 @@
 Status: **approved, phases 1–4 built on branch `feat/experiments`** (2026-12-03); phase 5 has
 its first step (winners per audience, self-adjusting tests). The SDK contract is in
 [SDK.md](SDK.md). Owner answer still open: section 17 (the planner defaults to triggers only,
-3 runs per game per day, off unless `AVN_EXPERIMENT_AGENT` is set).
+3 runs per game per day, only for games an admin has turned Remote Config on for).
 
 The aim is to change how a game behaves without shipping a build, give different player groups
 different values, measure which values win, and let an AI agent suggest and design that work
@@ -490,8 +490,7 @@ answers before detail, no stacked control rows.
 | **4. AI proposals** | Goals, inbox and approvals, write tools, agent triggers and caps, learnings, game profiles, what-if with Explain. | L |
 | **5. Personalisation** | Per-audience winners (mostly in phase 3), bandit test type, per-player choice for big games. | M → L |
 
-Each phase ships behind a setting (`AVN_REMOTE_CONFIG`, `AVN_EXPERIMENTS`, `AVN_EXPERIMENT_AGENT`,
-documented in `.env.example` and the README), with tests in `tests/` and `scripts/check.sh`
+Each phase ships behind a setting (per game, under Experimental features; `AVN_REMOTE_CONFIG=true` turns it on for every game; documented in `.env.example` and the README), with tests in `tests/` and `scripts/check.sh`
 green. Tables live in each game's database (config, audiences, experiments, enrolments) and in
 the registry (goals, inbox, learnings, profiles, audit). All are new tables. Raw events and facts
 are never changed.
@@ -536,3 +535,19 @@ are never changed.
 - **How often may the agent wake up by itself?** The proposal in 10.4 is: only on triggers
   (decision point, safety stop, variable now live, weekly goal review), capped at 3 runs per game
   per day. Is that right, or should it be more or less often?
+
+---
+
+## 18. Switching it on per game, and choosing the AI agent (added after the build)
+
+- **Experimental features page (admin).** Remote Config is switched on per game, not per server.
+  A game without it answers `POST /v1/config` with 404, shows no Config/Audiences/Tests pages,
+  and is skipped by the worker, the planner and NutBot's experiment tools. Turning it off keeps
+  every draft, version and result. `AVN_REMOTE_CONFIG=true` still turns it on for all games.
+  The page also shows a one-line rollout glance per game; the full delivery numbers stay on the
+  game's Config page. Suggested rollout: one game first, ship the SDK changes, publish a first
+  config, check delivery, then the next game. The ingest app notices a switch within 10 seconds.
+- **AI agents page (admin).** The planner and NutBot run through the same agent list. Extra
+  agents are instances of Claude or Codex with their own config folder (T3 Code's "provider
+  instances"); the page chooses which one NutBot chats and the planner use. `AVN_EXPERIMENT_AGENT`
+  is gone: the planner runs for games with the feature on and AI set to "propose".

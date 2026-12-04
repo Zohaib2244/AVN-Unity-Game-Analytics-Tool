@@ -9,7 +9,7 @@ import { LoadError, Spinner, useNotify } from '@/components/feedback';
 import { Field, FormError } from '@/components/forms';
 import { OptionList } from '@/components/OptionList';
 import { Pick } from '@/components/Pick';
-import { GOAL_METRICS, METRIC_NAMES, metricLabel, serverMessage, testSummary, valueText } from '../experiments/model';
+import { GOAL_METRICS, METRIC_NAMES, metricGroup, metricLabel, serverMessage, testSummary, valueText, whoWords } from '../experiments/model';
 import { Facts, ValueField, testsPath, useDebounced } from '../experiments/parts';
 import type { Audience, ExperimentDetail, MetricName, Plan, Variable } from '../experiments/types';
 import { STEPS, addVariant, blankDraft, draftFromTest, firstError, stepError, testBody, type TestDraft } from './model';
@@ -55,9 +55,9 @@ export function NewTest({ game, variables, audiences, editing, onSaved, onCancel
           ['Name', draft.name || '—'],
           ['Idea', draft.hypothesis || '—'],
           ...draft.variants.map((variant, index): [string, string] => [`${variant.id}: ${variant.name || '—'}`, index === 0 ? 'Current values' : draft.keys.map((key) => `${key} = ${variant.texts[key] ?? ''}`).join(', ')]),
-          ['Who', `${audienceName ?? 'Everyone'}, ${draft.share}%, ${draft.enrol === 'new' ? 'new players only' : 'new and existing players'}`],
+          ['Who', whoWords(Number(draft.share) || 0, audienceName, draft.enrol)],
           ['Goal', metricLabel(draft.goal)],
-          ['Safety checks', draft.guards.map((guard) => `${metricLabel(guard.metric)} (stop at −${guard.drop}%)`).join(', ') || '—'],
+          ['Safety checks', draft.guards.map((guard) => `${metricLabel(guard.metric)} (stops it at a ${guard.drop}% drop)`).join(', ') || '—'],
           ['Length', `${draft.minDays} to ${draft.maxDays} days`],
         ]} /> : null}
         {error ? <FormError error={error} /> : null}
@@ -117,7 +117,7 @@ function AudienceStep({ draft, audiences, update }: StepProps & { audiences: Aud
       <details className="group-help"><summary>More choices</summary>
         <div className="group-fields">
           <Field label="Layer" htmlFor="test-layer"><input id="test-layer" maxLength={32} value={draft.layer} onChange={(event) => update({ layer: event.target.value })} /></Field>
-          <Field label="Kind" htmlFor="test-kind"><select id="test-kind" value={draft.kind} onChange={(event) => update({ kind: event.target.value as TestDraft['kind'] })}><option value="ab">A/B: fixed split</option><option value="bandit">Self-adjusting: more players to the better variant</option></select></Field>
+          <Field label="Kind"><Pick<TestDraft['kind']> plain label="Kind" field="kind" value={draft.kind} options={[{ value: 'ab', label: 'A/B: fixed split' }, { value: 'bandit', label: 'Self-adjusting: more players to the better variant' }]} onChange={(kind) => update({ kind })} /></Field>
         </div>
         <label className="xp-check"><input type="checkbox" checked={draft.removeProtected} onChange={(event) => update({ removeProtected: event.target.checked })} /> Take players out when they become protected</label>
       </details>
@@ -132,14 +132,14 @@ function GoalStep({ draft, update }: StepProps): ReactElement {
   return (
     <>
       <div className="group-fields">
-        <Field label="Goal"><Pick<MetricName> label="Goal" field="goal" value={draft.goal} searchLabel="Search measures" options={options(GOAL_METRICS)} onChange={(goal) => update({ goal })} /></Field>
+        <Field label="Goal"><Pick<MetricName> label="Goal" field="goal" value={draft.goal} searchLabel="Search measures" groupBy={metricGroup} options={options(GOAL_METRICS)} onChange={(goal) => update({ goal })} /></Field>
         <Field label="Shortest (days)" htmlFor="test-min"><input id="test-min" type="number" min={1} max={90} value={draft.minDays} onChange={(event) => update({ minDays: event.target.value })} /></Field>
         <Field label="Longest (days)" htmlFor="test-max"><input id="test-max" type="number" min={1} max={180} value={draft.maxDays} onChange={(event) => update({ maxDays: event.target.value })} /></Field>
       </div>
       <fieldset className="xp-fieldset"><legend title="The system stops a variant that is clearly worse than the current values on one of these.">Safety checks</legend>
         {draft.guards.map((guard, index) => (
           <div className="xp-guard" key={index}>
-            <Pick<MetricName> label={`Safety check ${index + 1}`} field="guard" value={guard.metric} searchLabel="Search measures" options={options(METRIC_NAMES)} onChange={(metric) => setGuard(index, { metric })} />
+            <Pick<MetricName> label={`Safety check ${index + 1}`} field="guard" value={guard.metric} searchLabel="Search measures" groupBy={metricGroup} options={options(METRIC_NAMES)} onChange={(metric) => setGuard(index, { metric })} />
             <label className="xp-inline-field" title="Stop the variant when it falls this far below the current values"><input aria-label={`Safety check ${index + 1}, stop at a drop of (%)`} type="number" min={1} max={100} value={guard.drop} onChange={(event) => setGuard(index, { drop: event.target.value })} /><span>% drop stops it</span></label>
             <button type="button" className="icon-button" aria-label={`Remove safety check ${index + 1}`} onClick={() => update({ guards: draft.guards.filter((_, position) => position !== index) })}>×</button>
           </div>

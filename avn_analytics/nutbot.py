@@ -38,6 +38,7 @@ from .models import (
 from .nutbot_acp import AcpHarness, Turn, hidden_model, scrub
 from .nutbot_acquisition import ACQUISITION_TOOLS, AcquisitionTools
 from .nutbot_ads import AD_TOOLS, AdTools
+from .nutbot_agents import Agents
 from .nutbot_base import (
     RANGE_PROPS,
     STEPS,
@@ -444,6 +445,7 @@ class NutBot(
         self.storage = storage
         self.accounts = accounts
         self.harness = AcpHarness(settings)
+        self.agents = Agents(storage)
         self.chats = Chats(storage)
         self.reports = Reports(storage)
         self.limits = Limits(settings)
@@ -451,10 +453,70 @@ class NutBot(
         self.active = {}
 
     def initialize(self):
+        self.agents.initialize()
+        self.reload_agents()
         self.chats.initialize()
         self.reports.initialize()
         self.reports.prune()
         self.chats.prune(self.settings.nutbot_keep_days)
+
+    # ---- the agents an admin added
+
+    def reload_agents(self):
+        self.harness.set_instances(self.agents.list())
+
+    def default_agent(self):
+        """The agent a chat starts on when nobody picks one."""
+        chosen = self.agents.defaults().get("chat")
+        return chosen if chosen in self.harness.specs else self.settings.nutbot_default_harness
+
+    def planner_agent(self):
+        """The agent the test planner uses (falls back to the chat default)."""
+        chosen = self.agents.defaults().get("planner")
+        return chosen if chosen in self.harness.specs else self.default_agent()
+
+    async def agents_view(self, probe=True):
+        """Everything the AI agents page shows: built-ins, added ones (also turned-off ones),
+        which is picked for chats and for the planner, and each one's sign-in state."""
+        rows = {row["id"]: row for row in self.agents.list()}
+        specs = list(self.harness.specs.values())
+        if probe:
+            await asyncio.gather(*(self.harness.probe(s) for s in specs if self.harness.stale(s)))
+        items = []
+        for spec in specs:
+            items.append(
+                {
+                    **self.harness.describe(spec),
+                    "row": rows.get(spec.id),
+                    "home": str(spec.config_dir() or ""),
+                    "enabled": True,
+                }
+            )
+        shown = {item["id"] for item in items}
+        for row in rows.values():
+            if row["id"] not in shown:  # turned off: listed so it can be turned back on
+                items.append(
+                    {
+                        "id": row["id"],
+                        "label": row["label"],
+                        "driver": row["driver"],
+                        "builtin": False,
+                        "available": False,
+                        "reason": "Turned off",
+                        "login_hint": "",
+                        "default_model": row["model"] or None,
+                        "models": [],
+                        "efforts": {},
+                        "row": row,
+                        "home": row["home"],
+                        "enabled": False,
+                    }
+                )
+        return {
+            "agents": items,
+            "chat": self.default_agent(),
+            "planner": self.planner_agent(),
+        }
 
     # ---- listing
 
@@ -464,7 +526,7 @@ class NutBot(
             await asyncio.gather(*(self.harness.probe(s) for s in specs if self.harness.stale(s)))
         return {
             "enabled": self.settings.nutbot_enabled,
-            "default": self.settings.nutbot_default_harness,
+            "default": self.default_agent(),
             "harnesses": [self.harness.describe(spec) for spec in specs],
             "daily_limit": self.settings.nutbot_daily_limit,
             "warn_percent": self.settings.nutbot_limit_warn,
@@ -476,7 +538,7 @@ class NutBot(
         items = {}
         for spec in self.harness.specs.values():
             if spec.status()[0]:
-                items[spec.id] = await self.limits.read(spec.id, force=force)
+                items[spec.id] = await self.limits.read(spec.id, force=force, spec=spec)
         return {"agents": items, "warn_percent": self.settings.nutbot_limit_warn}
 
     # ---- running a chat turn
@@ -514,7 +576,7 @@ class NutBot(
             run.ended.set()
 
     def _spec(self, harness_id):
-        spec = self.harness.specs.get(harness_id or self.settings.nutbot_default_harness)
+        spec = self.harness.specs.get(harness_id or self.default_agent())
         if spec is None:
             raise HTTPException(400, "Unknown assistant")
         return spec

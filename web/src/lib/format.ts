@@ -55,8 +55,21 @@ export function duration(seconds: number | null | undefined): string {
   if (value < 86400) return `${Math.floor(value / 3600)}h ${String(Math.floor((value % 3600) / 60)).padStart(2, '0')}m`;
   return `${Math.floor(value / 86400)}d ${Math.floor((value % 86400) / 3600)}h`;
 }
-export const relativeTime = (ms: number): string => { const s = Math.round((Date.now() - ms) / 1000); return s < 45 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`; };
+export const relativeTime = (ms: number, now = Date.now()): string => { const s = Math.round((now - ms) / 1000); return s < 45 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`; };
 export const agoText = (value: string | null | undefined): string => (value ? relativeTime(Date.parse(value)) : 'never');
+/**
+ * One way to say when: "3 h ago" for the last week, otherwise a short date ("4 Dec", with the year when
+ * it isn't this one). A date without a time ("2026-12-31", a deadline) is always the short date.
+ */
+export function whenText(value: string | null | undefined, now = Date.now()): string {
+  const at = value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(at)) return '—';
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value!);
+  if (!dateOnly && now - at >= 0 && now - at < 7 * 86_400_000) return relativeTime(at, now);
+  const date = new Date(at);
+  const thisYear = date.getFullYear() === new Date(now).getFullYear();
+  return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(thisYear ? {} : { year: 'numeric' }), ...(dateOnly ? { timeZone: 'UTC' } : {}) });
+}
 
 /* ─── Countries: show names, not two-letter codes ─── */
 const COUNTRY_SPECIAL: Record<string, string> = { XX: 'Unknown country', T1: 'Tor network', unknown: 'Unknown country' };

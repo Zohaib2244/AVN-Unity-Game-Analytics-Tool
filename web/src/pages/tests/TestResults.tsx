@@ -5,18 +5,18 @@ import { Fragment, useState, type ReactElement } from 'react';
 import { Link } from '@tanstack/react-router';
 import { Button, Tag } from '@avn/ui';
 import { errorMessage, useRead, write } from '@/api';
-import { agoText, countryText, displayDate, number } from '@/lib/format';
+import { countryText, number, whenText } from '@/lib/format';
 import { gamePath } from '@/lib/games';
 import type { Game } from '@/lib/types';
-import { ConfirmDialog, DialogShell, Empty, Heading, QueryRegion, Skeleton, useNotify } from '@/components/feedback';
+import { ConfirmDialog, DialogShell, Empty, Heading, Skeleton, useNotify } from '@/components/feedback';
 import { Field, FormError } from '@/components/forms';
 import { Pick } from '@/components/Pick';
 import { Share } from '@/components/Share';
 import {
   METRICS, STATUS_WORDS, chanceText, daysRunning, decisionWords, differenceText, formatMetric, isMetric, metricLabel, rangeText,
-  serverMessage, testSummary, valueText,
+  serverMessage, testSummary, valueText, whoWords,
 } from '../experiments/model';
-import { Facts, Fold, LEAD_ONLY, testsPath, useRoles } from '../experiments/parts';
+import { Facts, Fold, LEAD_ONLY, Region, testsPath, useRoles } from '../experiments/parts';
 import type { Audience, ExperimentDetail, MetricResult, Plan, Results, Variant, Variable } from '../experiments/types';
 
 type Props = { game: Game; id: string; variables: Variable[]; audiences: Audience[]; onEdit: () => void; onDeleted: () => void };
@@ -30,14 +30,14 @@ export function TestResults({ game, id, variables, audiences, onEdit, onDeleted 
       <Heading title={back} />
       <Empty title="This test doesn’t exist" action={<Link className="button" to={gamePath(game, 'tests')}>Back to tests</Link>}>It may have been a draft that was deleted.</Empty>
     </> :
-    <QueryRegion query={query} path={path} skeleton={<Skeleton rows={6} columns={5} />}>{(test) => {
+    <Region query={query} path={path} skeleton={<Skeleton rows={6} columns={5} />}>{(test) => {
       const names = Object.fromEntries(test.variants.map((variant) => [variant.id, variant.name]));
       const audienceName = (audienceId: string | null) => (audienceId ? audiences.find((item) => item.id === audienceId)?.name ?? 'a removed audience' : null);
       return (
         <>
           <Heading title={<>{back}<span className="xp-crumb" aria-hidden="true">/</span>{test.name}</>} actions={<Actions game={game} test={test} onEdit={onEdit} onDeleted={onDeleted} />} />
           <Answer game={game} test={test} names={names} audienceName={audienceName(test.decision?.audience_id ?? null)} />
-          {test.alerts.filter((alert) => !alert.seen).map((alert) => <p key={alert.id} className="xp-warning" role="alert"><Tag kind={alert.kind === 'decide' ? 'ok' : alert.kind === 'max_days' ? 'warn' : 'bad'}>{agoText(alert.at)}</Tag> {alert.message}</p>)}
+          {test.alerts.filter((alert) => !alert.seen).map((alert) => <p key={alert.id} className="xp-warning" role="alert"><Tag kind={alert.kind === 'decide' ? 'ok' : alert.kind === 'max_days' ? 'warn' : 'bad'}>{whenText(alert.at)}</Tag> {alert.message}</p>)}
           {test.results?.available && Object.keys(test.results.metrics).length ? <MetricsTable test={test} results={test.results} /> : null}
           {test.results?.slices?.length ? <Slices test={test} results={test.results} /> : null}
           {test.status === 'ended' || ((test.status === 'running' || test.status === 'paused') && test.results?.recommended) ? <DecidePanel game={game} test={test} audiences={audiences} /> : null}
@@ -46,18 +46,18 @@ export function TestResults({ game, id, variables, audiences, onEdit, onDeleted 
               <Facts rows={[
                 ...test.variants.map((variant, index): [string, string] => [`${variant.id}: ${variant.name}`, index === 0 && !Object.keys(variant.values).length ? 'Current values' : variantValues(variant, variables)]),
                 ['Idea', test.hypothesis || '—'],
-                ['Who', `${audienceName(test.audience_id) ?? 'Any player'}, ${test.share_percent}%, ${test.enrol === 'new' ? 'new players only' : 'new and existing players'}${test.kind === 'bandit' ? ', self-adjusting' : ''}`],
+                ['Who', `${whoWords(test.share_percent, audienceName(test.audience_id), test.enrol)}${test.kind === 'bandit' ? ', self-adjusting' : ''}`],
                 ['Goal', metricLabel(test.goal)],
-                ['Safety checks', test.guardrails.map((guard) => `${metricLabel(guard.metric)} (stop at −${Math.round(guard.max_drop * 100)}%)`).join(', ') || '—'],
+                ['Safety checks', test.guardrails.map((guard) => `${metricLabel(guard.metric)} (stops it at a ${Math.round(guard.max_drop * 100)}% drop)`).join(', ') || '—'],
                 ['Length', `${test.min_days} to ${test.max_days} days`],
                 ['Layer', test.layer],
-                ['Made by', `${test.created_by}${test.via === 'ai' ? ' (AI)' : ''}, ${displayDate(test.created_at)}`],
+                ['Made by', `${test.created_by}${test.via === 'ai' ? ' (AI)' : ''}, ${whenText(test.created_at)}`],
               ]} />
             </Fold>
           </section>
         </>
       );
-    }}</QueryRegion>
+    }}</Region>
   );
 }
 
@@ -84,7 +84,7 @@ function Answer({ game, test, names, audienceName }: { game: Game; test: Experim
         ['Players', <span className="xp-figures">{test.variants.map((variant) => <span key={variant.id}>{variant.name} <b>{number(results.by_variant[variant.id] ?? 0)}</b></span>)}</span>],
         ...(results.exposed != null && results.players ? [['Saw the change', results.exposed ? <Share part={results.exposed} whole={results.players} unit="players" /> : <span className="muted">None reported yet</span>] as [string, ReactElement]] : []),
         ['Days', test.started_at ? `${number(days)} (at least ${test.min_days}, at most ${test.max_days})` : '—'],
-        ['Results', results.computed_at ? `Worked out ${agoText(results.computed_at)}` : 'Not worked out yet'],
+        ['Results', results.computed_at ? `Worked out ${whenText(results.computed_at)}` : 'Not worked out yet'],
       ]} /> : null}
     </section>
   );
@@ -101,7 +101,7 @@ function Actions({ game, test, onEdit, onDeleted }: { game: Game; test: Experime
     setBusy(action);
     try {
       const result = await write<{ warnings?: string[] }>(`${path}/${action}`, { method: 'POST', body: action === 'refresh' ? undefined : JSON.stringify({ note: '' }) });
-      toast(action === 'start' ? (test.status === 'paused' ? 'Test resumed.' : 'Test started. 10% of the share for the first day.') : action === 'pause' ? 'Test paused. Players keep their variant.' : 'Results updated.');
+      toast(action === 'start' ? (test.status === 'paused' ? 'Test resumed.' : 'Test started. It ramps up from 10% of its players on day one.') : action === 'pause' ? 'Test paused. Players keep their variant.' : 'Results updated.');
       for (const warning of result?.warnings ?? []) toast(warning, null, 'warn');
     } catch (error) { toast(serverMessage(errorMessage(error)), null, 'error'); }
     finally { setBusy(''); }
@@ -138,13 +138,14 @@ function MetricsTable({ test, results }: { test: ExperimentDetail; results: Resu
   const row = (name: string, metric: MetricResult) => (
     <tr key={name}>
       <th scope="row" className="xp-metric">{metricLabel(name)}</th>
-      {test.variants.map((variant) => <td key={variant.id} className="num">{cell(name, metric, variant.id)}</td>)}
+      {test.variants.map((variant) => <td key={variant.id} className="num" data-label={variant.name}>{cell(name, metric, variant.id)}</td>)}
       {others.map((variant) => {
         const comparison = metric.vs_control[variant.id];
+        const prefix = others.length > 1 ? `${variant.id}: ` : '';
         return <Fragment key={variant.id}>
-          <td className="num">{comparison ? differenceText(name, comparison.difference) : '—'}</td>
-          <td className="num">{comparison ? rangeText(name, comparison.low, comparison.high) : '—'}</td>
-          <td className="num">{comparison ? chanceText(comparison.chance_better) : '—'}</td>
+          <td className="num" data-label={`${prefix}${others.length > 1 ? 'difference' : 'Difference'}`}>{comparison ? differenceText(name, comparison.difference) : '—'}</td>
+          <td className="num" data-label="95% range">{comparison ? rangeText(name, comparison.low, comparison.high) : '—'}</td>
+          <td className="num" data-label="Chance better">{comparison ? chanceText(comparison.chance_better) : '—'}</td>
         </Fragment>;
       })}
     </tr>
@@ -152,7 +153,7 @@ function MetricsTable({ test, results }: { test: ExperimentDetail; results: Resu
   return (
     <section className="panel">
       <div className="panel-header"><h2>Results</h2></div>
-      <div className="table-wrap"><table className="xp-table xp-results">
+      <div className="table-wrap"><table className="xp-table xp-results xp-stack">
         <thead><tr>
           <th>Measure</th>
           {test.variants.map((variant) => <th key={variant.id} className="num">{variant.name}</th>)}
@@ -187,15 +188,15 @@ function Slices({ test, results }: { test: ExperimentDetail; results: Results })
   return (
     <section className="panel">
       <div className="panel-header"><h2 title="The goal per platform and per country. One slice alone proves little: confirm it with a follow-up test before shipping to that group.">{metricLabel(test.goal)} by group</h2></div>
-      <div className="table-wrap"><table className="xp-table">
+      <div className="table-wrap"><table className="xp-table xp-stack">
         <thead><tr><th>Group</th><th className="num">Players</th>{test.variants.map((variant) => <th key={variant.id} className="num">{variant.name}</th>)}<th>Best</th><th className="num">Chance better</th></tr></thead>
         <tbody>{(results.slices ?? []).map((slice) => (
           <tr key={`${slice.dimension}:${slice.value}`}>
             <td>{slice.dimension === 'country' ? (slice.value === 'unknown' ? 'Unknown country' : countryText(slice.value)) : slice.value === 'ios' ? 'iOS' : slice.value === 'android' ? 'Android' : slice.value}</td>
-            <td className="num">{number(slice.players)}</td>
-            {test.variants.map((variant) => <td key={variant.id} className="num">{formatMetric(test.goal, slice.values[variant.id])}</td>)}
-            <td>{slice.best_variant ? names[slice.best_variant] ?? slice.best_variant : '—'}</td>
-            <td className="num">{chanceText(slice.chance_better)}</td>
+            <td className="num" data-label="Players">{number(slice.players)}</td>
+            {test.variants.map((variant) => <td key={variant.id} className="num" data-label={variant.name}>{formatMetric(test.goal, slice.values[variant.id])}</td>)}
+            <td data-label="Best">{slice.best_variant ? names[slice.best_variant] ?? slice.best_variant : '—'}</td>
+            <td className="num" data-label="Chance better">{chanceText(slice.chance_better)}</td>
           </tr>
         ))}</tbody>
       </table></div>

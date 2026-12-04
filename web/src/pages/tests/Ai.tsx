@@ -1,19 +1,20 @@
 // The AI planner's tabs on Tests: the inbox of proposals a lead approves or rejects, goals with where the
 // game is now, learnings with the what-if estimate (always with its Explain), and the setup: the game's
 // profile, the AI setting (admin) and the planner's runs.
+import type { UseQueryResult } from '@tanstack/react-query';
 import { useState, type ReactElement } from 'react';
 import { Link } from '@tanstack/react-router';
 import { Button, Segmented, Tag } from '@avn/ui';
 import { errorMessage, useRead, write } from '@/api';
-import { agoText, displayDate, number } from '@/lib/format';
+import { number, whenText } from '@/lib/format';
 import { gamePath, gameURL } from '@/lib/games';
 import { storeSet } from '@/lib/store';
 import type { Game } from '@/lib/types';
-import { ConfirmDialog, DialogShell, QueryRegion, Skeleton, useNotify } from '@/components/feedback';
+import { ConfirmDialog, DialogShell, Empty, Skeleton, useNotify } from '@/components/feedback';
 import { Field, FormError } from '@/components/forms';
 import { Pick } from '@/components/Pick';
-import { GOAL_METRICS, METRICS, METRIC_NAMES, effectsText, formatMetric, metricLabel, relativeText, serverMessage, valueText } from '../experiments/model';
-import { Facts, LEAD_ONLY, useRoles } from '../experiments/parts';
+import { GOAL_METRICS, METRICS, METRIC_NAMES, effectsText, figureText, formatMetric, metricGroup, metricLabel, relativeText, serverMessage, valueText } from '../experiments/model';
+import { Facts, LEAD_ONLY, Region, configPath, useConfig, useRoles } from '../experiments/parts';
 import type { AiMode, Audience, ConfigOverview, Estimate, Experiment, GameProfile, Goal, Inbox, Learning, MetricName, PlannerRuns, ProfileRead, Proposal } from '../experiments/types';
 
 const KIND_WORDS: Record<string, string> = { experiment: 'Start a test', decision: 'Decide a test', config: 'Change a value', profile: 'Game profile', variable: 'New variable', audience: 'Audience' };
@@ -57,7 +58,7 @@ export function InboxView({ game, inbox, tests, audiences }: { game: Game; inbox
       {requests ? <p className="xp-note"><Link to={gamePath(game, 'config')} onClick={() => storeSet(`avn-config-tab-${game.id}`, 'requests')}>{number(requests)} variable request{requests === 1 ? '' : 's'}</Link> also wait{requests === 1 ? 's' : ''} on Config.</p> : null}
       {proposals.length ? <ul className="xp-cards">{proposals.map((proposal) => (
         <li key={proposal.id} className="xp-card">
-          <div className="xp-card-head"><b>{proposal.title}</b><Tag kind="plain">{KIND_WORDS[proposal.kind] ?? proposal.kind}</Tag>{proposal.via === 'ai' ? <Tag kind="accent">AI</Tag> : null}{proposal.status !== 'pending' ? <Tag kind={proposal.status === 'approved' ? 'ok' : proposal.status === 'failed' ? 'bad' : 'plain'}>{proposal.status}</Tag> : null}<span className="muted small">{agoText(proposal.created_at)}</span></div>
+          <div className="xp-card-head"><b>{proposal.title}</b><Tag kind="plain">{KIND_WORDS[proposal.kind] ?? proposal.kind}</Tag>{proposal.via === 'ai' ? <Tag kind="accent">AI</Tag> : null}{proposal.status !== 'pending' ? <Tag kind={proposal.status === 'approved' ? 'ok' : proposal.status === 'failed' ? 'bad' : 'plain'}>{proposal.status}</Tag> : null}<span className="muted small">{whenText(proposal.created_at)}</span></div>
           <p className="small"><b>If approved:</b> {proposalWhat(proposal, tests, audiences)}</p>
           {proposal.reasoning ? <p className="small xp-reasoning">{proposal.reasoning}</p> : null}
           {proposal.evidence.length ? <details className="xp-evidence"><summary>Evidence ({proposal.evidence.length})</summary><ul>{proposal.evidence.map((item, index) => <li key={index}>{evidenceText(item)}</li>)}</ul></details> : null}
@@ -75,7 +76,6 @@ export function InboxView({ game, inbox, tests, audiences }: { game: Game; inbox
 }
 
 /* ─── Goals ─── */
-const goalValue = (metric: MetricName, value: number | null | undefined): string => formatMetric(metric, value);
 const isRate = (metric: MetricName): boolean => METRICS[metric].kind === 'rate';
 
 export function GoalsView({ game, audiences }: { game: Game; audiences: Audience[] }): ReactElement {
@@ -85,25 +85,27 @@ export function GoalsView({ game, audiences }: { game: Game; audiences: Audience
   const [editing, setEditing] = useState<Goal | null | undefined>(undefined);
   const names = Object.fromEntries(audiences.map((item) => [item.id, item.name]));
   return (
-    <section className="panel">
-      <div className="panel-header"><h2>Goals</h2>{lead ? <Button icon="plus" onClick={() => setEditing(null)}>Add goal</Button> : <span className="muted small">{LEAD_ONLY.replace('does this', 'sets goals')}</span>}</div>
-      <QueryRegion query={query} path={path} skeleton={<Skeleton rows={3} columns={5} />} note={false}>{(goals) => goals.length ? (
-        <div className="table-wrap"><table className="xp-table">
-          <thead><tr><th>Goal</th><th>Measure</th><th className="num" title="From players who started 1 to 45 days ago">Now</th><th className="num">Target</th><th>Reached</th><th>By</th></tr></thead>
-          <tbody>{goals.map((goal) => (
-            <tr key={goal.id} className={goal.active ? undefined : 'muted'}>
-              <td>{lead ? <button type="button" className="link-button xp-name" onClick={() => setEditing(goal)}>{goal.name}</button> : goal.name}{goal.active ? null : <> <Tag kind="plain">Paused</Tag></>}</td>
-              <td>{metricLabel(goal.metric)}{goal.audience_id ? `, ${names[goal.audience_id] ?? 'removed audience'}` : ''}</td>
-              <td className="num">{goalValue(goal.metric, goal.current)}</td>
-              <td className="num">{goalValue(goal.metric, goal.target)}</td>
-              <td>{goal.reached == null ? '—' : goal.reached ? 'Yes' : 'Not yet'}</td>
-              <td>{goal.deadline ?? '—'}</td>
-            </tr>
-          ))}</tbody>
-        </table></div>
-      ) : <div className="panel-body"><p className="help">No goals. A lead sets the target the planner works toward.</p></div>}</QueryRegion>
+    <>
+      <Region query={query} path={path} skeleton={<Skeleton rows={3} columns={5} />} note={false}>{(goals) => goals.length ? (
+        <section className="panel">
+          <div className="panel-header xp-head-actions">{lead ? <Button icon="plus" onClick={() => setEditing(null)}>Add goal</Button> : <span className="muted small">{LEAD_ONLY.replace('does this', 'sets goals')}</span>}</div>
+          <div className="table-wrap"><table className="xp-table xp-stack">
+            <thead><tr><th>Goal</th><th>Measure</th><th className="num" title="From players who started 1 to 45 days ago">Now</th><th className="num">Target</th><th>Reached</th><th>By</th></tr></thead>
+            <tbody>{goals.map((goal) => (
+              <tr key={goal.id} className={goal.active ? undefined : 'muted'}>
+                <td>{lead ? <button type="button" className="link-button xp-name" onClick={() => setEditing(goal)}>{goal.name}</button> : goal.name}{goal.active ? null : <> <Tag kind="plain">Paused</Tag></>}</td>
+                <td data-label="Measure">{metricLabel(goal.metric)}{goal.audience_id ? `, ${names[goal.audience_id] ?? 'removed audience'}` : ''}</td>
+                <td className="num" data-label="Now">{figureText(goal.metric, goal.current)}</td>
+                <td className="num" data-label="Target">{figureText(goal.metric, goal.target)}</td>
+                <td data-label="Reached">{goal.reached == null ? '—' : goal.reached ? 'Yes' : 'Not yet'}</td>
+                <td data-label="By">{goal.deadline ? whenText(goal.deadline) : '—'}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        </section>
+      ) : <Empty title="No goals yet" action={lead ? <Button variant="primary" icon="plus" onClick={() => setEditing(null)}>Add goal</Button> : undefined}>{lead ? 'The planner works toward the target you set.' : 'A team lead sets the target the planner works toward.'}</Empty>}</Region>
       <GoalDialog game={game} goal={editing} audiences={audiences} onClose={() => setEditing(undefined)} />
-    </section>
+    </>
   );
 }
 
@@ -144,7 +146,7 @@ function GoalDialog({ game, goal, audiences, onClose }: { game: Game; goal: Goal
         <form className="xp-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
           <Field label="Name" htmlFor="goal-name"><input id="goal-name" maxLength={120} value={name} onChange={(event) => setName(event.target.value)} /></Field>
           <div className="xp-pair">
-            <Field label="Measure"><Pick<MetricName> label="Measure" field="metric" value={metric} searchLabel="Search measures" options={GOAL_METRICS.map((item) => ({ value: item, label: metricLabel(item) }))} onChange={setMetric} /></Field>
+            <Field label="Measure"><Pick<MetricName> label="Measure" field="metric" value={metric} searchLabel="Search measures" groupBy={metricGroup} options={GOAL_METRICS.map((item) => ({ value: item, label: metricLabel(item) }))} onChange={setMetric} /></Field>
             <Field label={`Target${unit ? ` (${unit})` : ''}`} htmlFor="goal-target"><input id="goal-target" inputMode="decimal" value={target} onChange={(event) => setTarget(event.target.value)} /></Field>
           </div>
           <div className="xp-pair">
@@ -181,26 +183,25 @@ export function LearningsView({ game, config, audiences }: { game: Game; config:
     <>
       <section className="panel">
         <div className="panel-header xp-toolbar">
-          <h2>Learnings</h2>
           <input className="xp-search" type="search" aria-label="Search learnings" placeholder="Search" value={search} onChange={(event) => setSearch(event.target.value)} />
           <Segmented label="From" value={similar} onChange={setSimilar} options={SIMILAR} />
           <Button icon="plus" onClick={() => setAdding(true)}>Add learning</Button>
         </div>
-        <QueryRegion query={query} path={path} skeleton={<Skeleton rows={4} columns={5} />} note={false}>{(rows) => rows.length ? (
-          <div className="table-wrap"><table className="xp-table">
+        <Region query={query} path={path} skeleton={<Skeleton rows={4} columns={5} />} note={false}>{(rows) => rows.length ? (
+          <div className="table-wrap"><table className="xp-table xp-stack">
             <thead><tr><th>Learning</th><th>Variable</th><th>Effect</th><th title="What happened, and how strong the evidence is">Outcome</th><th className="num" title="How far a result from another game applies here (1 = this game)">Match</th>{lead ? <th><span className="sr-only">Remove</span></th> : null}</tr></thead>
             <tbody>{rows.map((row) => (
               <tr key={row.id}>
                 <td className="xp-detail" title={[row.summary, row.change, row.audience, row.notes].filter(Boolean).join('\n')}>{row.summary}{row.via === 'ai' ? <> <Tag kind="accent">AI</Tag></> : null}</td>
-                <td>{row.variable ? <code>{row.variable}</code> : '—'}</td>
-                <td className="xp-detail" title={effectsText(row.effects)}>{effectsText(row.effects)}</td>
-                <td title={row.players ? `${number(row.players)} players` : undefined}>{STATUS_LABELS[row.status]}, {row.evidence}</td>
-                <td className="num">{row.game_id === game.id ? 'This game' : row.similarity.toFixed(1)}</td>
+                <td data-label="Variable">{row.variable ? <code>{row.variable}</code> : '—'}</td>
+                <td className="xp-detail" data-label="Effect" title={effectsText(row.effects)}>{effectsText(row.effects)}</td>
+                <td data-label="Outcome" title={row.players ? `${number(row.players)} players` : undefined}>{STATUS_LABELS[row.status]}, {row.evidence}</td>
+                <td className="num" data-label="Match">{row.game_id === game.id ? 'This game' : row.similarity.toFixed(1)}</td>
                 {lead ? <td className="xp-row-action">{row.game_id === game.id ? <button type="button" className="icon-button" aria-label={`Remove ${row.summary}`} onClick={() => setRemoving(row)}>×</button> : null}</td> : null}
               </tr>
             ))}</tbody>
           </table></div>
-        ) : <div className="panel-body"><p className="help">{search ? 'No learnings match.' : 'No learnings yet. Decided tests and rejected ideas add them.'}</p></div>}</QueryRegion>
+        ) : <div className="panel-body"><p className="help">{search ? 'No learnings match.' : 'No learnings yet. Decided tests and rejected ideas add them.'}</p></div>}</Region>
       </section>
       <EstimatePanel game={game} config={config} audiences={audiences} />
       <LearningDialog game={game} open={adding} variables={config?.variables.map((item) => item.key) ?? []} onClose={() => setAdding(false)} />
@@ -236,12 +237,12 @@ function LearningDialog({ game, open, variables, onClose }: { game: Game; open: 
           <Field label="Change" htmlFor="learn-change"><input id="learn-change" maxLength={200} placeholder="90 → 60 s" value={form.change} onChange={(event) => set({ change: event.target.value })} /></Field>
         </div>
         <div className="xp-pair">
-          <Field label="Measure"><Pick label="Measure" field="metric" value={form.metric} searchLabel="Search measures" options={[{ value: '', label: 'None' }, ...METRIC_NAMES.map((item) => ({ value: item, label: metricLabel(item) }))]} onChange={(metric) => set({ metric: metric as MetricName | '' })} /></Field>
+          <Field label="Measure"><Pick label="Measure" field="metric" value={form.metric} searchLabel="Search measures" groupBy={metricGroup} options={[{ value: '', label: 'None' }, ...METRIC_NAMES.map((item) => ({ value: item, label: metricLabel(item) }))]} onChange={(metric) => set({ metric: metric as MetricName | '' })} /></Field>
           <Field label="Effect (%)" htmlFor="learn-effect"><input id="learn-effect" inputMode="decimal" disabled={!form.metric} value={form.effect} onChange={(event) => set({ effect: event.target.value })} /></Field>
         </div>
         <div className="xp-pair">
-          <Field label="Evidence" htmlFor="learn-evidence"><select id="learn-evidence" value={form.evidence} onChange={(event) => set({ evidence: event.target.value })}><option value="weak">Weak</option><option value="medium">Medium</option><option value="strong">Strong</option></select></Field>
-          <Field label="Outcome" htmlFor="learn-status"><select id="learn-status" value={form.status} onChange={(event) => set({ status: event.target.value })}>{Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
+          <Field label="Evidence"><Pick plain label="Evidence" field="evidence" value={form.evidence} options={[{ value: 'weak', label: 'Weak' }, { value: 'medium', label: 'Medium' }, { value: 'strong', label: 'Strong' }]} onChange={(evidence) => set({ evidence })} /></Field>
+          <Field label="Outcome"><Pick plain label="Outcome" field="status" value={form.status} options={Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label }))} onChange={(status) => set({ status })} /></Field>
         </div>
         <Field label="Who it was for" htmlFor="learn-audience"><input id="learn-audience" maxLength={200} value={form.audience} onChange={(event) => set({ audience: event.target.value })} /></Field>
         <Field label="Notes" htmlFor="learn-notes"><textarea id="learn-notes" maxLength={2000} value={form.notes} onChange={(event) => set({ notes: event.target.value })} /></Field>
@@ -265,9 +266,9 @@ function EstimatePanel({ game, config, audiences }: { game: Game; config: Config
     <section className="panel">
       <div className="panel-header"><h2 title="An estimate from earlier results on this game and similar ones. It is never a result: only a test settles it.">What if</h2></div>
       <form className="panel-body xp-estimate-form" onSubmit={(event) => { event.preventDefault(); if (chosen) setAsked({ variable: chosen, metric, change, audience_id: audience || null }); }}>
-        <Field label="Change"><Pick label="Variable" field="variable" value={chosen} searchLabel="Search variables" disabled={!variables.length} options={variables.length ? variables.map((item) => ({ value: item.key, label: item.key })) : [{ value: '', label: 'No variables yet' }]} onChange={setVariable} /></Field>
+        <Field label="Change"><Pick label="Variable" field="variable" value={chosen} searchLabel="Search variables" disabled={!variables.length} options={variables.length ? variables.map((item) => ({ value: item.key, label: item.key })) : [{ value: '', label: config ? 'No variables yet' : 'Variables unavailable' }]} onChange={setVariable} /></Field>
         <Field label="How" htmlFor="what-if-change"><input id="what-if-change" maxLength={200} placeholder="90 → 60" value={change} onChange={(event) => setChange(event.target.value)} /></Field>
-        <Field label="Measure"><Pick<MetricName> label="Measure" field="metric" value={metric} searchLabel="Search measures" options={METRIC_NAMES.map((item) => ({ value: item, label: metricLabel(item) }))} onChange={setMetric} /></Field>
+        <Field label="Measure"><Pick<MetricName> label="Measure" field="metric" value={metric} searchLabel="Search measures" groupBy={metricGroup} options={METRIC_NAMES.map((item) => ({ value: item, label: metricLabel(item) }))} onChange={setMetric} /></Field>
         <Field label="For"><Pick label="For" field="audience" value={audience} searchLabel="Search audiences" options={[{ value: '', label: 'Every player' }, ...audiences.map((item) => ({ value: item.id, label: item.name }))]} onChange={setAudience} /></Field>
         <div className="xp-estimate-go"><Button type="submit" variant="primary" disabled={!chosen} loading={estimate.isFetching} loadingLabel="Estimating…">Estimate</Button></div>
       </form>
@@ -288,9 +289,9 @@ function EstimateResult({ estimate }: { estimate: Estimate }): ReactElement {
     <div className="panel-body xp-estimate">
       <p className="answer-line"><Tag kind="warn">{estimate.label}</Tag> {metricLabel(estimate.metric)} likely {relativeText(estimate.low)} to {relativeText(estimate.high)} ({estimate.confidence} confidence).{after}</p>
       <h3 className="xp-subhead">Explain</h3>
-      {estimate.explain.evidence.length ? <div className="table-wrap"><table className="xp-table">
+      {estimate.explain.evidence.length ? <div className="table-wrap"><table className="xp-table xp-stack">
         <thead><tr><th>Earlier result</th><th>Change</th><th className="num">Effect</th><th>Evidence</th><th className="num" title="How far that game’s result applies here">Match</th><th className="num" title="Match × evidence strength">Weight</th></tr></thead>
-        <tbody>{estimate.explain.evidence.map((row) => <tr key={row.learning_id}><td className="xp-detail" title={row.summary}>{row.summary}</td><td>{row.change || '—'}</td><td className="num">{relativeText(row.effect)}</td><td>{row.evidence}</td><td className="num">{row.similarity.toFixed(1)}</td><td className="num">{row.weight.toFixed(2)}</td></tr>)}</tbody>
+        <tbody>{estimate.explain.evidence.map((row) => <tr key={row.learning_id}><td className="xp-detail" title={row.summary}>{row.summary}</td><td data-label="Change">{row.change || '—'}</td><td className="num" data-label="Effect">{relativeText(row.effect)}</td><td data-label="Evidence">{row.evidence}</td><td className="num" data-label="Match">{row.similarity.toFixed(1)}</td><td className="num" data-label="Weight">{row.weight.toFixed(2)}</td></tr>)}</tbody>
       </table></div> : null}
       <Facts rows={[
         ['Arithmetic', estimate.explain.arithmetic],
@@ -308,25 +309,61 @@ const MONETISATION: Record<string, string> = { '': '—', ads: 'Ads', purchases:
 const MODES: Array<{ value: AiMode; label: string }> = [{ value: 'off', label: 'Off' }, { value: 'advise', label: 'Advise' }, { value: 'propose', label: 'Propose' }];
 const MODE_WORDS: Record<AiMode, string> = { off: 'The AI has no access to config, audiences or tests.', advise: 'NutBot answers and drafts when asked; it never wakes up by itself.', propose: 'The planner also wakes up on its own and fills the inbox. A lead approves everything.' };
 
-export function SetupView({ game, config }: { game: Game; config: ConfigOverview | undefined }): ReactElement {
+export function SetupView({ game }: { game: Game }): ReactElement {
+  const { lead } = useRoles();
+  const config = useConfig(game);
+  const profilePath = `${gameURL(game)}/game-profile`;
+  const runsPath = `${gameURL(game)}/planner-runs`;
+  const profile = useRead<ProfileRead>(profilePath); // the panels below read the same keys: one request each
+  const runs = useRead<PlannerRuns>(runsPath);
+  const planner = useAskPlanner(runsPath);
+  const [editing, setEditing] = useState(false);
+  const mode: AiMode = config.data?.settings.ai_mode ?? 'off';
+  // A panel with nothing in it is not a panel: the empty ones become one quiet line.
+  const noProfile = !!profile.data && !profile.data.profile;
+  const noRuns = !!runs.data && !runs.data.runs.length;
+  const why = runs.data ? plannerWhy(runs.data, mode) : '';
+  const quiet = [noProfile ? 'No game profile yet' : '', noRuns ? 'no planner runs yet' : ''].filter(Boolean).join(', ').replace(/^./, (letter) => letter.toUpperCase());
   return (
     <>
-      <AiSetting game={game} config={config} />
-      <ProfilePanel game={game} />
-      <PlannerRunsPanel game={game} mode={config?.settings.ai_mode ?? 'off'} />
+      <Region query={config} path={configPath(game)} skeleton={<Skeleton rows={2} columns={2} />} note={false}>{(data) => <AiSetting game={game} config={data} />}</Region>
+      {noProfile ? null : <ProfilePanel path={profilePath} query={profile} onEdit={lead ? () => setEditing(true) : undefined} />}
+      {noRuns ? null : <PlannerRunsPanel path={runsPath} query={runs} mode={mode} planner={planner} />}
+      {noProfile || noRuns ? (
+        <div className="xp-answer-row">
+          <p className="answer-line">{quiet}.{noRuns && why ? ` ${why}` : ''}{noProfile && !lead ? ' A team lead describes the game here.' : ''}</p>
+          {lead && noProfile ? <Button onClick={() => setEditing(true)}>Add game profile</Button> : null}
+          {lead && noRuns && !why ? <Button loading={planner.busy} loadingLabel="Asking…" onClick={() => void planner.ask()}>Ask the planner now</Button> : null}
+        </div>
+      ) : null}
+      <ProfileDialog game={game} open={editing} profile={profile.data?.profile ?? null} onClose={() => setEditing(false)} />
     </>
   );
 }
 
-function AiSetting({ game, config }: { game: Game; config: ConfigOverview | undefined }): ReactElement {
+const plannerWhy = (data: PlannerRuns, mode: AiMode): string => (!data.enabled ? 'The planner is off on this server.' : mode !== 'propose' ? 'Set the AI to Propose to let the planner run.' : '');
+
+/** Asks the planner for a run now; `busy` while the request is out. */
+function useAskPlanner(path: string): { busy: boolean; ask: () => Promise<void> } {
+  const { toast } = useNotify();
+  const [busy, setBusy] = useState(false);
+  const ask = async () => {
+    setBusy(true);
+    try { await write(path, { method: 'POST', body: JSON.stringify({}) }); toast('The planner will look at the goals and tests shortly.'); }
+    catch (error) { toast(serverMessage(errorMessage(error)), null, 'error'); }
+    finally { setBusy(false); }
+  };
+  return { busy, ask };
+}
+
+function AiSetting({ game, config }: { game: Game; config: ConfigOverview }): ReactElement {
   const { admin } = useRoles();
   const { toast } = useNotify();
-  const settings = config?.settings;
+  const settings = config.settings;
   const [mode, setMode] = useState<AiMode | null>(null);
   const [runs, setRuns] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  if (!settings) return <section className="panel settings-section"><div className="panel-header"><h2>AI</h2></div><Skeleton rows={1} columns={2} /></section>;
   const shownMode = mode ?? settings.ai_mode;
   const shownRuns = runs ?? String(settings.agent_runs_per_day);
   const save = async () => {
@@ -337,7 +374,7 @@ function AiSetting({ game, config }: { game: Game; config: ConfigOverview | unde
   };
   return (
     <section className="panel settings-section">
-      <div className="panel-header"><h2>AI</h2></div>
+      <div className="panel-header"><h2>AI access</h2></div>
       {admin ? (
         <form className="panel-body xp-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
           <div className="xp-inline"><Segmented<AiMode> label="What the AI may do" value={shownMode} onChange={setMode} options={MODES} /><span className="small muted">{MODE_WORDS[shownMode]}</span></div>
@@ -355,27 +392,19 @@ function AiSetting({ game, config }: { game: Game; config: ConfigOverview | unde
   );
 }
 
-function ProfilePanel({ game }: { game: Game }): ReactElement {
-  const { lead } = useRoles();
-  const path = `${gameURL(game)}/game-profile`;
-  const query = useRead<ProfileRead>(path);
-  const [editing, setEditing] = useState(false);
+function ProfilePanel({ path, query, onEdit }: { path: string; query: UseQueryResult<ProfileRead>; onEdit?: () => void }): ReactElement {
   return (
     <section className="panel settings-section">
-      <div className="panel-header"><h2 title="The planner compares games by their profile to decide which earlier results apply here.">Game profile</h2>{lead ? <Button onClick={() => setEditing(true)}>Edit profile</Button> : null}</div>
-      <QueryRegion query={query} path={path} skeleton={<Skeleton rows={3} columns={2} />} note={false}>{(data) => data.profile ? (
+      <div className="panel-header"><h2 title="The planner compares games by their profile to decide which earlier results apply here.">Game profile</h2>{onEdit ? <Button onClick={onEdit}>Edit profile</Button> : null}</div>
+      <Region query={query} path={path} skeleton={<Skeleton rows={3} columns={2} />} note={false}>{(data) => data.profile ? (
         <>
           <Facts rows={[
             ['Genre', data.profile.genre || '—'], ['Core loop', data.profile.core_loop || '—'], ['Sessions', data.profile.session_style || '—'],
             ['Earns from', MONETISATION[data.profile.monetisation]], ['Main countries', data.profile.countries.join(', ') || '—'], ['Devices', DEVICES[data.profile.device_tier] ?? '—'],
-            ['Updated', `${data.updated_at ? displayDate(data.updated_at) : '—'}${data.updated_by ? ` by ${data.updated_by}` : ''}`],
+            ['Updated', `${data.updated_at ? whenText(data.updated_at) : '—'}${data.updated_by ? ` by ${data.updated_by}` : ''}`],
           ]} />
-          <ProfileDialog game={game} open={editing} profile={data.profile} onClose={() => setEditing(false)} />
         </>
-      ) : <>
-        <div className="panel-body"><p className="help">{lead ? 'No profile yet. Describe the game so similar games’ results can help.' : 'No profile yet. A team lead describes the game here.'}</p></div>
-        <ProfileDialog game={game} open={editing} profile={null} onClose={() => setEditing(false)} />
-      </>}</QueryRegion>
+      ) : null}</Region>
     </section>
   );
 }
@@ -408,8 +437,8 @@ function ProfileDialog({ game, open, profile, onClose }: { game: Game; open: boo
         </div>
         <Field label="Core loop" htmlFor="profile-loop"><input id="profile-loop" maxLength={300} value={form.core_loop} onChange={(event) => set({ core_loop: event.target.value })} /></Field>
         <div className="xp-pair">
-          <Field label="Earns from" htmlFor="profile-money"><select id="profile-money" value={form.monetisation} onChange={(event) => set({ monetisation: event.target.value as GameProfile['monetisation'] })}>{Object.entries(MONETISATION).map(([value, label]) => <option key={value} value={value}>{value ? label : 'Not set'}</option>)}</select></Field>
-          <Field label="Devices" htmlFor="profile-devices"><select id="profile-devices" value={form.device_tier} onChange={(event) => set({ device_tier: event.target.value as GameProfile['device_tier'] })}><option value="">Not set</option><option value="low">Mostly low-end</option><option value="mid">Mostly mid-range</option><option value="high">Mostly high-end</option><option value="mixed">Mixed</option></select></Field>
+          <Field label="Earns from"><Pick<GameProfile['monetisation']> plain label="Earns from" field="monetisation" value={form.monetisation} options={Object.entries(MONETISATION).map(([value, label]) => ({ value: value as GameProfile['monetisation'], label: value ? label : 'Not set' }))} onChange={(monetisation) => set({ monetisation })} /></Field>
+          <Field label="Devices"><Pick<GameProfile['device_tier']> plain label="Devices" field="device_tier" value={form.device_tier} options={[{ value: '', label: 'Not set' }, ...Object.entries(DEVICES).map(([value, label]) => ({ value: value as GameProfile['device_tier'], label }))]} onChange={(device_tier) => set({ device_tier })} /></Field>
         </div>
         <Field label="Main countries" htmlFor="profile-countries"><input id="profile-countries" placeholder="US, BR, IN" value={countries} onChange={(event) => setCountries(event.target.value)} /></Field>
         <Field label="Notes" htmlFor="profile-notes"><textarea id="profile-notes" maxLength={2000} value={form.notes} onChange={(event) => set({ notes: event.target.value })} /></Field>
@@ -422,37 +451,27 @@ function ProfileDialog({ game, open, profile, onClose }: { game: Game; open: boo
 
 const RUN_STATUS: Record<string, 'info' | 'ok' | 'bad' | 'plain'> = { queued: 'plain', running: 'info', done: 'ok', failed: 'bad', skipped: 'plain' };
 
-function PlannerRunsPanel({ game, mode }: { game: Game; mode: AiMode }): ReactElement {
+function PlannerRunsPanel({ path, query, mode, planner }: { path: string; query: UseQueryResult<PlannerRuns>; mode: AiMode; planner: { busy: boolean; ask: () => Promise<void> } }): ReactElement {
   const { lead } = useRoles();
-  const { toast } = useNotify();
-  const path = `${gameURL(game)}/planner-runs`;
-  const query = useRead<PlannerRuns>(path);
-  const [busy, setBusy] = useState(false);
-  const ask = async () => {
-    setBusy(true);
-    try { await write(path, { method: 'POST', body: JSON.stringify({}) }); toast('The planner will look at the goals and tests shortly.'); }
-    catch (error) { toast(serverMessage(errorMessage(error)), null, 'error'); }
-    finally { setBusy(false); }
-  };
   return (
     <section className="panel settings-section">
-      <QueryRegion query={query} path={path} skeleton={<Skeleton rows={2} columns={3} />} note={false}>{(data) => {
-        const why = !data.enabled ? 'The planner is off on this server.' : mode !== 'propose' ? 'Set the AI to Propose to let the planner run.' : '';
+      <Region query={query} path={path} skeleton={<Skeleton rows={2} columns={3} />} note={false}>{(data) => {
+        const why = plannerWhy(data, mode);
         return (
           <>
-            <div className="panel-header"><h2>Planner runs</h2>{lead && !why ? <Button loading={busy} loadingLabel="Asking…" onClick={() => void ask()}>Ask the planner now</Button> : null}</div>
+            <div className="panel-header"><h2>Planner runs</h2>{lead && !why ? <Button loading={planner.busy} loadingLabel="Asking…" onClick={() => void planner.ask()}>Ask the planner now</Button> : null}</div>
             {why ? <p className="xp-note">{why}</p> : null}
             {data.runs.length ? <ul className="xp-cards">{data.runs.map((run) => (
               <li key={run.id} className="xp-card">
-                <div className="xp-card-head"><Tag kind={RUN_STATUS[run.status] ?? 'plain'}>{run.status}</Tag><b>{run.trigger.replace(/_/g, ' ')}</b><span className="muted small">{agoText(run.created_at)}</span></div>
+                <div className="xp-card-head"><Tag kind={RUN_STATUS[run.status] ?? 'plain'}>{run.status}</Tag><b>{run.trigger.replace(/_/g, ' ')}</b><span className="muted small">{whenText(run.created_at)}</span></div>
                 <p className="small">{run.message}</p>
                 {run.error ? <p className="small error">{run.error}</p> : null}
                 {run.answer ? <details className="xp-evidence"><summary>Answer</summary><p className="xp-answer-text">{run.answer}</p></details> : null}
               </li>
-            ))}</ul> : <div className="panel-body"><p className="help">No runs yet.</p></div>}
+            ))}</ul> : null}
           </>
         );
-      }}</QueryRegion>
+      }}</Region>
     </section>
   );
 }

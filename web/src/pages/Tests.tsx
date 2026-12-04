@@ -5,12 +5,13 @@ import { useState, type ReactElement } from 'react';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { Button, Tag } from '@avn/ui';
 import { errorMessage, useRead, write } from '@/api';
-import { agoText, number } from '@/lib/format';
+import { useSession } from '@/app/session';
+import { number, whenText } from '@/lib/format';
 import { gamePath, gameURL } from '@/lib/games';
 import type { Game } from '@/lib/types';
-import { Empty, Heading, QueryRegion, Skeleton, useNotify } from '@/components/feedback';
-import { STATE_TAGS, STATUS_WORDS, daysRunning, decisionWords, groupTests, metricLabel, serverMessage } from './experiments/model';
-import { Tabs, testsPath, useAudiences, useConfig, useTab } from './experiments/parts';
+import { Empty, Heading, Skeleton, useNotify } from '@/components/feedback';
+import { STATE_TAGS, STATUS_WORDS, daysRunning, decisionWords, groupTests, metricLabel, serverMessage, whoWords } from './experiments/model';
+import { RemoteConfigGate, Region, RemoteConfigOff, Tabs, isOff, testsPath, useAudiences, useConfig, useTab } from './experiments/parts';
 import type { Audience, Experiment, ExperimentDetail, ExperimentList, Inbox, Variable } from './experiments/types';
 import { NewTest } from './tests/NewTest';
 import { TestResults } from './tests/TestResults';
@@ -21,6 +22,10 @@ type Tab = (typeof TABS)[number];
 type Search = { test?: string; new?: string; edit?: string };
 
 export function TestsPage({ game }: { game: Game }): ReactElement {
+  return <RemoteConfigGate game={game} title="Tests"><TestsBody game={game} /></RemoteConfigGate>;
+}
+
+function TestsBody({ game }: { game: Game }): ReactElement {
   const search = useSearch({ strict: false }) as Search;
   const navigate = useNavigate();
   const open = (next: Search) => void navigate({ to: gamePath(game, 'tests'), search: next });
@@ -43,35 +48,37 @@ function Editor({ game, id, variables, audiences, open }: { game: Game; id: stri
     </>
   );
   if (!path) return body(null);
-  return <QueryRegion query={query} path={path} skeleton={<Skeleton rows={5} columns={3} />}>{(test) => test.status === 'draft' ? body(test) : (
+  return <Region query={query} path={path} skeleton={<Skeleton rows={5} columns={3} />}>{(test) => test.status === 'draft' ? body(test) : (
     <><Heading title={back} /><Empty title="Only a draft can be edited">This test has started; its setup stays as it ran.</Empty></>
-  )}</QueryRegion>;
+  )}</Region>;
 }
 
 function Overview({ game, audiences, open }: { game: Game; audiences: Audience[]; open: (next: Search) => void }): ReactElement {
+  const { me } = useSession();
   const [tab, setTab] = useTab<Tab>(game, 'tests', TABS, 'tests');
   const path = testsPath(game);
   const query = useRead<ExperimentList>(path);
   const inbox = useRead<Inbox>(`${gameURL(game)}/experiment-inbox`);
   const config = useConfig(game);
   const tests = query.data?.experiments ?? [];
+  if (isOff(query)) return <><Heading title="Tests" /><RemoteConfigOff admin={!!me.can_manage_team} onRetry={() => void query.refetch()} /></>;
   const waiting = inbox.data?.proposals.filter((item) => item.status === 'pending').length ?? 0;
   return (
     <>
       <Heading title="Tests" actions={variablesReady(config.data?.variables.length) ? <Button variant="primary" icon="plus" onClick={() => open({ new: '1' })}>New test</Button> : null} />
       <Tabs label="Tests" active={tab} onChange={setTab} tabs={[
-        { key: 'tests', title: 'Tests', count: tests.length },
+        { key: 'tests', title: 'All tests', count: tests.length },
         { key: 'inbox', title: 'Inbox', count: waiting },
         { key: 'goals', title: 'Goals' },
         { key: 'learnings', title: 'Learnings' },
         { key: 'setup', title: 'AI setup' },
       ]} />
       <div role="tabpanel" aria-labelledby={`tab-Tests-${tab}`} className="xp-tabpanel">
-        {tab === 'tests' ? <QueryRegion query={query} path={path} skeleton={<Skeleton rows={5} columns={5} />}>{(data) => <TestList game={game} data={data} audiences={audiences} hasVariables={variablesReady(config.data?.variables.length)} open={open} />}</QueryRegion> : null}
-        {tab === 'inbox' ? <QueryRegion query={inbox} path={`${gameURL(game)}/experiment-inbox`} skeleton={<Skeleton rows={3} columns={2} />} note={false}>{(data) => <InboxView game={game} inbox={data} tests={tests} audiences={audiences} />}</QueryRegion> : null}
+        {tab === 'tests' ? <Region query={query} path={path} skeleton={<Skeleton rows={5} columns={5} />}>{(data) => <TestList game={game} data={data} audiences={audiences} hasVariables={variablesReady(config.data?.variables.length)} open={open} />}</Region> : null}
+        {tab === 'inbox' ? <Region query={inbox} path={`${gameURL(game)}/experiment-inbox`} skeleton={<Skeleton rows={3} columns={2} />} note={false}>{(data) => <InboxView game={game} inbox={data} tests={tests} audiences={audiences} />}</Region> : null}
         {tab === 'goals' ? <GoalsView game={game} audiences={audiences} /> : null}
         {tab === 'learnings' ? <LearningsView game={game} config={config.data} audiences={audiences} /> : null}
-        {tab === 'setup' ? <SetupView game={game} config={config.data} /> : null}
+        {tab === 'setup' ? <SetupView game={game} /> : null}
       </div>
     </>
   );
@@ -100,7 +107,7 @@ function TestList({ game, data, audiences, hasVariables, open }: { game: Game; d
     finally { setBusy(false); }
   };
   if (!data.experiments.length) return (
-    <Empty title="No tests yet" action={hasVariables ? <Button variant="primary" icon="plus" onClick={() => open({ new: '1' })}>New test</Button> : <Link className="button" to={gamePath(game, 'config')}>Open Config</Link>}>
+    <Empty title="No tests yet" action={hasVariables ? <Button icon="plus" onClick={() => open({ new: '1' })}>New test</Button> : <Link className="button" to={gamePath(game, 'config')}>Open Config</Link>}>
       {hasVariables ? 'A test gives some players other values and shows which do better.' : 'A test changes Config variables. Add one on Config first.'}
     </Empty>
   );
@@ -111,14 +118,14 @@ function TestList({ game, data, audiences, hasVariables, open }: { game: Game; d
           <div className="panel-header"><h2>{number(unseen.length)} alert{unseen.length === 1 ? '' : 's'}</h2><Button loading={busy} loadingLabel="Marking…" onClick={() => void seen()}>Mark as seen</Button></div>
           <ul className="xp-alert-list">{unseen.map((alert) => (
             <li key={alert.id}><Tag kind={alert.kind === 'decide' ? 'ok' : alert.kind === 'max_days' ? 'warn' : 'bad'}>{ALERT_WORDS[alert.kind] ?? alert.kind}</Tag>{' '}
-              {alert.experiment_id ? <Link to={gamePath(game, 'tests')} search={{ test: alert.experiment_id }}>{names[alert.experiment_id] ?? 'A removed test'}</Link> : null}{alert.experiment_id ? ': ' : ''}{alert.message} <span className="muted small">{agoText(alert.at)}</span></li>
+              {alert.experiment_id ? <Link to={gamePath(game, 'tests')} search={{ test: alert.experiment_id }}>{names[alert.experiment_id] ?? 'A removed test'}</Link> : null}{alert.experiment_id ? ': ' : ''}{alert.message} <span className="muted small">{whenText(alert.at)}</span></li>
           ))}</ul>
         </section>
       ) : null}
       {GROUPS.filter((group) => groups[group.key].length).map((group) => (
         <section key={group.key} className="panel">
           <div className="panel-header"><h2>{group.title} <span className="count">{groups[group.key].length}</span></h2></div>
-          <div className="table-wrap"><table className="xp-table">
+          <div className="table-wrap"><table className="xp-table xp-stack">
             <thead><tr><th>Test</th><th>Goal</th><th>Who</th>{group.key === 'drafts' ? null : <><th>{group.key === 'past' ? 'Outcome' : 'Answer so far'}</th><th className="num">Players</th><th className="num">Days</th></>}</tr></thead>
             <tbody>{groups[group.key].map((test) => <TestRow key={test.id} game={game} test={test} draft={group.key === 'drafts'} audience={test.audience_id ? audienceNames[test.audience_id] ?? 'Removed audience' : null} audienceNames={audienceNames} />)}</tbody>
           </table></div>
@@ -137,12 +144,12 @@ function TestRow({ game, test, draft, audience, audienceNames }: { game: Game; t
   return (
     <tr>
       <td><Link className="xp-name" to={gamePath(game, 'tests')} search={{ test: test.id }}>{test.name}</Link>{test.via === 'ai' ? <> <Tag kind="accent">AI</Tag></> : null}{test.status === 'paused' ? <> <Tag kind="warn">{STATUS_WORDS.paused}</Tag></> : null}</td>
-      <td>{metricLabel(test.goal)}</td>
-      <td>{`${test.share_percent}% of ${audience ?? 'players'}`}{test.enrol === 'new' ? ', new' : ''}</td>
+      <td data-label="Goal">{metricLabel(test.goal)}</td>
+      <td data-label="Who">{whoWords(test.share_percent, audience, test.enrol)}</td>
       {draft ? null : <>
-      <td className="xp-detail" title={test.decision ? undefined : test.summary ?? undefined}>{test.decision ? decisionWords(test.decision, Object.fromEntries(test.variants.map((variant) => [variant.id, variant.name])), decidedFor) : <>{state ? <><Tag kind={state.kind}>{state.label}</Tag> </> : null}{test.status === 'draft' ? 'Not started' : test.summary ?? '—'}</>}</td>
-      <td className="num">{test.players == null ? '—' : number(test.players)}</td>
-      <td className="num">{days == null ? '—' : number(days)}</td>
+      <td className="xp-detail" data-label={test.status === 'decided' ? 'Outcome' : 'Answer so far'} title={test.decision ? undefined : test.summary ?? undefined}><span>{test.decision ? decisionWords(test.decision, Object.fromEntries(test.variants.map((variant) => [variant.id, variant.name])), decidedFor) : <>{state ? <><Tag kind={state.kind}>{state.label}</Tag> </> : null}{test.status === 'draft' ? 'Not started' : test.summary ?? '—'}</>}</span></td>
+      <td className="num" data-label="Players">{test.players == null ? '—' : number(test.players)}</td>
+      <td className="num" data-label="Days">{days == null ? '—' : number(days)}</td>
       </>}
     </tr>
   );

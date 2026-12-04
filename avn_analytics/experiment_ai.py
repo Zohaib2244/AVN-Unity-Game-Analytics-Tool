@@ -14,8 +14,8 @@ the lead's own "similar" and "different" links. A learning from another game is 
 never a result: it can only be used as a prior when a test opts in (`use_learnings`).
 
 The planner agent runs only on triggers (a test ready to decide, a safety stop, a requested
-variable now in a build, a weekly goal review) and never more than the game's daily cap; with the
-setting AVN_EXPERIMENT_AGENT off (the default) it never runs by itself.
+variable now in a build, a weekly goal review) and never more than the game's daily cap. It runs
+only for games with Remote Config turned on (features.py) and AI set to "propose".
 """
 
 import json
@@ -27,6 +27,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from . import features
 from .models import timestamp
 from .remote_config import audit
 
@@ -810,8 +811,8 @@ def estimate(storage, game_id, can_see, *, variable, metric, change="", audience
     if baseline.get("available"):
         base = baseline["baseline"]
         arithmetic += (
-            f" Applied to the current {base:.4g}: about {base * (1 + low):.4g} … "
-            f"{base * (1 + high):.4g}."
+            f" Applied to the current {experiments.figure(base)}: about "
+            f"{experiments.figure(base * (1 + low))} … {experiments.figure(base * (1 + high))}."
         )
     return {
         "available": True,
@@ -844,9 +845,9 @@ def trigger(storage, game_id, kind, message, experiment_id=None):
     """Queue a planner run for this game if its AI setting allows (never runs anything itself)."""
     from . import remote_config
 
-    if not getattr(storage.settings, "experiment_agent", False):
-        return None
     try:
+        if not features.enabled(storage, game_id):
+            return None
         with storage.connect(storage.game_path(game_id)) as connection:
             mode = remote_config.settings(connection)["ai_mode"]
         if mode != "propose":

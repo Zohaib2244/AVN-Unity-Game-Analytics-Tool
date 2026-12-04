@@ -52,6 +52,8 @@ export const routeNames: Record<string, string> = {
   '/v1/sdk/download': 'Settings · SDK download',
   '/v1/nutbot': 'NutBot · Settings',
   '/v1/nutbot/limits': 'NutBot · Limits',
+  '/v1/nutbot/agents': 'AI agents',
+  '/v1/experimental': 'Experimental features',
   '/v1/nutbot/usage': 'NutBot · Usage',
   '/v1/nutbot/skills': 'NutBot · Skills',
   '/v1/workspaces/{workspace_id}/analytics-thresholds': 'Settings · Analytics thresholds',

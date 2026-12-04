@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  auditDetail, auditTarget, boundsError, boundsText, changeWords, countriesFrom, daysRunning, decisionWords, differenceText, effectsText,
-  formatMetric, fromEventConditions, groupTests, parseValue, rangeFrom, rangeText, rulesSummary, serverMessage, targetingWords,
-  testSummary, toEventConditions, valueText,
+  METRIC_NAMES, actionWords, auditDetail, auditTarget, boundsError, boundsText, changeWords, countriesFrom, daysRunning, decisionWords, differenceText, effectsText,
+  formatMetric, fromEventConditions, groupTests, metricGroup, parseValue, rangeFrom, rangeText, rulesSummary, serverMessage, targetingWords,
+  testSummary, toEventConditions, valueText, whoWords, figureText,
 } from './model';
 import type { Experiment } from './types';
 
@@ -79,6 +79,17 @@ describe('config wording', () => {
     expect(auditTarget({ target: 'ef1cdac207', after: null })).toBe('');
     expect(auditTarget({ target: 'ad_interval', after: { key: 'ad_interval' } })).toBe('ad_interval');
   });
+  it('words the feature switch in plain words and leaves its id out', () => {
+    expect(actionWords('feature.on')).toBe('Remote Config turned on');
+    expect(actionWords('feature.off')).toBe('Remote Config turned off');
+    expect(auditTarget({ action: 'feature.on', target: 'remote_config', after: { enabled: true } })).toBe('');
+    expect(auditTarget({ action: 'variable.save', target: 'ad_interval', after: null })).toBe('ad_interval');
+  });
+  it('groups the measures by what they measure, not by first letter', () => {
+    expect([...new Set(METRIC_NAMES.map((name) => metricGroup({ value: name })))]).toEqual(['Retention', 'Revenue', 'Engagement', 'Quality']);
+    expect(metricGroup({ value: 'payer_d7' })).toBe('Revenue');
+    expect(metricGroup({ value: '' })).toBe('No measure');
+  });
 });
 
 describe('audience rules', () => {
@@ -104,7 +115,16 @@ describe('audience rules', () => {
 describe('tests', () => {
   const base = { variants: [{ id: 'A', name: 'Now', values: {} }, { id: 'B', name: '60 s', values: { ad_interval: 60 } }], share_percent: 50, enrol: 'new' as const, goal: 'retention_d1' as const, guardrails: [{ metric: 'bad_exit_rate' as const, max_drop: 0.1 }] };
   it('summarises the choices of a test', () => {
-    expect(testSummary(base)).toBe('ad_interval · 2 variants · Everyone, 50% · new players · goal: Day-1 retention · 1 safety check');
+    expect(testSummary(base)).toBe('ad_interval · 2 variants · 50% of new players · goal: Day-1 retention · 1 safety check');
+  });
+  it('says who a test reaches and what a goal figure is a share of', () => {
+    expect(whoWords(50, null, 'all')).toBe('50% of players');
+    expect(whoWords(10, null, 'new')).toBe('10% of new players');
+    expect(whoWords(25, 'Low-end', 'new')).toBe('25% of new players in Low-end');
+    expect(whoWords(25, 'Low-end', 'all')).toBe('25% of Low-end');
+    expect(figureText('retention_d1', 0.352)).toBe('35.2% of players');
+    expect(figureText('revenue_d1', 0.021)).toBe('$0.021');
+    expect(figureText('retention_d1', null)).toBe('—');
   });
   it('groups tests by what they need next', () => {
     const make = (id: string, status: Experiment['status']) => ({ id, status }) as Experiment;

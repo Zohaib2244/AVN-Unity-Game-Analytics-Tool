@@ -416,3 +416,7 @@ class ConfigRequest(BaseModel):
                 else None,
             }
         return self
+
+
+class FeatureSwitch(Strict):
+    enabled: bool

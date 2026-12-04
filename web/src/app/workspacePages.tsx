@@ -13,7 +13,7 @@ const later = (load: () => Promise<Record<string, unknown>>, name: string) => {
 export type WorkspacePage = {
   /** The `panel` value when the page opens over a game page. */
   id: string;
-  path: '/team' | '/agent-access' | '/status' | '/usage' | '/settings' | '/workspaces';
+  path: '/team' | '/agent-access' | '/status' | '/usage' | '/settings' | '/workspaces' | '/experimental' | '/ai-agents';
   label: string;
   icon: IconName;
   /** Only for people who manage the team (the admin). */
@@ -29,6 +29,8 @@ export const WORKSPACE_PAGES: WorkspacePage[] = [
   { id: 'agent-access', path: '/agent-access', label: 'Agent access', icon: 'key', admin: true, Page: later(() => import('@/pages/AgentAccess'), 'AgentAccessPage') },
   { id: 'status', path: '/status', label: 'Server status', icon: 'pulse', admin: false, Page: later(() => import('@/pages/Status'), 'StatusPage') },
   { id: 'usage', path: '/usage', label: 'Usage', icon: 'checklist', admin: true, Page: later(() => import('@/pages/Usage'), 'UsagePage') },
+  { id: 'ai-agents', path: '/ai-agents', label: 'AI agents', icon: 'bot', admin: true, Page: later(() => import('@/pages/Agents'), 'AgentsPage') },
+  { id: 'experimental', path: '/experimental', label: 'Experimental', icon: 'spark', admin: true, Page: later(() => import('@/pages/Experimental'), 'ExperimentalPage') },
   { id: 'settings', path: '/settings', label: 'Settings', icon: 'sliders', admin: false, Page: later(() => import('@/pages/Settings'), 'SettingsPage') },
   { id: 'workspaces', path: '/workspaces', label: 'Workspaces', icon: 'building', admin: true, Page: later(() => import('@/pages/Team'), 'WorkspacesPage') },
 ];

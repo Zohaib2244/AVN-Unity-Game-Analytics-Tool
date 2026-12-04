@@ -18,6 +18,7 @@ test whose variant is clearly worse, sending every player back to the control va
 
 import json
 import logging
+import math
 import time
 from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
@@ -470,7 +471,8 @@ def start(storage, game_id, experiment_id, actor, now=None, note=""):
     if estimate and estimate.get("available") and estimate.get("days_needed"):
         if estimate["days_needed"] > definition["max_days"]:
             warnings.append(
-                f"At the current traffic this test needs about {estimate['days_needed']} days, "
+                "At the current traffic this test needs about "
+                f"{figure(estimate['days_needed'])} days, "
                 f"longer than its {definition['max_days']}-day limit. It will likely end "
                 "inconclusive unless the change is bigger than planned."
             )
@@ -1188,7 +1190,10 @@ def plan(storage, game_id, query, now=None):
     if query.goal == "bad_exit_rate" or len(sample) < 30:
         return {
             "available": False,
-            "reason": f"Not enough recent players with {words} to estimate it ({len(sample)}).",
+            "reason": (
+                f"Only {len(sample)} recent players have a clear answer to “{words}”; "
+                "at least 30 are needed to estimate it."
+            ),
         }
     if kind == "rate":
         baseline = sum(sample) / len(sample)
@@ -1241,8 +1246,28 @@ def plan(storage, game_id, query, now=None):
     }
 
 
+def figure(value):
+    """A number inside a sentence: thousands separators, three significant digits below 1,
+    one decimal from 10, none from 1,000, no trailing zeros (1,235 · 12.5 · 1.25 · 0.0213)."""
+    if value is None:
+        return "n/a"
+    value = float(value)
+    size = abs(value)
+    if size >= 1000:
+        digits = 0
+    elif size >= 10:
+        digits = 1
+    elif size >= 1 or size == 0:
+        digits = 2
+    else:
+        digits = 2 - math.floor(math.log10(size))
+    value += math.copysign(1e-9 * max(size, 1), value)  # halves round up, not to even
+    text = f"{value:,.{digits}f}"
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
 def _plan_words(query, words, baseline, kind, needed, days, detectable):
-    shown = f"{baseline * 100:.1f}%" if kind == "rate" else f"{baseline:.4g}"
+    shown = f"{baseline * 100:.1f}%" if kind == "rate" else figure(baseline)
     text = f"Now {shown} {words}. "
     if days is None:
         text += "There isn't enough traffic to finish this test at that size. "

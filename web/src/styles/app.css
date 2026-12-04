@@ -1709,9 +1709,14 @@ body:has(.col-edit-pop, .players-columns-pop) .toasts { max-height: var(--column
 a.xp-key, button.xp-key { color: var(--accent-text); text-align: left; }
 .xp-value { max-width: 220px; font-family: var(--font-mono); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .xp-detail { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xp-detail.xp-wrap { max-width: 480px; overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+.xp-line { margin: 10px 0 0; }
 .xp-move, .xp-row-action { width: 1%; white-space: nowrap; text-align: right; }
-.xp-move button { min-width: 32px; min-height: 32px; }
-.xp-move button:disabled { opacity: .4; }
+.xp-move button + button { margin-left: 6px; }
+.xp-move button { display: inline-grid; place-items: center; min-width: 32px; min-height: 32px; padding: 0; border: var(--bw) solid var(--line-strong, var(--line)); border-radius: var(--r-ctl); background: var(--panel); color: var(--text); font-size: var(--fs-md); line-height: 1; cursor: pointer; }
+.xp-move button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-text); }
+.xp-move button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.xp-move button:disabled { opacity: .45; cursor: default; }
 .xp-foot { margin: 0; padding: 10px 16px; }
 .xp-cards { list-style: none; margin: 0; padding: 0; }
 .xp-card { display: grid; gap: 6px; padding: 12px 16px; border-top: var(--bw) solid var(--line); }
@@ -1730,9 +1735,13 @@ a.xp-key, button.xp-key { color: var(--accent-text); text-align: left; }
 .xp-check { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
 .xp-checks { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .xp-fieldset, .xp-plain, .xp-range { margin: 0; padding: 0; border: 0; min-width: 0; display: grid; gap: 10px; }
-.xp-fieldset > legend, .xp-group-label { padding: 0; margin-bottom: 2px; color: var(--muted); font-size: var(--fs-sm); font-weight: 600; }
+.xp-fieldset > legend { padding: 0; margin-bottom: 2px; color: var(--muted); font-size: var(--fs-sm); font-weight: 600; }
+/* A field's name is the same everywhere in a form: the face of .field > label (a legend or a loose label gets it too, with no inset). */
+.xp-group-label, .xp-range > legend { display: block; padding: 0; margin: 0; font-family: inherit; font-size: var(--fs-sm); font-weight: 500; letter-spacing: normal; text-transform: none; color: var(--muted); }
+.xp-checks > .xp-group-label { flex: 0 0 100%; }
+.xp-events > .xp-group-label { margin-bottom: 0; }
 .xp-fieldset + .xp-fieldset { padding-top: 12px; border-top: var(--bw) solid var(--line); }
-.xp-range { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.xp-range { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
 .xp-range > legend { grid-column: 1 / -1; }
 .xp-events { display: grid; gap: 8px; }
 .xp-json { width: 100%; min-height: 120px; font-family: var(--font-mono); font-size: var(--fs-sm); }
@@ -1764,7 +1773,7 @@ a.xp-key, button.xp-key { color: var(--accent-text); text-align: left; }
 .xp-alerts { border-color: var(--warn); }
 .xp-toolbar { flex-wrap: wrap; gap: 8px 12px; }
 .xp-toolbar h2 { margin-right: auto; }
-.xp-search { width: 14em; }
+.xp-search { width: 14em; height: 34px; min-height: 34px; padding-block: 0; }
 .xp-subhead { margin: 8px 0 0; font-size: var(--fs-md); }
 .xp-list { margin: 0; padding-left: 18px; }
 .xp-estimate { display: grid; gap: 10px; border-top: var(--bw) solid var(--line); }
@@ -1794,7 +1803,9 @@ a.xp-key, button.xp-key { color: var(--accent-text); text-align: left; }
 .xp-table code { white-space: nowrap; }
 .xp-name { color: var(--accent-text); text-align: left; font: inherit; overflow-wrap: anywhere; }
 .xp-form input[type="number"] { max-width: 10em; }
-.xp-tabs .setup-tab { flex: none; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.xp-tabs { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain; }
+.xp-tabs::-webkit-scrollbar { display: none; }
+.xp-tabs .setup-tab { flex: none; display: inline-flex; flex-direction: row; align-items: center; gap: 6px; padding: 8px 12px; white-space: nowrap; font-size: var(--fs-md); }
 .xp-status-body { display: grid; gap: 6px; padding: 10px 16px; }
 .xp-status-body .xp-changes { padding: 0 0 0 18px; }
 .xp-status-body .xp-now { padding: 0; }
@@ -1803,3 +1814,41 @@ a.xp-key, button.xp-key { color: var(--accent-text); text-align: left; }
 .xp-inline-field span { white-space: nowrap; color: var(--muted); font-size: var(--fs-sm); }
 .xp-guard { grid-template-columns: minmax(0, 1fr) auto auto; }
 .xp-decide-row > .btn { flex: none; }
+
+/* Panels whose title would repeat the tab or page keep only their action, at the end. */
+.xp-head-actions { justify-content: flex-end; }
+.xp-toolbar .xp-search { margin-right: auto; }
+
+/* One stacked-table pattern. On a phone a table with .xp-stack becomes labelled rows: every cell carries
+   data-label (its column's name); a cell without one is the row's title; a labelled cell holds one element (wrap several in a span); the header row is kept for screen readers. */
+@media (max-width: 620px) {
+  .xp-tabs .setup-tab { padding: 8px 12px; }
+  .xp-table.xp-stack, .xp-stack tbody, .xp-stack tr, .xp-stack td, .xp-stack th[scope="row"], .xp-stack th[scope="colgroup"] { display: block; }
+  .xp-stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .xp-stack tr { display: grid; gap: 6px; padding: 10px 16px; border-top: var(--bw) solid var(--line); }
+  .xp-table.xp-stack td, .xp-table.xp-stack th[scope="row"] { padding: 0; border: 0; min-width: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  .xp-table.xp-stack td[data-label] { display: grid; grid-template-columns: minmax(6.5em, 38%) minmax(0, 1fr); gap: 8px; align-items: baseline; }
+  .xp-table.xp-stack td[data-label]::before { content: attr(data-label); color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+  .xp-table.xp-stack td:empty { display: none; }
+  .xp-table.xp-stack :is(.xp-detail, .xp-value) { max-width: none; overflow: visible; text-overflow: clip; white-space: normal; }
+  .xp-table.xp-stack :is(.xp-key, .xp-table code) { white-space: normal; overflow-wrap: anywhere; }
+  .xp-table.xp-stack :is(.xp-move, .xp-row-action) { width: auto; }
+  .xp-stack tr.xp-group-row { padding: 6px 16px; background: var(--nested); border-top: var(--bw) solid var(--line); }
+  .xp-stack tr.xp-group-row th { padding: 0; border: 0; background: none; }
+  .xp-stack .share { justify-content: flex-start; }
+  .xp-table.xp-stack th.xp-metric { font-weight: 600; }
+}
+
+/* A picker inside a form field matches the inputs beside it. */
+.field > .rule-pick > .select { min-height: 43px; padding: 10px 12px; border: 1.5px solid var(--border); border-radius: 8px; background: var(--bg-nested); color: var(--text-primary); font-size: var(--fs-body); }
+.field > .rule-pick > .select:focus-visible { border-color: var(--accent-orange); box-shadow: 3px 3px 0 var(--shadow); outline: none; }
+.field > .rule-pick > .select:disabled { opacity: .6; }
+
+/* The game sidebar with Tune present fits a 900px-tall window: tighter gaps and rail icons, and if a short
+   window still can't hold it the list scrolls on its own while the account button stays pinned at the bottom. */
+.side { gap: 12px; }
+.side .nav { flex: 1 1 0; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.side .nav .grp-label { margin-top: 10px; }
+.side .nav-ind { height: 100%; }
+@container app (max-width: 900px) { .side .ni { height: 34px; } }
+.app.rail .side .ni { height: 34px; }

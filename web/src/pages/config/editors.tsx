@@ -81,7 +81,7 @@ export function VariableDrawer({ game, open, variable, request = false, lead, on
         <form className="xp-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
           <Field label="Key" htmlFor="var-key"><input id="var-key" value={draft.key} disabled={!!variable} maxLength={64} spellCheck={false} placeholder="ad_interval" onChange={(event) => set({ key: event.target.value })} /></Field>
           <div className="xp-pair">
-            <Field label="Type" htmlFor="var-type"><select id="var-type" value={draft.type} onChange={(event) => set({ type: event.target.value as VarType, value: '' })}>{TYPES.map((type) => <option key={type} value={type}>{TYPE_LABELS[type]}</option>)}</select></Field>
+            <Field label="Type"><Pick<VarType> plain label="Type" field="type" value={draft.type} options={TYPES.map((type) => ({ value: type, label: TYPE_LABELS[type] }))} onChange={(type) => set({ type, value: '' })} /></Field>
             <Field label="Default" htmlFor="var-default"><ValueField id="var-default" type={draft.type} value={draft.value} onChange={(value) => set({ value })} /></Field>
           </div>
           {numeric ? <div className="xp-pair">

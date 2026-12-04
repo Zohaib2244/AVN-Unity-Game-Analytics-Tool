@@ -16,6 +16,7 @@ from . import (
     db_health,
     event_stats,
     experiment_ai,
+    features,
     insights,
     longreads,
     materialize,
@@ -174,6 +175,7 @@ class Storage:
             db_health.install(connection)
             retention.install_registry(connection)
             experiment_ai.install_registry(connection)
+            features.install_registry(connection)
             game_ids = [row["id"] for row in connection.execute("SELECT id FROM games")]
         for game_id in game_ids:
             if self.game_path(game_id).exists():

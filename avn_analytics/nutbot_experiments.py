@@ -7,7 +7,7 @@ a lead approves it on the website. Every tool refuses while the game's AI settin
 
 from pydantic import ValidationError
 
-from . import audiences, experiment_ai, experiments, remote_config
+from . import audiences, experiment_ai, experiments, features, remote_config
 from .experiment_models import AudienceIn, ExperimentIn, LearningIn, PlanQuery, VariableRequestIn
 from .nutbot_base import ToolError, _tool
 
@@ -276,6 +276,8 @@ class ExperimentTools:
     """Handlers of EXPERIMENT_TOOLS; NutBot supplies storage and accounts."""
 
     def _ai_mode(self, game_id):
+        if not features.enabled(self.storage, game_id):
+            raise ToolError("Remote Config is turned off for this game.")
         with self.storage.connect(self.storage.game_path(game_id)) as connection:
             mode = remote_config.settings(connection)["ai_mode"]
         if mode == "off":

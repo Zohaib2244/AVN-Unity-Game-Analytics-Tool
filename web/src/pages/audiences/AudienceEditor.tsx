@@ -6,6 +6,7 @@ import { errorMessage, useRead, write } from '@/api';
 import { RuleList } from '@/components/EventRule';
 import { ConfirmDialog, useNotify } from '@/components/feedback';
 import { Field, FormError } from '@/components/forms';
+import { Pick } from '@/components/Pick';
 import type { Catalog, Game } from '@/lib/types';
 import { serverMessage, type AudienceEventRule } from '../experiments/model';
 import { LEAD_ONLY, audiencesPath, catalogPath, useDebounced } from '../experiments/parts';
@@ -77,7 +78,7 @@ export function AudienceEditor({ game, open, audience, lead, onClose }: { game: 
             <label className="xp-check" title={lead ? undefined : LEAD_ONLY}><input type="checkbox" checked={isProtected} disabled={!lead} onChange={(event) => setProtected(event.target.checked)} /> Protected: no test may enrol these players</label>
 
             <fieldset className="xp-fieldset"><legend>From the device</legend>
-              <div className="xp-checks" role="group" aria-label="Platforms">{(['android', 'ios'] as const).map((platform) => <label key={platform} className="xp-check"><input type="checkbox" checked={draft.platforms.includes(platform)} onChange={(event) => set({ platforms: toggle(draft.platforms, platform, event.target.checked) })} /> {platform === 'ios' ? 'iOS' : 'Android'}</label>)}</div>
+              <div className="xp-checks" role="group" aria-label="Platforms"><span className="xp-group-label">Platforms</span>{(['android', 'ios'] as const).map((platform) => <label key={platform} className="xp-check"><input type="checkbox" checked={draft.platforms.includes(platform)} onChange={(event) => set({ platforms: toggle(draft.platforms, platform, event.target.checked) })} /> {platform === 'ios' ? 'iOS' : 'Android'}</label>)}</div>
               <Field label="Countries" htmlFor="aud-countries"><input id="aud-countries" placeholder="US, GB" value={draft.countries} onChange={(event) => set({ countries: event.target.value })} /></Field>
               <div className="xp-pair">
                 <Field label="From version" htmlFor="aud-min-version"><input id="aud-min-version" value={draft.minVersion} onChange={(event) => set({ minVersion: event.target.value })} /></Field>
@@ -91,8 +92,8 @@ export function AudienceEditor({ game, open, audience, lead, onClose }: { game: 
 
             <fieldset className="xp-fieldset"><legend>From their history</legend>
               <div className="xp-pair">
-                <Field label="Payer" htmlFor="aud-payer"><select id="aud-payer" value={draft.payer} onChange={(event) => set({ payer: event.target.value as AudienceDraft['payer'] })}><option value="">Any</option><option value="yes">Payers</option><option value="no">Non-payers</option></select></Field>
-                <Field label="Install" htmlFor="aud-organic"><select id="aud-organic" value={draft.organic} onChange={(event) => set({ organic: event.target.value as AudienceDraft['organic'] })}><option value="">Any</option><option value="yes">Organic</option><option value="no">Paid</option></select></Field>
+                <Field label="Payer"><Pick<AudienceDraft['payer']> plain label="Payer" field="payer" value={draft.payer} options={[{ value: '', label: 'Any' }, { value: 'yes', label: 'Payers' }, { value: 'no', label: 'Non-payers' }]} onChange={(payer) => set({ payer })} /></Field>
+                <Field label="Install"><Pick<AudienceDraft['organic']> plain label="Install" field="organic" value={draft.organic} options={[{ value: '', label: 'Any' }, { value: 'yes', label: 'Organic' }, { value: 'no', label: 'Paid' }]} onChange={(organic) => set({ organic })} /></Field>
               </div>
               <Range id="aud-revenue" label="Revenue earned (USD)" value={draft.revenue} onChange={(revenue) => set({ revenue })} />
               <Range id="aud-level" label="Highest level completed" value={draft.level} onChange={(level) => set({ level })} />

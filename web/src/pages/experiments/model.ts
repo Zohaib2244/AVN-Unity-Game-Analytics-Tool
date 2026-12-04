@@ -29,6 +29,14 @@ export const METRICS: Record<MetricName, { label: string; kind: MetricKind; lowe
 export const METRIC_NAMES = Object.keys(METRICS) as MetricName[];
 /** Metrics a test can aim at (the health ones are safety checks only). */
 export const GOAL_METRICS = METRIC_NAMES.filter((name) => !METRICS[name].lower);
+const METRIC_GROUPS: Record<MetricName, string> = {
+  retention_d1: 'Retention', retention_d3: 'Retention', retention_d7: 'Retention', retention_d14: 'Retention',
+  revenue_d1: 'Revenue', revenue_d3: 'Revenue', revenue_d7: 'Revenue', revenue_d14: 'Revenue', payer_d7: 'Revenue',
+  ads_per_day: 'Engagement', sessions_per_day: 'Engagement', active_days_d7: 'Engagement', level_reached: 'Engagement',
+  bad_exit_rate: 'Quality', config_failure_rate: 'Quality',
+};
+/** How a long measure list is grouped in a picker: by what it measures, not by first letter. */
+export const metricGroup = (item: { value: string }): string => METRIC_GROUPS[item.value as MetricName] ?? 'No measure';
 export const isMetric = (name: string): name is MetricName => name in METRICS;
 export const metricLabel = (name: string): string => (isMetric(name) ? METRICS[name].label : name);
 const kindOf = (name: string): MetricKind => (isMetric(name) ? METRICS[name].kind : 'mean');
@@ -44,6 +52,12 @@ export function formatMetric(name: string, value: number | null | undefined): st
   if (kind === 'money') return `$${value.toFixed(3)}`;
   return value.toFixed(1);
 }
+
+/** A goal's figure with what it is a share of: "35.2% of players" (other kinds as they are). */
+export const figureText = (name: string, value: number | null | undefined): string => {
+  const text = formatMetric(name, value);
+  return kindOf(name) === 'rate' && text !== '—' ? `${text} of players` : text;
+};
 
 /** A difference between two values of a metric: +1.2 pts, −$0.004, +0.3. */
 export function differenceText(name: string, difference: number | null | undefined): string {
@@ -204,7 +218,7 @@ export function rulesSummary(rules: AudienceRules): string {
     (rules.device_tiers ?? []).length ? `${(rules.device_tiers ?? []).join('/')} devices` : '',
     rangeWords(rules.ram_mb, 'MB RAM'),
     rangeWords(rules.days_since_install, 'days since install'),
-    rules.random_percent ? `random ${rules.random_percent}%` : '',
+    rules.random_percent ? `a random ${rules.random_percent}% of players` : '',
     rules.payer === true ? 'payers' : rules.payer === false ? 'non-payers' : '',
     rangeWords(rules.lifetime_revenue, 'USD earned'),
     rangeWords(rules.level_completed, '', 'level ').trim(),
@@ -263,6 +277,12 @@ export function groupTests(tests: Experiment[]): Record<'running' | 'decide' | '
 
 export const testKeys = (test: Pick<ExperimentDefinition, 'variants'>): string[] => [...new Set(test.variants.flatMap((variant) => Object.keys(variant.values)))].sort();
 
+/** Who a test reaches, in words: "50% of players", "10% of new players in Low-end". */
+export const whoWords = (percent: number, audienceName: string | null | undefined, enrol: 'new' | 'all'): string => {
+  const players = enrol === 'new' ? 'new players' : 'players';
+  return `${percent}% of ${audienceName ? `${enrol === 'new' ? 'new players in ' : ''}${audienceName}` : players}`;
+};
+
 /** The short visible summary of a test's choices. */
 export function testSummary(test: Pick<ExperimentDefinition, 'variants' | 'share_percent' | 'enrol' | 'goal' | 'guardrails'>, audienceName?: string | null): string {
   const keys = testKeys(test);
@@ -270,8 +290,7 @@ export function testSummary(test: Pick<ExperimentDefinition, 'variants' | 'share
   return [
     keys.length ? keys.join(', ') : 'no variables yet',
     `${test.variants.length} variants`,
-    `${audienceName || 'Everyone'}, ${test.share_percent}%`,
-    test.enrol === 'new' ? 'new players' : 'all players',
+    whoWords(test.share_percent, audienceName, test.enrol),
     `goal: ${metricLabel(test.goal)}`,
     checks ? `${checks} safety check${checks === 1 ? '' : 's'}` : 'no safety checks',
   ].join(' · ');
@@ -298,6 +317,7 @@ const ACTIONS: Record<string, string> = {
   'audience.save': 'Saved audience', 'audience.delete': 'Deleted audience', 'experiment.save': 'Saved test', 'experiment.delete': 'Deleted draft test',
   'experiment.start': 'Started test', 'experiment.pause': 'Paused test', 'experiment.resume': 'Resumed test', 'experiment.end': 'Ended test',
   'experiment.decide': 'Decided test', 'goal.save': 'Saved goal', 'goal.delete': 'Deleted goal', 'proposal.create': 'Proposed',
+  'feature.on': 'Remote Config turned on', 'feature.off': 'Remote Config turned off',
   'proposal.approved': 'Approved proposal', 'proposal.rejected': 'Rejected proposal', 'proposal.failed': 'Approved, but it failed',
 };
 export const actionWords = (action: string): string => ACTIONS[action] ?? action.replace(/[._]/g, ' ');
@@ -311,7 +331,8 @@ export function auditDetail(row: Pick<AuditRow, 'action' | 'after'>): string {
 }
 
 /** What a change-log row is about, by name: the saved item's name, a test's name, else the target unless it is an ID. */
-export function auditTarget(row: Pick<AuditRow, 'target' | 'after'>, names: Record<string, string> = {}): string {
+export function auditTarget(row: Pick<AuditRow, 'target' | 'after'> & { action?: string }, names: Record<string, string> = {}): string {
+  if (row.action?.startsWith('feature.')) return ''; // the action already says which feature
   const after = row.after && typeof row.after === 'object' && !Array.isArray(row.after) ? (row.after as Record<string, unknown>) : {};
   const named = typeof after.name === 'string' ? after.name : typeof after.title === 'string' ? after.title : null;
   if (named) return named;

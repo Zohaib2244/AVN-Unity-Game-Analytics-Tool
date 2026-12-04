@@ -43,6 +43,7 @@ from . import (
     events,
     experiment_ai,
     experiments_api,
+    features,
     group_library,
     highlights,
     history,
@@ -67,7 +68,7 @@ from . import (
 )
 from .auth import AccessVerifier, Accounts, Principal
 from .config import Settings
-from .experiment_models import ConfigRequest
+from .experiment_models import ConfigRequest, FeatureSwitch
 from .exports import build_export, period_bounds
 from .mcp_keys import McpKeys
 from .mcp_server import McpServer
@@ -117,6 +118,7 @@ from .models import (
     timestamp,
 )
 from .nutbot import NutBot
+from .nutbot_agents import AgentDefaults, AgentIn, AgentPatch
 from .nutbot_base import ToolError
 from .readbudget import ReadBudget
 from .storage import Storage
@@ -234,7 +236,8 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     async def planner_loop(stop):
         """Runs queued test-planner tasks one at a time (experiment_ai.next_task keeps each
-        game within its daily cap). Only on when AVN_EXPERIMENT_AGENT is set."""
+        game within its daily cap). Only games with Remote Config on and AI set to "propose"
+        ever queue one."""
         while not stop.is_set():
             try:
                 await asyncio.wait_for(stop.wait(), timeout=PLANNER_POLL_SECONDS)
@@ -262,7 +265,10 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
                 roles={workspace_id: "member"} if workspace_id else {},
             )
             prep = nutbot.prepare(
-                principal, game, workspace_id, {"message": experiment_ai.task_prompt(task)}
+                principal,
+                game,
+                workspace_id,
+                {"message": experiment_ai.task_prompt(task), "harness": nutbot.planner_agent()},
             )
             chat_id = prep["chat"]["id"]
             async for event in nutbot.stream(prep):
@@ -293,7 +299,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             # Signal the loop and await any in-flight write before the shutdown flush.
             stop = asyncio.Event()
             flusher = asyncio.create_task(usage_loop(stop))
-            planner = asyncio.create_task(planner_loop(stop)) if settings.experiment_agent else None
+            planner = asyncio.create_task(planner_loop(stop))
             try:
                 yield
             finally:
@@ -436,9 +442,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             cf_ipcountry: Annotated[str | None, Header()] = None,
             if_none_match: Annotated[str | None, Header()] = None,
         ):
-            if not settings.remote_config:
-                raise HTTPException(404, "Remote config is turned off on this server")
             game_id = storage.authorize_ingest(x_api_key, metered=False)
+            if not features.enabled(storage, game_id):
+                raise HTTPException(404, features.OFF_MESSAGE)
             request = body.model_dump()
             if not config_limiter.allow(game_id, remote_config.player_of(request)):
                 raise HTTPException(429, "Too many config requests", headers={"Retry-After": "60"})
@@ -606,6 +612,46 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     @admin_api.get("/v1/nutbot")
     async def nutbot_status(principal: Current):
         return await nutbot.describe()
+
+    @admin_api.get("/v1/nutbot/agents")
+    async def nutbot_agents(principal: TeamAdmin):
+        return await nutbot.agents_view()
+
+    @admin_api.post("/v1/nutbot/agents", status_code=201)
+    async def nutbot_agent_add(body: AgentIn, principal: TeamAdmin):
+        created = nutbot.agents.create(body, principal.email)
+        nutbot.reload_agents()
+        accounts.audit(principal, "agent.add", None, f"{created['label']} ({created['driver']})")
+        return await nutbot.agents_view()
+
+    @admin_api.patch("/v1/nutbot/agents/{agent_id}")
+    async def nutbot_agent_edit(agent_id: str, body: AgentPatch, principal: TeamAdmin):
+        changed = nutbot.agents.update(agent_id, body)
+        nutbot.reload_agents()
+        accounts.audit(principal, "agent.edit", None, changed["label"])
+        return await nutbot.agents_view()
+
+    @admin_api.delete("/v1/nutbot/agents/{agent_id}")
+    async def nutbot_agent_remove(agent_id: str, principal: TeamAdmin):
+        gone = nutbot.agents.get(agent_id)
+        nutbot.agents.delete(agent_id)
+        nutbot.reload_agents()
+        accounts.audit(principal, "agent.remove", None, gone["label"])
+        return await nutbot.agents_view()
+
+    @admin_api.post("/v1/nutbot/agents/{agent_id}/check")
+    async def nutbot_agent_check(agent_id: str, principal: TeamAdmin):
+        spec = nutbot.harness.specs.get(agent_id)
+        if spec is None:
+            raise HTTPException(404, "Agent not found or turned off")
+        await nutbot.harness.probe(spec)
+        return await nutbot.agents_view(probe=False)
+
+    @admin_api.put("/v1/nutbot/agent-defaults")
+    async def nutbot_agent_defaults(body: AgentDefaults, principal: TeamAdmin):
+        nutbot.agents.set_defaults(body.chat, body.planner, known=set(nutbot.harness.specs))
+        accounts.audit(principal, "agent.default", None, f"chat={body.chat} planner={body.planner}")
+        return await nutbot.agents_view(probe=False)
 
     @admin_api.get("/v1/nutbot/limits")
     async def nutbot_limits(principal: Current, refresh: bool = False):
@@ -807,7 +853,26 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     def list_games(principal: Current, workspace: UUID | None = None):
         usage.mark("registry")
         workspace_id = accounts.pick_workspace(principal, str(workspace) if workspace else None)
-        return accounts.games_in(principal, workspace_id)
+        return [
+            {**game, "features": features.for_game(storage, game["id"])}
+            for game in accounts.games_in(principal, workspace_id)
+        ]
+
+    @admin_api.get("/v1/experimental")
+    def experimental_features(principal: TeamAdmin):
+        usage.mark("registry")
+        return features.listing(storage, storage.list_games())
+
+    @admin_api.put("/v1/games/{game_id}/features/{feature}")
+    def set_feature(game_id: UUID, feature: str, body: FeatureSwitch, principal: TeamAdmin):
+        result = features.set_enabled(storage, str(game_id), feature, body.enabled, principal.email)
+        accounts.audit(
+            principal,
+            "feature.on" if body.enabled else "feature.off",
+            str(game_id),
+            feature,
+        )
+        return result
 
     @admin_api.post("/v1/games", status_code=201)
     def register_game(game: GameCreate, response: Response, principal: Current):

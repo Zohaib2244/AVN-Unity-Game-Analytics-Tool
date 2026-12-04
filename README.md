@@ -391,6 +391,8 @@ NutBot is a chat assistant on every game page. You ask in plain words ("where do
 - **Codex:** `docker compose exec -it admin sh -c 'HOME=/data/nutbot/home CODEX_HOME=/data/nutbot/home/.codex /opt/nutbot/node_modules/.bin/codex-acp cli login --device-auth'`, or put `OPENAI_API_KEY` in `.env`.
 - **OpenCode:** `docker compose exec -it admin sh -c 'HOME=/data/nutbot/home /opt/nutbot/node_modules/.bin/opencode auth login'`, and set `AVN_NUTBOT_OPENCODE_MODEL` (for example `anthropic/claude-sonnet-5-5`).
 
+**More than one sign-in of the same CLI.** On the admin's **AI agents** page, add another Claude or Codex (say a personal and a work Claude): each gets its own config folder (empty = a folder of its own under NutBot's home), where its CLI keeps its sign-in, and optionally its own CLI binary and default model. The page shows the one-line command to sign it in on the server, a Check button, and two choosers: which agent NutBot chats start on and which one the test planner uses. Added agents never use the server's environment tokens, only the sign-in in their own folder.
+
 Then open **Workspaces** and choose who may use it. The panel's Assistant list shows which agents are signed in. To run other adapter builds than the image's, see `deploy/nutbot.compose.example.yaml`. Don't point NutBot at an agent that keeps a shell.
 
 ## Read-only MCP server
@@ -625,8 +627,7 @@ Environment variables (see `.env.example`):
 | `AVN_PUBLIC_MCP_URL` | none | Public address of this service, shown with each MCP key (for example `https://analytics.example.com`) |
 | `AVN_MCP_CALLS_PER_MINUTE` | `60` | Calls one MCP key may make per minute |
 | `AVN_MCP_CONCURRENT_QUERIES` | `1` | Simultaneous external MCP game queries per admin process, shared across keys. Excess queries get a busy response |
-| `AVN_REMOTE_CONFIG` | `false` | Serve Remote Config to games (`POST /v1/config`) and let the worker record test enrolments, audiences and results (see [docs/experiments/PLAN.md](docs/experiments/PLAN.md)) |
-| `AVN_EXPERIMENT_AGENT` | `false` | Let NutBot's test planner run by itself on triggers, for games whose AI setting is “propose”; it only proposes |
+| `AVN_REMOTE_CONFIG` | `false` | Turn Remote Config on for **every** game. Leave it off and an admin turns it on per game under Experimental features (see [docs/experiments/PLAN.md](docs/experiments/PLAN.md)) |
 | `AVN_COST_API_URL` | none | Campaign cost endpoint for the Acquisition page (see [Ads and Acquisition](#ads-and-acquisition)); empty leaves cost out |
 | `AVN_PUBLIC_INGEST_URL` | none | Public collection address shown on the Game settings page |
 | `AVN_ACCESS_TEAM_DOMAIN` / `AVN_ACCESS_AUDIENCE` | none | Cloudflare Access team domain and application audience tag; set both to turn on [team access](#team-access-and-workspaces) |

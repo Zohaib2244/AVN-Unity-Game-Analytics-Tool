@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addDays, countryText, daysBetween, duration, fileSize, monthEnd, number, relativeTime, shiftMonth } from './format';
+import { addDays, countryText, daysBetween, duration, fileSize, monthEnd, number, relativeTime, shiftMonth, whenText } from './format';
 
 describe('format', () => {
   it('relative time reads like a person', () => {
@@ -29,5 +29,15 @@ describe('format', () => {
     expect(number(1234567)).toBe('1,234,567');
     expect(countryText('XX')).toBe('Unknown country (XX)');
     expect(countryText(null)).toBe('—');
+  });
+  it('when: relative for the last week, a short date after, never a mix', () => {
+    const now = Date.parse('2026-12-04T12:00:00Z');
+    expect(whenText('2026-12-04T09:00:00Z', now)).toBe('3 h ago');
+    expect(whenText('2026-12-01T12:00:00Z', now)).toBe('3 d ago');
+    expect(whenText('2026-11-20T12:00:00Z', now)).toBe(new Date('2026-11-20T12:00:00Z').toLocaleDateString(undefined, { day: 'numeric', month: 'short' }));
+    expect(whenText('2025-11-20T12:00:00Z', now)).toMatch(/2025/);
+    expect(whenText('2026-12-31', now)).toBe(new Date('2026-12-31T00:00:00Z').toLocaleDateString(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' }));
+    expect(whenText('2026-12-10T12:00:00Z', now)).not.toMatch(/ago/);
+    expect(whenText(null, now)).toBe('—');
   });
 });

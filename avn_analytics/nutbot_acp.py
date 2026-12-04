@@ -22,6 +22,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from acp import Client, spawn_agent_process, text_block
 from acp.schema import (
@@ -104,6 +105,8 @@ class AgentSpec:
 
     id = ""
     label = ""
+    driver = ""  # which CLI: claude, codex or opencode (an instance shares its driver's adapter)
+    builtin = True
     adapter_name = ""  # the adapter's executable name on PATH
     login_file = ""  # the sign-in the CLI leaves in NutBot's home
     env_vars = ()  # environment variables that also count as a sign-in
@@ -135,11 +138,28 @@ class AgentSpec:
             found["AVN_LOGIN_FILE"] = self.login_file  # marker only; the CLI reads the file itself
         return found
 
+    def config_dir(self):
+        """Where this agent's CLI keeps its sign-in (the built-ins live in NutBot's home)."""
+        if not self.login_file:
+            return None
+        return self.settings.nutbot_home / Path(self.login_file).parent
+
+    def login_hint(self):
+        """The command that signs this built-in agent in on the server (as NutBot's home)."""
+        command = {
+            "claude": "claude /login",
+            "codex": "codex login",
+            "opencode": "opencode auth login",
+        }
+        if self.driver not in command:
+            return ""
+        return f"HOME={self.settings.nutbot_home} {command[self.driver]}"
+
     def status(self):
         if not self.adapter():
             return False, f"The {self.adapter_name} adapter wasn't found on the server."
         if not self.credentials() and not self.settings.nutbot_trust_logins:
-            return False, "It isn't signed in on the server yet (see the setup notes)."
+            return False, "It isn't signed in on the server yet. Sign in with the command below."
         return True, ""
 
     def env(self, home):
@@ -161,6 +181,7 @@ class AgentSpec:
 
 class ClaudeSpec(AgentSpec):
     id = "claude"
+    driver = "claude"
     label = "Claude"
     adapter_name = "claude-agent-acp"
     login_file = ".claude/.credentials.json"
@@ -209,6 +230,7 @@ class ClaudeSpec(AgentSpec):
 
 class CodexSpec(AgentSpec):
     id = "codex"
+    driver = "codex"
     label = "Codex"
     adapter_name = "codex-acp"
     login_file = ".codex/auth.json"
@@ -255,6 +277,7 @@ class CodexSpec(AgentSpec):
 
 class OpenCodeSpec(AgentSpec):
     id = "opencode"
+    driver = "opencode"
     label = "OpenCode"
     adapter_name = "opencode"
     login_file = ".local/share/opencode/auth.json"
@@ -333,6 +356,78 @@ class OpenCodeSpec(AgentSpec):
 
     def session_meta(self, turn):
         return {"model": turn.model} if turn.model else {}
+
+
+class _InstanceMixin:
+    """An extra sign-in of the same CLI, added by an admin (nutbot_agents.py).
+
+    It has a config folder of its own and uses only the sign-in found there, never a token from
+    the server's environment, so it can't silently run as another account.
+    """
+
+    builtin = False
+    config_name = ""  # the CLI's setting that points at its config folder
+    login_name = ""  # the sign-in file inside that folder
+    login_command = ""
+
+    def __init__(self, settings, row):
+        super().__init__(settings)
+        self.row = row
+        self.id = row["id"]
+        self.label = row["label"]
+
+    def config_dir(self):
+        home = (self.row.get("home") or "").strip()
+        if not home:
+            return self.settings.nutbot_home / "agents" / self.id
+        path = Path(home).expanduser()
+        return path if path.is_absolute() else self.settings.nutbot_home / path
+
+    def credentials(self):
+        if (self.config_dir() / self.login_name).is_file():
+            return {"AVN_LOGIN_FILE": self.login_name}
+        return {}
+
+    def login_hint(self):
+        return f"{self.config_name}={self.config_dir()} {self.login_command}"
+
+    def status(self):
+        if not self.adapter():
+            return False, f"The {self.adapter_name} adapter wasn't found on the server."
+        if not self.credentials() and not self.settings.nutbot_trust_logins:
+            return False, "It isn't signed in yet. Sign in on the server with the command below."
+        return True, ""
+
+    def default_model(self):
+        return self.row.get("model") or super().default_model()
+
+    def env(self, home):
+        env = {**super().env(home), self.config_name: str(self.config_dir())}
+        binary = self.row.get("bin") or ""
+        if binary and os.path.isfile(binary):
+            env[self.binary_variable] = binary
+        return env
+
+
+class ClaudeInstance(_InstanceMixin, ClaudeSpec):
+    config_name = "CLAUDE_CONFIG_DIR"
+    login_name = ".credentials.json"
+    login_command = "claude /login"
+    binary_variable = "CLAUDE_CODE_EXECUTABLE"
+
+
+class CodexInstance(_InstanceMixin, CodexSpec):
+    config_name = "CODEX_HOME"
+    login_name = "auth.json"
+    login_command = "codex login"
+    binary_variable = "CODEX_PATH"
+
+
+INSTANCE_DRIVERS = {"claude": ClaudeInstance, "codex": CodexInstance}
+
+
+def instance_spec(settings, row):
+    return INSTANCE_DRIVERS[row["driver"]](settings, row)
 
 
 # ---------------------------------------------------------------------------- the client
@@ -522,12 +617,30 @@ class AcpHarness:
 
     def __init__(self, settings):
         self.settings = settings
-        self.specs = {
+        self.built_in = {
             spec.id: spec
             for spec in (ClaudeSpec(settings), CodexSpec(settings), OpenCodeSpec(settings))
         }
+        self.extra = {}  # admin-added instances by id (set_instances)
         self.probed = {}  # harness id -> {"at", "options", "models", "error"}
         self.instructions_written = {}
+
+    @property
+    def specs(self):
+        return {**self.built_in, **self.extra}
+
+    def set_instances(self, rows):
+        """The admin-added agents that are turned on; edited or removed ones forget their probe."""
+        fresh = {
+            row["id"]: instance_spec(self.settings, row)
+            for row in rows
+            if row["enabled"] and row["driver"] in INSTANCE_DRIVERS
+        }
+        for agent_id, spec in list(self.extra.items()):
+            if agent_id not in fresh or fresh[agent_id].row != spec.row:
+                self.probed.pop(agent_id, None)
+                self.instructions_written.pop(agent_id, None)
+        self.extra = fresh
 
     # ---- listing
 
@@ -553,6 +666,9 @@ class AcpHarness:
         return {
             "id": spec.id,
             "label": spec.label,
+            "driver": spec.driver,
+            "builtin": spec.builtin,
+            "login_hint": "" if ok else spec.login_hint(),
             "available": ok,
             "reason": reason,
             "default_model": default or None,

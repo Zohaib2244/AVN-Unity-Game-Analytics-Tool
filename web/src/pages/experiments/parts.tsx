@@ -1,8 +1,13 @@
 // Pieces the Config, Audiences and Tests pages share: who may do what, the page tabs, a folded settings
 // row, a value field that follows the variable's type, and the reads they all need.
-import { useEffect, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
-import { useRead } from '@/api';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
+import { Link } from '@tanstack/react-router';
+import type { UseQueryResult } from '@tanstack/react-query';
+import { Button } from '@avn/ui';
+import { errorMessage, errorStatus, useRead } from '@/api';
 import { useSession } from '@/app/session';
+import { Empty, Heading, QueryRegion } from '@/components/feedback';
+import { Pick } from '@/components/Pick';
 import { gameURL } from '@/lib/games';
 import { storeGet, storeSet } from '@/lib/store';
 import type { Game } from '@/lib/types';
@@ -15,6 +20,39 @@ export const testsPath = (game: Game): string => `${gameURL(game)}/experiments`;
 
 export const useConfig = (game: Game) => useRead<ConfigOverview>(configPath(game));
 export const useAudiences = (game: Game) => useRead<AudienceList>(audiencesPath(game));
+
+/** The server answers 404 "Remote Config is turned off for this game" until an admin turns the feature on. */
+export const isRemoteConfigOff = (error: unknown): boolean => errorStatus(error) === 404 && /turned off/i.test(errorMessage(error, ''));
+
+/** The calm state for that answer: what it means and who can change it. An admin gets the link to the switch; others the line to pass on. */
+export function RemoteConfigOff({ onRetry, admin = false }: { onRetry?: () => void; admin?: boolean }): ReactElement {
+  const canSwitch = admin;
+  const action = canSwitch
+    ? <Link className="button primary" to="/experimental">Open Experimental</Link>
+    : onRetry ? <Button onClick={onRetry}>Check again</Button> : undefined;
+  return (
+    <Empty title="Remote Config isn’t on for this game" action={action}>
+      {canSwitch ? 'Switch it on for this game under Experimental.' : 'Ask an admin to turn on Remote Config for this game.'}
+    </Empty>
+  );
+}
+
+/** Remote Config pages for a game it is switched off for show the calm state straight away: no reads that would only answer 404. */
+export function RemoteConfigGate({ game, title, children }: { game: Game; title: string; children: ReactNode }): ReactElement {
+  const { me, refresh } = useSession();
+  if (game.features?.remote_config) return <>{children}</>;
+  return <><Heading title={title} /><RemoteConfigOff admin={!!me.can_manage_team} onRetry={() => void refresh()} /></>;
+}
+
+/** True while this read failed because the feature is off for the game and there is nothing to show yet. */
+export const isOff = (query: UseQueryResult<unknown>): boolean => query.data === undefined && query.isError && isRemoteConfigOff(query.error);
+
+/** `QueryRegion` for these pages: the same states, plus the off state in place of a raw error. */
+export function Region<T>({ query, ...rest }: { query: UseQueryResult<T>; path?: string | null; skeleton?: ReactNode; children: (data: T) => ReactNode; note?: boolean }): ReactElement {
+  const { me } = useSession();
+  if (isOff(query)) return <RemoteConfigOff admin={!!me.can_manage_team} onRetry={() => void query.refetch()} />;
+  return <QueryRegion query={query} {...rest} />;
+}
 
 /** Members read and draft; leads (and admins) publish, start, decide and approve; admins set the AI. */
 export function useRoles(): { lead: boolean; admin: boolean } {
@@ -60,8 +98,16 @@ export function Tabs<T extends string>({ label, tabs, active, onChange }: { labe
     onChange(next);
     document.getElementById(`tab-${label}-${next}`)?.focus();
   };
+  // One line that scrolls sideways on a narrow screen, with the chosen tab brought into view.
+  const bar = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const host = bar.current;
+    const chosen = host?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!host || !chosen || host.scrollWidth <= host.clientWidth) return;
+    host.scrollTo?.({ left: Math.max(0, chosen.offsetLeft - (host.clientWidth - chosen.offsetWidth) / 2) });
+  }, [active]);
   return (
-    <div className="setup-tabs xp-tabs" role="tablist" aria-label={label} onKeyDown={onKey}>
+    <div ref={bar} className="setup-tabs xp-tabs" role="tablist" aria-label={label} onKeyDown={onKey}>
       {tabs.map((tab) => (
         <button key={tab.key} type="button" className="setup-tab" role="tab" id={`tab-${label}-${tab.key}`} aria-selected={active === tab.key} tabIndex={active === tab.key ? 0 : -1} onClick={() => onChange(tab.key)}>
           <span>{tab.title}</span>{tab.count ? <span className="count">{tab.count}</span> : null}
@@ -84,16 +130,8 @@ export function Fold({ storageKey, name, title, summary, children }: { storageKe
 
 /** An input for one value of a variable: true/false as a choice, JSON as a text box, the rest as a line. */
 export function ValueField({ id, type, value, onChange, allowed, disabled, label }: { id: string; type: VarType; value: string; onChange: (text: string) => void; allowed?: unknown[] | null; disabled?: boolean; label?: string }): ReactElement {
-  if (type === 'bool') return (
-    <select id={id} aria-label={label} value={value === 'true' || value === 'false' ? value : ''} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
-      <option value="" disabled>Choose…</option><option value="true">true</option><option value="false">false</option>
-    </select>
-  );
-  if (allowed?.length && allowed.length <= 7) return (
-    <select id={id} aria-label={label} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
-      <option value="" disabled>Choose…</option>{allowed.map((item) => <option key={String(item)} value={String(item)}>{String(item)}</option>)}
-    </select>
-  );
+  if (type === 'bool') return <Pick plain label={label ?? 'Value'} field={id} value={value === 'true' || value === 'false' ? value : ''} disabled={disabled} options={[{ value: '', label: 'Choose…' }, { value: 'true', label: 'true' }, { value: 'false', label: 'false' }]} onChange={onChange} />;
+  if (allowed?.length && allowed.length <= 7) return <Pick plain label={label ?? 'Value'} field={id} value={value} disabled={disabled} options={[{ value: '', label: 'Choose…' }, ...allowed.map((item) => ({ value: String(item), label: String(item) }))]} onChange={onChange} />;
   if (type === 'json') return <textarea id={id} aria-label={label} className="xp-json" value={value} disabled={disabled} spellCheck={false} onChange={(event) => onChange(event.target.value)} />;
   return <input id={id} aria-label={label} value={value} disabled={disabled} inputMode={type === 'int' || type === 'float' ? 'decimal' : undefined} onChange={(event) => onChange(event.target.value)} />;
 }

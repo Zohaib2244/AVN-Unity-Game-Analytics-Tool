@@ -674,9 +674,6 @@ def test_learnings_follow_game_similarity_and_estimates_explain_themselves(stora
 
 def test_the_planner_only_queues_when_the_game_allows_it(storage):
     game_id = _game(storage)
-    assert experiment_ai.trigger(storage, game_id, "manual", "x") is None  # setting off
-    on = replace(storage.settings, experiment_agent=True)
-    storage.settings = on
     assert experiment_ai.trigger(storage, game_id, "manual", "x") is None  # game's AI is off
     remote_config.save_settings(
         storage, game_id, {"ai_mode": "propose", "agent_runs_per_day": 1}, ACTOR
@@ -752,6 +749,8 @@ def test_roles_decide_who_may_publish_start_and_set_the_ai(team):  # noqa: F811
         }
         assert client.post("/v1/team", headers=boss, json=body).status_code == 201
     lead, dev = as_user("lead@example.com"), as_user("dev@example.com")
+    switch = f"/v1/games/{game['id']}/features/remote_config"
+    assert client.put(switch, headers=boss, json={"enabled": True}).status_code == 200
     base = f"/v1/games/{game['id']}/remote-config"
     variable = {"key": "coins", "type": "int", "default": 5}
     assert client.put(f"{base}/variables/coins", headers=dev, json=variable).status_code == 200
@@ -800,3 +799,80 @@ def test_nutbot_tools_refuse_while_the_games_ai_is_off(storage):
         tools.tool_draft_experiment(
             Run(), game_id, {"name": "x", "hypothesis": "y", "variants": [], "goal": "revenue_d1"}
         )
+
+
+# ---- experimental features: Remote Config is switched on per game
+
+
+def test_remote_config_is_off_until_an_admin_turns_it_on_for_a_game(tmp_path):
+    settings = Settings(data_dir=tmp_path, admin_token=TOKEN)  # AVN_REMOTE_CONFIG stays off
+    with TestClient(create_app(settings, admin=True)) as admin:
+        with TestClient(create_app(settings)) as ingest:
+            game, other = register(admin), register(admin, bundle="com.avn.other")
+            key = {"X-API-Key": game["key"]["api_key"]}
+            body = {"device_id": "d1", "platform": "android"}
+            base = f"/v1/games/{game['id']}"
+            assert ingest.post("/v1/config", headers=key, json=body).status_code == 404
+            closed = admin.get(f"{base}/remote-config", headers=AUTH)
+            assert closed.status_code == 404 and "turned off" in closed.json()["detail"]
+            assert admin.get(f"{base}/experiments", headers=AUTH).status_code == 404
+            listing = admin.get("/v1/experimental", headers=AUTH).json()
+            assert {g["id"]: g["features"] for g in listing["games"]} == {
+                game["id"]: {"remote_config": False},
+                other["id"]: {"remote_config": False},
+            }
+            on = admin.put(f"{base}/features/remote_config", headers=AUTH, json={"enabled": True})
+            assert on.json() == {"feature": "remote_config", "enabled": True}
+            assert admin.get(f"{base}/remote-config", headers=AUTH).status_code == 200
+            assert ingest.post("/v1/config", headers=key, json=body).status_code == 200
+            # only that game
+            other_key = {"X-API-Key": other["key"]["api_key"]}
+            assert ingest.post("/v1/config", headers=other_key, json=body).status_code == 404
+            games = {g["id"]: g for g in admin.get("/v1/games", headers=AUTH).json()}
+            assert games[game["id"]]["features"]["remote_config"] is True
+            assert games[other["id"]]["features"]["remote_config"] is False
+            glance = {
+                g["id"]: g["rollout"]
+                for g in admin.get("/v1/experimental", headers=AUTH).json()["games"]
+            }
+            assert glance[other["id"]] is None and glance[game["id"]]["published_version"] is None
+            off = admin.put(f"{base}/features/remote_config", headers=AUTH, json={"enabled": False})
+            assert off.json()["enabled"] is False
+            assert ingest.post("/v1/config", headers=key, json=body).status_code == 404
+            assert (
+                admin.put(
+                    f"{base}/features/nothing", headers=AUTH, json={"enabled": True}
+                ).status_code
+                == 404
+            )
+
+
+def test_only_the_admin_switches_features_and_the_worker_skips_games_without_it(team):  # noqa: F811
+    client, as_user, _ = team
+    boss = as_user(ADMIN_EMAIL)
+    workspace = client.get("/v1/workspaces", headers=boss).json()[0]
+    game = client.post(
+        "/v1/games", headers=boss, json={**GAME, "workspace_id": workspace["id"]}
+    ).json()
+    body = {
+        "email": "lead2@example.com",
+        "role": "lead",
+        "workspace_id": workspace["id"],
+        "game_ids": [game["id"]],
+    }
+    assert client.post("/v1/team", headers=boss, json=body).status_code == 201
+    lead = as_user("lead2@example.com")
+    url = f"/v1/games/{game['id']}/features/remote_config"
+    assert client.put(url, headers=lead, json={"enabled": True}).status_code == 403
+    assert client.get("/v1/experimental", headers=lead).status_code == 403
+    assert client.put(url, headers=boss, json={"enabled": True}).status_code == 200
+    assert client.get(f"/v1/games/{game['id']}/remote-config", headers=lead).status_code == 200
+
+
+def test_numbers_in_sentences_read_evenly():
+    assert experiments.figure(1234.5) == "1,235"
+    assert experiments.figure(12.345) == "12.3"
+    assert experiments.figure(0.1234) == "0.123"
+    assert experiments.figure(0.0213) == "0.0213"
+    assert experiments.figure(90.0) == "90"
+    assert experiments.figure(None) == "n/a"
