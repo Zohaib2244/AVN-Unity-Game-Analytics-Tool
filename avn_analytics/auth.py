@@ -171,7 +171,10 @@ class Accounts:
     """Workspaces, the team list, per-game access and the audit log, in the registry database."""
 
     def __init__(self, storage, settings, verifier=None):
+        from .ch.account_records import AccountRecords
+
         self.storage = storage
+        self._ch = AccountRecords(self)
         self.settings = settings
         self.verifier = verifier or (
             AccessVerifier(settings.access_team_domain, settings.access_audience)
@@ -184,6 +187,8 @@ class Accounts:
         return self.storage.root / "registry.sqlite3"
 
     def initialize(self):
+        if self.storage.records:
+            return self._ch.initialize()
         with self.storage.connect(self.registry) as connection:
             connection.executescript("""
                 CREATE TABLE IF NOT EXISTS workspaces (
@@ -304,6 +309,8 @@ class Accounts:
         raise HTTPException(401, "Sign-in required")
 
     def _team_member(self, email):
+        if self.storage.records:
+            return self._ch.team_member(email)
         with self.storage.connect(self.registry) as connection:
             row = connection.execute("SELECT * FROM team_users WHERE email=?", (email,)).fetchone()
             if row is None:
@@ -333,14 +340,24 @@ class Accounts:
         return row
 
     def workspace_of_game(self, game_id):
+        if self.storage.records:
+            return self._ch.workspace_of_game(game_id)
         with self.storage.connect(self.registry) as connection:
             row = connection.execute(
                 "SELECT workspace_id FROM games WHERE id=?", (game_id,)
             ).fetchone()
         return row["workspace_id"] if row else None
 
+    def workspace_names(self):
+        if self.storage.records:
+            return {row["id"]: row["name"] for row in self.storage.records.rows("workspaces")}
+        with self.storage.connect(self.registry) as connection:
+            return dict(connection.execute("SELECT id, name FROM workspaces"))
+
     def workspaces_for(self, principal, counts=False):
         """The workspaces a person can open, with their role in each."""
+        if self.storage.records:
+            return self._ch.workspaces_for(principal, counts)
         with self.storage.connect(self.registry) as connection:
             rows = [
                 dict(row)
@@ -384,6 +401,8 @@ class Accounts:
         return role == "member" and access == "everyone"
 
     def nutbot_access_of(self, workspace_id):
+        if self.storage.records:
+            return self._ch.nutbot_access_of(workspace_id)
         with self.storage.connect(self.registry) as connection:
             row = connection.execute(
                 "SELECT access FROM workspace_nutbot WHERE workspace_id=?", (workspace_id,)
@@ -396,6 +415,8 @@ class Accounts:
     def set_nutbot_access(self, actor, workspace_id, access):
         if access not in ("admins", "leads", "everyone"):
             raise HTTPException(400, "Choose admins, leads or everyone")
+        if self.storage.records:
+            return self._ch.set_nutbot_access(actor, workspace_id, access)
         with self.storage.connect(self.registry) as connection:
             workspace = self._workspace(connection, workspace_id)
             connection.execute(
@@ -424,6 +445,8 @@ class Accounts:
 
     def create_workspace(self, actor, name):
         name = self._check_name(name)
+        if self.storage.records:
+            return self._ch.create_workspace(actor, name)
         workspace_id = str(uuid4())
         with self.storage.connect(self.registry) as connection:
             if connection.execute(
@@ -438,6 +461,8 @@ class Accounts:
         return {"id": workspace_id, "name": name}
 
     def analytics_thresholds(self, workspace_id):
+        if self.storage.records:
+            return self._ch.analytics_thresholds(workspace_id)
         with self.storage.connect(self.registry) as connection:
             row = self._workspace(connection, workspace_id)
             return {
@@ -450,6 +475,8 @@ class Accounts:
             }
 
     def set_analytics_thresholds(self, actor, workspace_id, values):
+        if self.storage.records:
+            return self._ch.set_analytics_thresholds(actor, workspace_id, values)
         with self.storage.connect(self.registry) as connection:
             workspace = self._workspace(connection, workspace_id)
             connection.execute(
@@ -467,6 +494,8 @@ class Accounts:
 
     def rename_workspace(self, actor, workspace_id, name):
         name = self._check_name(name)
+        if self.storage.records:
+            return self._ch.rename_workspace(actor, workspace_id, name)
         with self.storage.connect(self.registry) as connection:
             old = self._workspace(connection, workspace_id)
             if connection.execute(
@@ -494,6 +523,8 @@ class Accounts:
 
     def move_game(self, actor, game_id, destination):
         """Moves a game, and its other platform versions, to another workspace."""
+        if self.storage.records:
+            return self._ch.move_game(actor, game_id, destination)
         with self.storage.connect(self.registry) as connection:
             connection.execute("BEGIN IMMEDIATE")
             game = connection.execute("SELECT * FROM games WHERE id=?", (game_id,)).fetchone()
@@ -528,6 +559,8 @@ class Accounts:
         return {"moved": ids, "workspace_id": destination, "grants_cleared": dropped}
 
     def delete_workspace(self, actor, workspace_id, confirm, move_to=None, delete_games=False):
+        if self.storage.records:
+            return self._ch.delete_workspace(actor, workspace_id, confirm, move_to, delete_games)
         with self.storage.connect(self.registry) as connection:
             connection.execute("BEGIN IMMEDIATE")
             workspace = self._workspace(connection, workspace_id)
@@ -591,6 +624,8 @@ class Accounts:
             return True
         if role != "member":
             return False
+        if self.storage.records:
+            return self._ch.granted(principal.email, game_id)
         with self.storage.connect(self.registry) as connection:
             return (
                 connection.execute(
@@ -605,22 +640,28 @@ class Accounts:
         games = self.storage.list_games(workspace_id)
         if principal.role_in(workspace_id) in ("admin", "lead"):
             return games
-        with self.storage.connect(self.registry) as connection:
-            granted = {
-                row["game_id"]
-                for row in connection.execute(
-                    "SELECT game_id FROM game_access WHERE email=?", (principal.email,)
-                )
-            }
+        if self.storage.records:
+            granted = self._ch.granted_ids(principal.email)
+        else:
+            with self.storage.connect(self.registry) as connection:
+                granted = {
+                    row["game_id"]
+                    for row in connection.execute(
+                        "SELECT game_id FROM game_access WHERE email=?", (principal.email,)
+                    )
+                }
         return [game for game in games if game["id"] in granted]
 
     # ---- people
 
     def list_people(self):
-        with self.storage.connect(self.registry) as connection:
-            people = [dict(row) for row in connection.execute("SELECT * FROM team_users")]
-            members = connection.execute("SELECT * FROM workspace_members").fetchall()
-            grants = connection.execute("SELECT * FROM game_access").fetchall()
+        if self.storage.records:
+            people, members, grants = self._ch.people_rows()
+        else:
+            with self.storage.connect(self.registry) as connection:
+                people = [dict(row) for row in connection.execute("SELECT * FROM team_users")]
+                members = connection.execute("SELECT * FROM workspace_members").fetchall()
+                grants = connection.execute("SELECT * FROM game_access").fetchall()
         for person in people:
             person["admin"] = person.pop("role") == "admin"
             person["memberships"] = {
@@ -657,6 +698,8 @@ class Accounts:
 
     def add_person(self, actor, email, name, role, workspace_id, game_ids):
         email = self._clean_email(email)
+        if self.storage.records:
+            return self._ch.add_person(actor, email, name, role, workspace_id, game_ids)
         with self.storage.connect(self.registry) as connection:
             exists = connection.execute(
                 "SELECT role FROM team_users WHERE email=?", (email,)
@@ -703,6 +746,8 @@ class Accounts:
     ):
         email = email.strip().lower()
         events = []  # written after the transaction closes, so they don't wait on its lock
+        if self.storage.records:
+            return self._ch.update_person(actor, email, name, admin, workspace_id, role, game_ids)
         with self.storage.connect(self.registry) as connection:
             row = connection.execute("SELECT * FROM team_users WHERE email=?", (email,)).fetchone()
             if row is None:
@@ -762,6 +807,8 @@ class Accounts:
         email = email.strip().lower()
         if email == self.settings.admin_email:
             raise HTTPException(400, "The primary admin can't be removed")
+        if self.storage.records:
+            return self._ch.remove_person(actor, email, workspace_id)
         with self.storage.connect(self.registry) as connection:
             row = connection.execute("SELECT * FROM team_users WHERE email=?", (email,)).fetchone()
             if row is None:
@@ -792,6 +839,8 @@ class Accounts:
 
     def game_members(self, game_id):
         """People of the game's workspace, and whether each can open this game."""
+        if self.storage.records:
+            return self._ch.game_members(game_id)
         workspace_id = self.workspace_of_game(game_id)
         with self.storage.connect(self.registry) as connection:
             admins = [
@@ -814,6 +863,8 @@ class Accounts:
 
     def set_game_members(self, actor, game_id, emails):
         """Replaces which members of the game's workspace can open this game."""
+        if self.storage.records:
+            return self._ch.set_game_members(actor, game_id, emails)
         workspace_id = self.workspace_of_game(game_id)
         wanted = {email.strip().lower() for email in emails}
         with self.storage.connect(self.registry) as connection:
@@ -832,12 +883,16 @@ class Accounts:
         self.audit(actor, "access.game", game_id, f"{len(wanted & members)} member(s)")
 
     def forget_game(self, game_id):
+        if self.storage.records:
+            return self._ch.forget_game(game_id)
         with self.storage.connect(self.registry) as connection:
             connection.execute("DELETE FROM game_access WHERE game_id=?", (game_id,))
 
     # ---- audit log
 
     def audit(self, actor, action, game_id=None, detail=""):
+        if self.storage.records:
+            return self._ch.audit(actor, action, game_id, detail)
         who = getattr(actor, "email", actor)
         with self.storage.connect(self.registry) as connection:
             connection.execute(
@@ -846,6 +901,8 @@ class Accounts:
             )
 
     def audit_log(self, limit=200):
+        if self.storage.records:
+            return self._ch.audit_log(limit)
         with self.storage.connect(self.registry) as connection:
             return [
                 dict(row)

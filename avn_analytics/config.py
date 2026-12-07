@@ -118,6 +118,7 @@ class Settings:
     nutbot_opencode_cheap_model: str = ""
 
     events_store: str = "sqlite"
+    records_store: str = "sqlite"
     clickhouse_url: str = ""
     clickhouse_user: str = "avn_app"
     clickhouse_password: str = field(default="", repr=False)
@@ -130,6 +131,10 @@ class Settings:
     def __post_init__(self):
         if self.events_store not in ("sqlite", "both", "clickhouse"):
             raise ValueError("AVN_EVENTS_STORE must be sqlite, both or clickhouse")
+        if self.records_store not in ("sqlite", "clickhouse"):
+            raise ValueError("AVN_RECORDS_STORE must be sqlite or clickhouse")
+        if self.records_store == "clickhouse" and not self.clickhouse_url:
+            raise ValueError("Set AVN_CLICKHOUSE_URL when AVN_RECORDS_STORE=clickhouse")
         if self.query_seconds < 1 or self.query_memory < 1:
             raise ValueError("AVN_QUERY_SECONDS and AVN_QUERY_MEMORY must be positive")
 
@@ -269,6 +274,7 @@ class Settings:
             nutbot_opencode_model=_text("AVN_NUTBOT_OPENCODE_MODEL"),
             nutbot_opencode_cheap_model=_text("AVN_NUTBOT_OPENCODE_CHEAP_MODEL"),
             events_store=_text("AVN_EVENTS_STORE", "sqlite").lower(),
+            records_store=_text("AVN_RECORDS_STORE", "sqlite").lower(),
             clickhouse_url=_text("AVN_CLICKHOUSE_URL"),
             clickhouse_user=_text("AVN_CLICKHOUSE_USER", "avn_app"),
             clickhouse_password=os.environ.get("AVN_CLICKHOUSE_PASSWORD", ""),

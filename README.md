@@ -619,6 +619,7 @@ Environment variables (see `.env.example`):
 | `AVN_DATA_DIR` | `./data` | Where databases are stored |
 | `AVN_CLICKHOUSE_URL` | Empty | Enables ClickHouse and its schema migrations. Use an HTTP(S) origin. The bundled service is available at `http://clickhouse:8123` on its internal Compose network |
 | `AVN_EVENTS_STORE` | `sqlite` | Ingest event destination. `both` keeps SQLite authoritative and logs ClickHouse failures. `clickhouse` writes events and ingest tallies to ClickHouse and returns 503 on storage failure. Set `AVN_CLICKHOUSE_URL` for either ClickHouse mode |
+| `AVN_RECORDS_STORE` | `sqlite` | Store app records in SQLite or `clickhouse`. ClickHouse mode requires `AVN_CLICKHOUSE_URL` |
 | `AVN_CLICKHOUSE_USER` | `avn_app` | ClickHouse writer and migration user |
 | `AVN_CLICKHOUSE_PASSWORD` | Empty | Password for the ClickHouse writer. Required by the bundled service |
 | `AVN_CLICKHOUSE_READ_USER` | `avn_read` | ClickHouse read-only user |

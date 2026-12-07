@@ -233,11 +233,13 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     async def lifespan(app):
         with ExitStack() as connections:
             app.state.clickhouse = None
-            if admin or settings.events_store == "sqlite":
+            if admin or settings.events_store == "sqlite" or settings.records_store == "clickhouse":
                 app.state.clickhouse = connections.enter_context(ch.connect(settings))
+            storage.bind_records(app.state.clickhouse)
             app.state.event_ingest = EventIngest(storage, connections)
             storage.initialize()
-            accounts.initialize()
+            if admin or not storage.records:
+                accounts.initialize()
             if admin:
                 nutbot.initialize()
                 mcp_keys.initialize()
@@ -370,8 +372,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     @app.get("/healthz", dependencies=[Depends(current)] if admin else [])
     def healthz():
-        with storage.connect(storage.root / "registry.sqlite3") as connection:
-            connection.execute("SELECT count(*) FROM games").fetchone()
+        storage.list_games()
         return {"status": "ok", "server_ts": timestamp()}
 
     if not admin:

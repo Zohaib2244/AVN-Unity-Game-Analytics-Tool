@@ -22,6 +22,8 @@ from . import (
     retention,
     summaries,
 )
+from .ch.game_records import GameRecords
+from .ch.records import Records
 from .config import Settings
 from .models import Batch, EventDefinition, GameCreate, GameUpdate, timestamp
 from .readcache import ReadCache
@@ -72,14 +74,23 @@ def received_event(event, server_ts, country, delivery):
 
 
 class Storage:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, *, clickhouse=None):
         self.settings = settings
         self.root = settings.data_dir
+        self.records = None
+        self.game_records = None
+        if clickhouse is not None:
+            self.bind_records(clickhouse)
         # Slow dashboard reads, and the larger scans behind the level pages (see readcache.py).
         self.reads = ReadCache(settings.read_cache_seconds, 300)
         self.usage = UsageLog(self)  # who read what (usage.py)
         self._levels_mapped = set()  # games whose standard level mappings were already looked at
         self.scans = ReadCache(settings.read_cache_seconds, 12)
+
+    def bind_records(self, clickhouse):
+        if self.settings.records_store == "clickhouse":
+            self.records = Records(clickhouse)
+            self.game_records = GameRecords(self, self.records)
 
     @contextmanager
     def connect(self, path, *, timeout=5):
@@ -113,6 +124,8 @@ class Storage:
                 longreads.closed(watched)
 
     def initialize(self):
+        if self.settings.records_store == "clickhouse" and self.records is None:
+            raise RuntimeError("ClickHouse records connection is missing")
         version = sqlite3.sqlite_version_info
         if not (
             version >= (3, 51, 3)
@@ -182,7 +195,11 @@ class Storage:
             materialize.install_control(connection, self.settings.analytics_worker_default_enabled)
             db_health.install(connection)
             retention.install_registry(connection)
-            game_ids = [row["id"] for row in connection.execute("SELECT id FROM games")]
+            game_ids = (
+                [row["id"] for row in self.list_games()]
+                if self.records
+                else [row["id"] for row in connection.execute("SELECT id FROM games")]
+            )
         for game_id in game_ids:
             if self.game_path(game_id).exists():
                 with self.connect(self.game_path(game_id)) as database:
@@ -302,7 +319,30 @@ class Storage:
     def game_path(self, game_id):
         return self.root / "games" / f"{game_id}.sqlite3"
 
+    def create_game_database(self, game_id):
+        with self.connect(self.game_path(game_id)) as database:
+            database.execute("PRAGMA journal_mode=WAL")
+            database.executescript("""
+                CREATE TABLE events (
+                    event_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    client_ts TEXT NOT NULL,
+                    server_ts TEXT NOT NULL,
+                    payload TEXT NOT NULL
+                );
+                CREATE INDEX events_server_ts ON events(server_ts, event_id);
+                CREATE INDEX events_client_ts ON events(client_ts, event_id);
+                CREATE TABLE dictionary (
+                    name TEXT PRIMARY KEY,
+                    definition TEXT NOT NULL
+                );
+                PRAGMA user_version=1;
+            """)
+            self.upgrade_game_database(database)
+
     def register_game(self, game: GameCreate, workspace_id=None):
+        if self.game_records:
+            return self.game_records.register_game(game, workspace_id)
         game_id = str(uuid4())
         created_at = timestamp()
         with self.connect(self.root / "registry.sqlite3") as registry:
@@ -312,25 +352,7 @@ class Storage:
                 (game.bundle_id, game.platform),
             ).fetchone():
                 raise HTTPException(409, "Bundle ID and platform already registered")
-            with self.connect(self.game_path(game_id)) as database:
-                database.execute("PRAGMA journal_mode=WAL")
-                database.executescript("""
-                    CREATE TABLE events (
-                        event_id TEXT PRIMARY KEY,
-                        name TEXT NOT NULL,
-                        client_ts TEXT NOT NULL,
-                        server_ts TEXT NOT NULL,
-                        payload TEXT NOT NULL
-                    );
-                    CREATE INDEX events_server_ts ON events(server_ts, event_id);
-                    CREATE INDEX events_client_ts ON events(client_ts, event_id);
-                    CREATE TABLE dictionary (
-                        name TEXT PRIMARY KEY,
-                        definition TEXT NOT NULL
-                    );
-                    PRAGMA user_version=1;
-                """)
-                self.upgrade_game_database(database)
+            self.create_game_database(game_id)
             registry.execute(
                 "INSERT INTO games "
                 "(id, name, bundle_id, platform, notes, created_at, workspace_id) "
@@ -356,6 +378,8 @@ class Storage:
         }
 
     def list_games(self, workspace_id=None):
+        if self.game_records:
+            return self.game_records.list_games(workspace_id)
         with self.connect(self.root / "registry.sqlite3") as connection:
             if workspace_id:
                 rows = connection.execute(
@@ -366,6 +390,8 @@ class Storage:
             return [dict(row) for row in rows]
 
     def get_game(self, game_id):
+        if self.game_records:
+            return self.game_records.get_game(game_id)
         with self.connect(self.root / "registry.sqlite3") as connection:
             row = connection.execute("SELECT * FROM games WHERE id=?", (game_id,)).fetchone()
         if row is None:
@@ -374,6 +400,8 @@ class Storage:
 
     def analytics_thresholds(self, game_id):
         """Effective workspace defaults plus any overrides saved for this game."""
+        if self.game_records:
+            return self.game_records.thresholds(game_id)
         with self.connect(self.root / "registry.sqlite3") as connection:
             row = connection.execute(
                 """SELECT
@@ -395,6 +423,9 @@ class Storage:
         return dict(row)
 
     def set_analytics_thresholds(self, game_id, values):
+        if self.game_records:
+            self.game_records.modify_game(game_id, **values.model_dump())
+            return self.analytics_thresholds(game_id)
         self.get_game(game_id)
         with self.connect(self.root / "registry.sqlite3") as connection:
             connection.execute(
@@ -427,6 +458,9 @@ class Storage:
         temporary.write_bytes(data)
         temporary.replace(path)
         stamp = timestamp()
+        if self.game_records:
+            self.game_records.modify_game(game_id, icon_updated_at=stamp)
+            return {"icon_updated_at": stamp}
         with self.connect(self.root / "registry.sqlite3") as connection:
             connection.execute("UPDATE games SET icon_updated_at=? WHERE id=?", (stamp, game_id))
         return {"icon_updated_at": stamp}
@@ -434,6 +468,9 @@ class Storage:
     def clear_icon(self, game_id):
         self.get_game(game_id)
         self.icon_path(game_id).unlink(missing_ok=True)
+        if self.game_records:
+            self.game_records.modify_game(game_id, icon_updated_at=None)
+            return
         with self.connect(self.root / "registry.sqlite3") as connection:
             connection.execute("UPDATE games SET icon_updated_at=NULL WHERE id=?", (game_id,))
 
@@ -444,6 +481,50 @@ class Storage:
     def game_details(self, game_id):
         game = self.get_game(game_id)
         today = timestamp()[:10] + "T00:00:00.000000+00:00"
+        if self.records and self.settings.events_store == "clickhouse":
+            stats = self.records.query(
+                """SELECT count() AS events, minOrNull(server_time) AS first_event,
+                          maxOrNull(server_time) AS last_event, uniqExact(name) AS event_names,
+                          countIf(server_time >= toDateTime64(%s, 6, 'UTC')) AS today
+                   FROM events FINAL WHERE game_id = %s""",
+                [today[:10], game_id],
+            )[0]
+            size = self.records.query(
+                """SELECT sum(bytes_on_disk) AS size FROM system.parts
+                   WHERE active AND database = currentDatabase() AND table = 'events'
+                     AND partition_id IN (
+                       SELECT DISTINCT _partition_id FROM events WHERE game_id = %s
+                     )""",
+                [game_id],
+            )[0]["size"]
+        else:
+            stats = self._sqlite_game_stats(game_id, today)
+            size = sum(path.stat().st_size for path in self.game_files(game_id) if path.exists())
+        if self.records:
+            definitions = len(self.records.rows("dictionary", game_id=game_id))
+            rows = self.list_keys(game_id)
+            keys = {"total": len(rows), "active": sum(row["revoked_at"] is None for row in rows)}
+        else:
+            with self.connect(self.game_path(game_id)) as connection:
+                definitions = connection.execute("SELECT count(*) FROM dictionary").fetchone()[0]
+            with self.connect(self.root / "registry.sqlite3") as connection:
+                keys = connection.execute(
+                    "SELECT count(*) AS total, "
+                    "count(*) FILTER (WHERE revoked_at IS NULL) AS active "
+                    "FROM api_keys WHERE game_id=?",
+                    (game_id,),
+                ).fetchone()
+        return {
+            **game,
+            **stats,
+            "definitions": definitions,
+            "keys_total": keys["total"],
+            "keys_active": keys["active"],
+            "storage_bytes": size,
+            "analytics_thresholds": self.analytics_thresholds(game_id),
+        }
+
+    def _sqlite_game_stats(self, game_id, today):
         with self.connect(self.game_path(game_id)) as connection:
             connection.execute("BEGIN")
             archived = analytics.archived_fact_id(connection)
@@ -478,25 +559,12 @@ class Storage:
                     stats["first_event"] = min(t for t in (stats["first_event"], first) if t)
                     stats["last_event"] = max(t for t in (stats["last_event"], last) if t)
                     stats["event_names"] = None
-            definitions = connection.execute("SELECT count(*) FROM dictionary").fetchone()[0]
-        with self.connect(self.root / "registry.sqlite3") as connection:
-            keys = connection.execute(
-                "SELECT count(*) AS total, count(*) FILTER (WHERE revoked_at IS NULL) AS active "
-                "FROM api_keys WHERE game_id=?",
-                (game_id,),
-            ).fetchone()
-        size = sum(path.stat().st_size for path in self.game_files(game_id) if path.exists())
-        return {
-            **game,
-            **stats,
-            "definitions": definitions,
-            "keys_total": keys["total"],
-            "keys_active": keys["active"],
-            "storage_bytes": size,
-            "analytics_thresholds": self.analytics_thresholds(game_id),
-        }
+        return stats
 
     def update_game(self, game_id, update: GameUpdate):
+        if self.game_records:
+            self.game_records.modify_game(game_id, **update.model_dump(exclude_none=True))
+            return self.game_details(game_id)
         changes = update.model_dump(exclude_none=True)
         with self.connect(self.root / "registry.sqlite3") as registry:
             registry.execute("BEGIN IMMEDIATE")
@@ -531,6 +599,8 @@ class Storage:
 
     def delete_games(self, games):
         """Removes games and their keys together; files go to data/deleted/. All or nothing."""
+        if self.game_records:
+            return self.game_records.delete_games(games)
         for game in games:
             with self.connect(self.game_path(game["id"])) as database:
                 database.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -555,6 +625,19 @@ class Storage:
                 target.rename(original)
             raise
 
+    def move_game_files(self, games):
+        """Move remaining local event files and icons after the game is hidden."""
+        trash = self.root / "deleted"
+        stamp = timestamp().replace(":", "").replace("+", "_")
+        for game in games:
+            paths = (
+                self.game_files(game["id"]) if self.settings.events_store != "clickhouse" else []
+            )
+            for path in [*paths, self.icon_path(game["id"])]:
+                if path.exists():
+                    trash.mkdir(exist_ok=True, mode=0o700)
+                    path.rename(trash / f"{stamp}-{game['bundle_id']}-{path.name}")
+
     def _new_key(self, connection, game_id, label):
         raw_key = "avn_" + secrets.token_urlsafe(32)
         key_id = str(uuid4())
@@ -575,11 +658,15 @@ class Storage:
         return {"id": key_id, "api_key": raw_key, "label": label, "created_at": created_at}
 
     def create_key(self, game_id, label):
+        if self.game_records:
+            return self.game_records.create_key(game_id, label)
         self.get_game(game_id)
         with self.connect(self.root / "registry.sqlite3") as connection:
             return self._new_key(connection, game_id, label)
 
     def list_keys(self, game_id):
+        if self.game_records:
+            return self.game_records.list_keys(game_id)
         self.get_game(game_id)
         with self.connect(self.root / "registry.sqlite3") as connection:
             return [
@@ -592,6 +679,8 @@ class Storage:
             ]
 
     def delete_key(self, game_id, key_id):
+        if self.game_records:
+            return self.game_records.delete_key(game_id, key_id)
         # Events are stored per game, not per key, so deleting a key never touches collected data.
         with self.connect(self.root / "registry.sqlite3") as connection:
             result = connection.execute(
@@ -601,6 +690,8 @@ class Storage:
                 raise HTTPException(404, "Key not found")
 
     def authorize_ingest(self, raw_key):
+        if self.game_records:
+            return self.game_records.authorize_ingest(raw_key)
         if not raw_key or len(raw_key) > 128:
             raise HTTPException(401, "Invalid API key")
         digest = hashlib.sha256(raw_key.encode()).hexdigest()
