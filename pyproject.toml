@@ -12,6 +12,7 @@ dependencies = [
     "uvicorn>=0.34,<1",
     "PyJWT[crypto]>=2.8,<3",
     "agent-client-protocol>=0.12,<1",
+    "clickhouse-connect==1.14.0",
 ]
 
 [project.optional-dependencies]
@@ -22,6 +23,7 @@ include = ["avn_analytics*"]
 
 [tool.setuptools.package-data]
 avn_analytics = ["static/*", "skill/*", "nutbot_skills/*", "avn_events_standard/*", "sdk/*"]
+"avn_analytics.ch" = ["schema/*.sql"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

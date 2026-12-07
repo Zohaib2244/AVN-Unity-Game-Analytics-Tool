@@ -6,6 +6,9 @@ SQLITE_URL="https://www.sqlite.org/2026/$SQLITE_TARBALL.tar.gz"
 SQLITE_SHA256=81f5be397049b0cae1b167f2225af7646fc0f82e4a9b3c48c9ea3a533e21d77a
 SQLITE_PREFIX="${XDG_CACHE_HOME:-$HOME/.cache}/avn-analytics/$SQLITE_TARBALL"
 
+CLICKHOUSE_VERSION=26.9.19.9
+export AVN_CLICKHOUSE_BIN="${AVN_CLICKHOUSE_BIN:-${XDG_CACHE_HOME:-$HOME/.cache}/avn-analytics/clickhouse-$CLICKHOUSE_VERSION/clickhouse}"
+
 if [ -f "$SQLITE_PREFIX/lib/libsqlite3.so.0" ]; then
   export LD_LIBRARY_PATH="$SQLITE_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
