@@ -164,3 +164,28 @@ def ch_games(tmp_path_factory, clickhouse_server):
         for game_id in (parity, sdk):
             load_game(clickhouse, storage, game_id)
         yield SimpleNamespace(storage=storage, clickhouse=clickhouse, parity=parity, sdk=sdk)
+
+
+@pytest.fixture(params=("sqlite", "clickhouse"))
+def record_settings(request):
+    return records_settings_for(request, request.param)
+
+
+def records_settings_for(request, mode):
+    from dataclasses import replace
+
+    if mode == "sqlite":
+        return lambda settings: settings
+    target = request.getfixturevalue("clickhouse_settings")
+    return lambda settings: replace(
+        settings,
+        records_store="clickhouse",
+        clickhouse_url=target.clickhouse_url,
+        clickhouse_user=target.clickhouse_user,
+        clickhouse_password=target.clickhouse_password,
+        clickhouse_read_user=target.clickhouse_read_user,
+        clickhouse_read_password=target.clickhouse_read_password,
+        clickhouse_database=target.clickhouse_database,
+        query_seconds=target.query_seconds,
+        query_memory=target.query_memory,
+    )

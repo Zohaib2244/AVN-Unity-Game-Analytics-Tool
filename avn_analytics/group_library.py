@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from .ch.records import game_lock, nocase
 from .models import timestamp
 
 MAX_SAVED_ITEMS = 200
@@ -22,6 +23,13 @@ COMPARISON_KINDS = ("groups", "check")
 
 def list_items(storage, game_id, kinds=COMPARISON_KINDS):
     storage.get_game(game_id)
+    if storage.records:
+        rows = _live(storage, game_id)
+        return [
+            _item(row)
+            for row in sorted(rows, key=lambda row: (nocase(row["name"]), row["id"]))
+            if row["kind"] in kinds
+        ]
     marks = ",".join("?" * len(kinds))
     with storage.connect(storage.game_path(game_id)) as connection:
         return [
@@ -34,17 +42,58 @@ def list_items(storage, game_id, kinds=COMPARISON_KINDS):
         ]
 
 
+def _live(storage, game_id):
+    return storage.records.rows("player_group_library", game_id=game_id, deleted_at=None)
+
+
+def _check_capacity(count):
+    if count >= MAX_SAVED_ITEMS:
+        raise HTTPException(400, f"Use at most {MAX_SAVED_ITEMS} saved items per game")
+
+
+def _name_taken(rows, row):
+    return any(
+        other["id"] != row["id"]
+        and other["kind"] == row["kind"]
+        and nocase(other["name"]) == nocase(row["name"])
+        for other in rows
+    )
+
+
 def _capacity(connection):
     count = connection.execute(
         "SELECT count(*) FROM player_group_library WHERE deleted_at IS NULL"
     ).fetchone()[0]
-    if count >= MAX_SAVED_ITEMS:
-        raise HTTPException(400, f"Use at most {MAX_SAVED_ITEMS} saved items per game")
+    _check_capacity(count)
 
 
 def save(storage, game_id, item_id, definition):
     storage.get_game(game_id)
     updated = timestamp()
+    if storage.records:
+        with game_lock(game_id):
+            rows = _live(storage, game_id)
+            if item_id is None:
+                _check_capacity(len(rows))
+            else:
+                old = next((row for row in rows if row["id"] == item_id), None)
+                if old is None:
+                    raise HTTPException(404, "Saved item not found")
+                if old["kind"] != definition["kind"]:
+                    raise HTTPException(422, "Keep the saved item's type")
+            row = {
+                "game_id": game_id,
+                "id": item_id or str(uuid4()),
+                "kind": definition["kind"],
+                "name": definition["name"],
+                "definition": json.dumps(definition),
+                "updated_at": updated,
+                "deleted_at": None,
+            }
+            if _name_taken(rows, row):
+                raise HTTPException(409, "That name is already used. Choose another.")
+            storage.records.write("player_group_library", [row])
+        return _item(row)
     with storage.connect(storage.game_path(game_id)) as connection:
         connection.execute("BEGIN IMMEDIATE")
         if item_id is None:
@@ -72,6 +121,15 @@ def save(storage, game_id, item_id, definition):
 
 def remove(storage, game_id, item_id):
     storage.get_game(game_id)
+    if storage.records:
+        with game_lock(game_id):
+            row = storage.records.one(
+                "player_group_library", game_id=game_id, id=item_id, deleted_at=None
+            )
+            if not row:
+                raise HTTPException(404, "Saved item not found")
+            storage.records.write("player_group_library", [{**row, "deleted_at": timestamp()}])
+        return
     with storage.connect(storage.game_path(game_id)) as connection:
         if not connection.execute(
             "UPDATE player_group_library SET deleted_at=? WHERE id=? AND deleted_at IS NULL",
@@ -82,6 +140,18 @@ def remove(storage, game_id, item_id):
 
 def restore(storage, game_id, item_id):
     storage.get_game(game_id)
+    if storage.records:
+        with game_lock(game_id):
+            row = storage.records.one("player_group_library", game_id=game_id, id=item_id)
+            if row is None:
+                raise HTTPException(404, "Saved item not found")
+            if row["deleted_at"] is not None:
+                rows = _live(storage, game_id)
+                _check_capacity(len(rows))
+                if _name_taken(rows, row):
+                    raise HTTPException(409, "That name is now used. Rename the other item first.")
+                storage.records.write("player_group_library", [{**row, "deleted_at": None}])
+            return _item(row)
     with storage.connect(storage.game_path(game_id)) as connection:
         connection.execute("BEGIN IMMEDIATE")
         row = connection.execute(

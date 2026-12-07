@@ -202,11 +202,7 @@ class McpServer:
         return result
 
     def _list_games(self, games):
-        with self.accounts.storage.connect(self.accounts.registry) as connection:
-            names = {
-                row["id"]: row["name"]
-                for row in connection.execute("SELECT id, name FROM workspaces")
-            }
+        names = self.accounts.workspace_names()
         listed = [
             {
                 "id": game["id"],

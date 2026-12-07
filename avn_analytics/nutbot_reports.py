@@ -11,6 +11,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+from .ch.records import registry_lock
 from .models import timestamp
 from .nutbot_base import ToolError, _tool
 
@@ -69,6 +70,8 @@ class Reports:
         return self.storage.root / "registry.sqlite3"
 
     def initialize(self):
+        if self.storage.records:
+            return
         with self.storage.connect(self.registry) as connection:
             connection.executescript("""
                 CREATE TABLE IF NOT EXISTS nutbot_reports (
@@ -110,6 +113,34 @@ class Reports:
             raise ValueError("A report needs a title and some text.")
         headline = clean_headline(headline)
         report_id, now = str(uuid4()), timestamp()
+        if records := self.storage.records:
+            with registry_lock:
+                if chat_id:
+                    existing = records.one(
+                        "nutbot_reports",
+                        game_id=game_id,
+                        chat_id=chat_id,
+                        title=title,
+                        body=body[:MAX_BODY],
+                        deleted_at=None,
+                    )
+                    if existing:
+                        return self._public(existing, body=True)
+                row = {
+                    "id": report_id,
+                    "game_id": game_id,
+                    "email": email,
+                    "title": title,
+                    "body": body[:MAX_BODY],
+                    "headline": json.dumps(headline) if headline else "",
+                    "pinned": False,
+                    "chat_id": chat_id or "",
+                    "created_at": now,
+                    "updated_at": now,
+                    "deleted_at": None,
+                }
+                records.write("nutbot_reports", [row])
+                return self._public(row, body=True)
         with self.storage.connect(self.registry) as connection:
             if chat_id:  # pressing Save on the same card again (say after a reload) keeps one copy
                 same = connection.execute(
@@ -136,15 +167,26 @@ class Reports:
         return self.get(report_id, game_id)
 
     def get(self, report_id, game_id, include_deleted=False):
-        with self.storage.connect(self.registry) as connection:
-            row = connection.execute(
-                "SELECT * FROM nutbot_reports WHERE id=? AND game_id=?", (report_id, game_id)
-            ).fetchone()
+        if records := self.storage.records:
+            row = records.one("nutbot_reports", id=report_id, game_id=game_id)
+        else:
+            with self.storage.connect(self.registry) as connection:
+                row = connection.execute(
+                    "SELECT * FROM nutbot_reports WHERE id=? AND game_id=?", (report_id, game_id)
+                ).fetchone()
         if row is None or (row["deleted_at"] and not include_deleted):
             return None
         return self._public(row, body=True)
 
     def list(self, game_id, pinned=False):
+        if records := self.storage.records:
+            pin = "AND pinned" if pinned else ""
+            rows = records.query(
+                f"""SELECT * FROM nutbot_reports FINAL
+                WHERE game_id = %s AND deleted_at IS NULL {pin} ORDER BY updated_at DESC LIMIT %s""",
+                [game_id, MAX_REPORTS],
+            )
+            return [self._public(row) for row in rows]
         with self.storage.connect(self.registry) as connection:
             rows = connection.execute(
                 f"""SELECT * FROM nutbot_reports WHERE game_id=? AND deleted_at IS NULL
@@ -163,6 +205,14 @@ class Reports:
         if pinned is not None:
             sets.append("pinned=?")
             args.append(1 if pinned else 0)
+        if records := self.storage.records:
+            with registry_lock:
+                row = records.one("nutbot_reports", game_id=game_id, id=report_id, deleted_at=None)
+                if row is None:
+                    return None
+                row.update(zip((item.split("=")[0] for item in sets), args, strict=True))
+                records.write("nutbot_reports", [row])
+                return self._public(row, body=True)
         with self.storage.connect(self.registry) as connection:
             connection.execute(
                 f"UPDATE nutbot_reports SET {', '.join(sets)} WHERE id=? AND game_id=? "
@@ -172,6 +222,14 @@ class Reports:
         return self.get(report_id, game_id)
 
     def delete(self, report_id, game_id):
+        if records := self.storage.records:
+            with registry_lock:
+                row = records.one("nutbot_reports", game_id=game_id, id=report_id)
+                if row:
+                    records.write(
+                        "nutbot_reports", [{**row, "deleted_at": timestamp(), "pinned": False}]
+                    )
+            return
         with self.storage.connect(self.registry) as connection:
             connection.execute(
                 "UPDATE nutbot_reports SET deleted_at=?, pinned=0 WHERE id=? AND game_id=?",
@@ -179,6 +237,14 @@ class Reports:
             )
 
     def restore(self, report_id, game_id):
+        if records := self.storage.records:
+            with registry_lock:
+                row = records.one("nutbot_reports", game_id=game_id, id=report_id)
+                cutoff = timestamp(datetime.now(UTC) - timedelta(hours=UNDO_HOURS))
+                if not row or not row["deleted_at"] or row["deleted_at"] < cutoff:
+                    return False
+                records.write("nutbot_reports", [{**row, "deleted_at": None}])
+                return True
         report = self.get(report_id, game_id, include_deleted=True)
         with self.storage.connect(self.registry) as connection:
             row = connection.execute(
@@ -196,6 +262,15 @@ class Reports:
     def prune(self):
         """Forget reports deleted more than a day ago."""
         cutoff = timestamp(datetime.now(UTC) - timedelta(hours=UNDO_HOURS))
+        if records := self.storage.records:
+            with registry_lock:
+                rows = records.query(
+                    """SELECT * EXCEPT (row_version, is_deleted)
+                    FROM nutbot_reports FINAL WHERE deleted_at < parseDateTime64BestEffort(%s, 6)""",
+                    [cutoff],
+                )
+                records.write("nutbot_reports", rows, deleted=True)
+            return
         with self.storage.connect(self.registry) as connection:
             connection.execute(
                 "DELETE FROM nutbot_reports WHERE deleted_at IS NOT NULL AND deleted_at<?",

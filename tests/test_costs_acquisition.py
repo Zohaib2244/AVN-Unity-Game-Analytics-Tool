@@ -69,7 +69,7 @@ def events_of_the_game():
 
 
 @pytest.fixture
-def game(tmp_path, monkeypatch):
+def game(tmp_path, monkeypatch, record_settings):
     calls = []
 
     def fetch(url, app_id, first_day, last_day):
@@ -80,8 +80,10 @@ def game(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(costs, "fetch", fetch)
-    settings = Settings(
-        data_dir=tmp_path / "data", admin_token=TOKEN, cost_api_url="https://cost.example/api"
+    settings = record_settings(
+        Settings(
+            data_dir=tmp_path / "data", admin_token=TOKEN, cost_api_url="https://cost.example/api"
+        )
     )
     with TestClient(create_app(settings, admin=True)) as admin:
         created = register(admin)

@@ -1,7 +1,9 @@
 # App records in ClickHouse: inventory and write rules
 
-Status: **phase 1 deliverable, for the owner's review** (PLAN.md §2.5, §3 phase 1). Nothing here
-is wired into the app yet; the DDL is in `avn_analytics/ch/schema/010_*.sql` … `080_*.sql`.
+Status: the records present on `ch/main` can use ClickHouse through `AVN_RECORDS_STORE`. The
+remaining entries describe the future Remote Config, experiment and NutBot agent-instance work.
+The DDL is in `avn_analytics/ch/schema/010_*.sql` through `080_*.sql`, with follow-up record
+columns in `100_record_progress.sql`.
 
 Scope: every SQLite table the app creates on `ch/main` (registry `registry.sqlite3` and the
 per-game `games/<id>.sqlite3` files), plus the tables of the unmerged `feat/experiments` branch
@@ -182,12 +184,12 @@ between the steps leaves.
 
 | Where | What it guarantees today | ClickHouse |
 |---|---|---|
-| `auth.py:186` `initialize` (start-up) | first start with workspaces: a Default workspace, members copied from roles, games without a workspace assigned, the configured admin made admin | runs once in the admin app at start, idempotent: → `workspaces` Default (only if none) → `workspace_members` → `team_users` role changes → `games` without a workspace → admin's `team_users` row. Crash: the next start repeats the missing steps (each checks first) |
+| `auth.py:186` `initialize` (start-up) | first start with workspaces: a Default workspace, members copied from roles, games without a workspace assigned, the configured admin made admin | runs once in the admin app at start, idempotent: → `workspaces` Default (only if none) → `workspace_members` → `team_users` role changes → `games` without a workspace → admin's `team_users` row. Crash: the next start repeats the missing steps (each checks first). `bootstrap_pending` keeps the membership copy due across a stopped startup, even if all legacy people were members. |
 | `auth.py:306` `_team_member` | check then hourly `last_seen_at` stamp | admin re-inserts the person's row with the new stamp under the person's lock |
 | `auth.py:425` `create_workspace` / `:468` `rename_workspace` | name unique (check + unique index on `lower(name)`) | admin lock on the lower-cased name → `workspaces` row; audit row after (separate today too) |
 | `auth.py:396` `set_nutbot_access` / `:452` `set_analytics_thresholds` | workspace exists | one row each |
 | `auth.py:495` `move_game` (BEGIN IMMEDIATE) | same-name siblings (other platforms) move together; no name/platform clash in the destination; their grants dropped | admin lock (destination workspace) → check clashes → `game_access` tombstones for the games → **last** `games` rows (all siblings in one insert). Crash after the grants: games still in the old workspace without member grants; leads and admins unaffected; moving again finishes it |
-| `auth.py:530` `delete_workspace` (BEGIN IMMEDIATE) | confirm text; never the last workspace; games moved (clash-checked) or deleted; grants, members, NutBot setting and the workspace removed together | admin lock → games: moved (one `games` insert) or deleted (4.1 `delete_games`, before the workspace goes, unlike today where files go after) → `game_access` tombstones → `workspace_members` tombstones → `workspace_nutbot` tombstone → **last** `workspaces` tombstone. Crash: the workspace still exists, emptied; deleting again finishes it |
+| `auth.py:530` `delete_workspace` (BEGIN IMMEDIATE) | confirm text; never the last workspace; games moved (clash-checked) or deleted; grants, members, NutBot setting and the workspace removed together | admin lock → games: moved (one `games` insert) or deleted (4.1 `delete_games`, before the workspace goes, unlike today where files go after) → `workspace_members` tombstones → `workspace_nutbot` tombstone → **last** `workspaces` tombstone. Grants are dropped before moving games (or by 4.1 on game deletion), so a retry after the move cannot leave an old grant attached to a game. Crash: the workspace still exists, emptied; deleting again finishes it |
 | `auth.py:641` `_grant` (inside add/update person) | a member's grants in one workspace replaced | tombstones for grants not wanted + rows for new ones in **one** `game_access` insert (atomic) |
 | `auth.py:658` `add_person` | email not already in the workspace; person created or named; membership; grants | admin lock on the email → `team_users` → `game_access` → **last** `workspace_members`. Crash before the membership: a person with no workspace (refused at sign-in, as today for such people) and grants that do nothing; adding again finishes it |
 | `auth.py:701` `update_person` | at least one admin; the primary admin keeps admin; role change clears per-game grants for leads | admin lock on the email (and a global "admins" lock for the last-admin check) → `team_users` → `game_access` tombstones → `workspace_members`. Each step stands alone; a crash leaves the earlier changes applied, which is what a person sees if they had saved the fields one at a time |
@@ -221,7 +223,7 @@ between the steps leaves.
 | `nutbot_agents.py:287` *fx* `delete` | agent and the defaults naming it removed together | → `nutbot_agent_defaults` tombstones → **last** `nutbot_agents` tombstone → the API key file. Crash: defaults cleared, agent still listed; deleting again finishes it |
 | `nutbot_agents.py:306` *fx* `set_defaults` | chat and planner defaults together | one `nutbot_agent_defaults` insert with both keys (atomic) |
 | `usage.py:259` `flush` | buffered rows in one insert | one `usage_log` insert |
-| `usage.py:283` `maintain` (BEGIN IMMEDIATE, batches of `ROLLUP_BATCH`) | expired log rows folded into daily totals and removed atomically; p95 exact once a day is complete | fold a **whole UTC day** at a time: → `usage_daily` rows computed from all that day's log rows (deterministic) → **last** `DELETE FROM usage_log` for that day. Crash: the day is folded again to the same rows (Replacing keeps one). Readers take `usage_daily` for days before the oldest log day, `usage_log` after, so nothing is counted twice. Late rows for a folded day: merged into its row (count/total added, p95 = max), as today |
+| `usage.py:283` `maintain` (BEGIN IMMEDIATE, batches of `ROLLUP_BATCH`) | expired log rows folded into daily totals and removed atomically; p95 exact once a day is complete | fold a **whole UTC day** at a time: → `usage_daily` rows computed from all that day's log rows (deterministic) → **last** `DELETE FROM usage_log` for that day. Crash: the day is folded again to the same rows (Replacing keeps one). Readers use `usage_daily` and only the log IDs above each group's `folded_through` marker. The marker makes retry and late-row merging duplicate-safe when daily totals and detail coexist. Late rows add count and total, with p95 = max as today |
 | `costs.py:209` `ensure` (BEGIN IMMEDIATE) | fetched rows replace the range; versions summed by key; the fetch row marks them fresh | admin lock on the cost app ID → `campaign_costs` (new rows + tombstones for rows in the range the fetch no longer returns, one insert) → `campaign_cost_versions` (summed in Python, same pattern) → **last** `campaign_cost_fetches`. Crash: rows new, fetch row old → the next page read fetches again |
 | `costs.py:184` `save_settings` | one row | one row |
 | `db_health.py:211` `step` / `:183` `_refresh_lag` | first sample of the day wins (`ON CONFLICT DO NOTHING`) | worker inserts only when `FINAL` shows no row for (game, day). The summary lag refresh goes (no summaries) |
@@ -352,3 +354,34 @@ the experiments pass moves into the admin app; the ingest rate limit is kept in 
 process's memory; standard level mappings are filled by the admin app on first open; deleting a
 game detaches its event partitions and keeps its record rows; the experiments pass repairs a
 published snapshot that disagrees with what is running (fix-up version + audit row).
+
+
+## Copy and mixed-store operation
+
+With the services stopped, run `python -m avn_analytics.ch.copy_records` against the SQLite
+source in `AVN_DATA_DIR` and the new ClickHouse database. It reads SQLite in read-only mode,
+fills missing record keys, and compares values and row counts. Repeating it against the same
+snapshot leaves already copied rows alone. `--verify-only` does the comparison without inserting
+or applying schema migrations. An unexpected or different row exits non-zero without printing
+record contents. After verification, set `AVN_RECORDS_STORE=clickhouse` on admin, ingest and the
+worker before starting them. The event backfill and event-store switch are independent.
+
+- Bundle and platform are unique for registration and edits. The workspace name/platform check
+  runs on moves, matching the existing API, which permits duplicate game names at registration.
+  A registry-wide lock also serializes operations sharing grants, game keys or the last-admin
+  check. The writer uses per-game locks for settings.
+- The SQLite event readers project the ClickHouse dictionary, drafts and environment fixes into
+  connection-local temporary tables. SQLite event ingestion never writes those settings in this
+  mode. While SQLite events remain active, raw retention remains part of the SQLite event store.
+  Its records are outside the app-record copy and its references are checked through the game API.
+- Usage folds complete UTC days. If a fold stops after its insert, its watermark lets readers
+  combine folded totals with any newer detail. A retry removes the covered detail. Migration
+  preserves SQLite's stored daily percentile. Remaining late detail contributes its own percentile
+  through the maximum rule. A day already split by the old SQLite folder can therefore retain
+  that conservative percentile rather than an exact percentile across the two representations.
+- Historical database health samples retain the total SQLite file and WAL bytes, arrival counts,
+  and time range. ClickHouse compression and parts have no historical SQLite equivalent, so
+  those fields start at zero for copied samples. Checkpoints and summary-lag history stay in SQLite.
+- Game deletion removes grants and keys before hiding the game. ClickHouse event partitions are
+  detached after that, and settings rows remain available to a manual restoration. With SQLite
+  events still active, local event files and icons are moved to `data/deleted/`.

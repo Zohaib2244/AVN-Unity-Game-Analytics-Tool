@@ -33,9 +33,9 @@ def make_settings(tmp_path, **more):
 
 
 @pytest.fixture
-def world(tmp_path):
+def world(tmp_path, record_settings):
     """The admin app with two workspaces, a game in each, and events in the first game."""
-    settings = make_settings(tmp_path)
+    settings = record_settings(make_settings(tmp_path))
     with TestClient(create_app(settings, admin=True)) as admin:
         first = register(admin, "com.avn.first")
         second = add_game(admin, "Second Game", "com.avn.second")

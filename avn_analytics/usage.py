@@ -13,6 +13,7 @@ from datetime import UTC, date, datetime, timedelta
 from starlette.datastructures import QueryParams
 
 from . import readbudget
+from .ch import usage_records
 from .models import Filters, timestamp
 
 logger = logging.getLogger(__name__)
@@ -219,7 +220,7 @@ class UsageLog:
             self._buffer.append(row)
 
     def initialize(self):
-        if self._ready:
+        if self._ready or self.storage.records:
             return
         with self.storage.connect(self.registry) as connection:
             connection.executescript("""
@@ -263,13 +264,16 @@ class UsageLog:
             return 0
         try:
             self.initialize()
-            with self.storage.connect(self.registry) as connection:
-                connection.execute("PRAGMA busy_timeout=250")
-                connection.executemany(
-                    "INSERT INTO usage_log(at,surface,actor,game_id,what,shape,ms,outcome,source,"
-                    "rows_read) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                    batch,
-                )
+            if records := self.storage.records:
+                usage_records.flush(records, batch)
+            else:
+                with self.storage.connect(self.registry) as connection:
+                    connection.execute("PRAGMA busy_timeout=250")
+                    connection.executemany(
+                        "INSERT INTO usage_log(at,surface,actor,game_id,what,shape,ms,"
+                        "outcome,source,rows_read) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        batch,
+                    )
         except Exception as error:
             self.complain("flush", error)
             return 0
@@ -287,6 +291,8 @@ class UsageLog:
         cutoff = timestamp(now - timedelta(days=self.storage.settings.usage_days))
         try:
             self.initialize()
+            if records := self.storage.records:
+                return usage_records.maintain(records, cutoff[:10])
             with self.storage.connect(self.registry) as connection:
                 oldest = connection.execute(
                     "SELECT at FROM usage_log WHERE at<? ORDER BY at LIMIT 1",
@@ -370,6 +376,20 @@ class UsageLog:
         detailed_since = max(
             since, timestamp(now - timedelta(days=self.storage.settings.usage_days))
         )
+        if records := self.storage.records:
+            groups, daily, slow, actors = usage_records.read(
+                records, since, detailed_since, BACKGROUND
+            )
+            names = {row["id"]: (row["name"], row["platform"]) for row in self.storage.list_games()}
+            return _report(
+                [*groups, *daily],
+                daily,
+                slow,
+                actors,
+                names,
+                days=days,
+                keep_days=self.storage.settings.usage_days,
+            )
         with self.storage.connect(self.registry) as connection:
             connection.execute("BEGIN")
             groups = connection.execute(

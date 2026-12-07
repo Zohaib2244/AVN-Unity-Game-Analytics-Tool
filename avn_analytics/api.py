@@ -11,6 +11,7 @@ from threading import BoundedSemaphore
 from typing import Annotated, Literal
 from uuid import UUID
 
+from clickhouse_connect.driver.exceptions import Error as ClickHouseError
 from fastapi import (
     APIRouter,
     Depends,
@@ -233,11 +234,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     async def lifespan(app):
         with ExitStack() as connections:
             app.state.clickhouse = None
-            if admin or settings.events_store == "sqlite":
+            if admin or settings.events_store == "sqlite" or settings.records_store == "clickhouse":
                 app.state.clickhouse = connections.enter_context(ch.connect(settings))
+            storage.bind_records(app.state.clickhouse)
             app.state.event_ingest = EventIngest(storage, connections)
             storage.initialize()
-            accounts.initialize()
+            if admin and storage.records:
+                materialize.install_record_control(storage)
+            if admin or not storage.records:
+                accounts.initialize()
             if admin:
                 nutbot.initialize()
                 mcp_keys.initialize()
@@ -359,6 +364,20 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             headers={"Retry-After": "5"},
         )
 
+    @app.exception_handler(ClickHouseError)
+    @app.exception_handler(ch.QueryStopped)
+    async def clickhouse_unavailable(request, exception):
+        logger.error(
+            "ClickHouse operation failed (%s, code %s)",
+            type(exception).__name__,
+            getattr(exception, "code", None),
+        )
+        return JSONResponse(
+            {"detail": "Storage temporarily unavailable"},
+            status_code=503,
+            headers={"Retry-After": "5"},
+        )
+
     @app.exception_handler(OSError)
     async def filesystem_unavailable(request, exception):
         logger.error("Filesystem operation failed: %s", type(exception).__name__)
@@ -370,8 +389,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     @app.get("/healthz", dependencies=[Depends(current)] if admin else [])
     def healthz():
-        with storage.connect(storage.root / "registry.sqlite3") as connection:
-            connection.execute("SELECT count(*) FROM games").fetchone()
+        storage.list_games()
         return {"status": "ok", "server_ts": timestamp()}
 
     if not admin:
@@ -1167,8 +1185,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         # Scoped game authorization is inherited from the router. Do not expose global jobs,
         # control revisions, identities, or errors to ordinary game readers.
         storage.get_game(str(game_id))
-        with storage.connect(storage.root / "registry.sqlite3") as connection:
-            desired = materialize.read_control(connection)["desired"]
+        desired = materialize.current_control(storage)["desired"]
         return {"paused": desired == "stopped"}
 
     @admin_api.get("/v1/games/{game_id}/insights/facets")

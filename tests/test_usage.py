@@ -4,6 +4,7 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from conftest import records_settings_for
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from test_backend import ADMIN_EMAIL, GAME, team  # noqa: F401 - shared pytest fixture
@@ -18,9 +19,10 @@ from avn_analytics.nutbot import Run
 
 
 @pytest.fixture
-def system(tmp_path, monkeypatch):
+def system(tmp_path, monkeypatch, request):
     monkeypatch.setattr(usage, "FLUSH_SECONDS", 60)
-    settings = Settings(data_dir=tmp_path, admin_token="usage-test-admin-token" * 2)
+    setup = records_settings_for(request, getattr(request, "param", "sqlite"))
+    settings = setup(Settings(data_dir=tmp_path, admin_token="usage-test-admin-token" * 2))
     app = create_app(settings, admin=True)
     with TestClient(app, client=("127.0.0.1", 5000)) as client:
         registered = client.post("/v1/games", json=GAME)
@@ -34,10 +36,13 @@ def mcp_row_steps(log):
 
 
 def rows(log):
+    if log.storage.records:
+        return log.storage.records.query("SELECT * FROM usage_log ORDER BY id")
     with log.storage.connect(log.registry) as connection:
         return [dict(row) for row in connection.execute("SELECT * FROM usage_log ORDER BY id")]
 
 
+@pytest.mark.parametrize("system", ["sqlite", "clickhouse"], indirect=True)
 def test_page_and_mcp_usage_preserve_shape_only(system):
     app, client, game = system
     dates = {"start": "2026-10-01", "end": "2026-10-05"}
@@ -315,6 +320,7 @@ def test_rollup_adds_up_known_rows_read(system):
     assert reads["/steps"]["rows_read"] == 300_000 and "rows_read" not in reads["/none"]
 
 
+@pytest.mark.parametrize("system", ["sqlite", "clickhouse"], indirect=True)
 def test_polled_reads_are_kept_apart_from_use(system):
     """The website marks reads it repeats by itself; they don't count as use."""
     app, client, game = system
@@ -367,6 +373,7 @@ def test_every_recorded_route_has_a_name_on_the_usage_page(system):
     assert recorded - named == set()
 
 
+@pytest.mark.parametrize("system", ["sqlite", "clickhouse"], indirect=True)
 def test_loading_games_adds_no_page_reads_to_any_game(system):
     """Rules R7.2: the Games page reads the live states, every game's icon, and the account on
     every load. None of it is use, even from a client that doesn't mark it."""
@@ -377,8 +384,11 @@ def test_loading_games_adds_no_page_reads_to_any_game(system):
         ids.append(client.post("/v1/games", json=game).json()["id"])
     log = app.state.storage.usage
     log.drain()
-    with log.storage.connect(log.registry) as connection:
-        connection.execute("DELETE FROM usage_log")
+    if log.storage.records:
+        log.storage.records.delete("usage_log", "1", None)
+    else:
+        with log.storage.connect(log.registry) as connection:
+            connection.execute("DELETE FROM usage_log")
     for _ in range(2):  # two visits to Games
         assert client.get("/v1/me").status_code == 200
         assert client.get("/v1/health/live", params={"games": ids}).status_code == 200

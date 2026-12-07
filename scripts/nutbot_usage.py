@@ -4,7 +4,7 @@ Run it inside the running admin container (from the folder with compose.yaml):
 
     docker compose exec -T admin python - < scripts/nutbot_usage.py
 
-Optional: DAYS=7 (default 30). The registry is opened read-only, so nothing can be written, and
+Optional: DAYS=7 (default 30). Reads use the configured records store, and
 only totals are printed: no questions, answers or player IDs.
 
 Answers saved by a current build carry what the server measured: real time, result size, whether
@@ -49,6 +49,21 @@ def read_answers(registry, days):
         ).fetchall()
     finally:
         connection.close()
+
+
+def read_clickhouse_answers(settings, days):
+    from avn_analytics.ch import connect
+    from avn_analytics.ch.records import Records
+
+    since = (datetime.now(UTC) - timedelta(days=days)).date()
+    with connect(settings, apply_migrations=False) as clickhouse:
+        return Records(clickhouse).query(
+            """SELECT text, tools, error, seconds, input_tokens, output_tokens, cache_read_tokens
+               FROM nutbot_messages WHERE role = 'assistant'
+                 AND created_at >= toDateTime64(%s, 6, 'UTC')
+                 AND chat_id IN (SELECT id FROM nutbot_chats FINAL)""",
+            [since],
+        )
 
 
 def summarise(rows):
@@ -149,8 +164,12 @@ def main():
     from avn_analytics.config import Settings
 
     days = int(os.environ.get("DAYS", "30"))
-    registry = Path(Settings.from_env().data_dir) / "registry.sqlite3"
-    show(summarise(read_answers(registry, days)), days)
+    settings = Settings.from_env()
+    if settings.records_store == "clickhouse":
+        rows = read_clickhouse_answers(settings, days)
+    else:
+        rows = read_answers(Path(settings.data_dir) / "registry.sqlite3", days)
+    show(summarise(rows), days)
 
 
 if __name__ == "__main__":

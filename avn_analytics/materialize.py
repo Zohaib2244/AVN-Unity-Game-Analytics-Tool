@@ -32,7 +32,11 @@ import threading
 import time
 from datetime import UTC, datetime
 
+from clickhouse_connect.driver.exceptions import Error as ClickHouseError
+
 from . import analytics, summaries
+from .ch import QueryStopped
+from .ch.records import registry_lock
 from .models import timestamp
 from .walguard import Guard
 
@@ -90,10 +94,56 @@ def read_control(connection):
     return dict(connection.execute("SELECT * FROM analytics_worker_control WHERE id=1").fetchone())
 
 
+def _record_default(storage):
+    enabled = storage.settings.analytics_worker_default_enabled
+    return {
+        "id": 1,
+        "desired": "running" if enabled else "stopped",
+        "revision": 1,
+        "changed_at": timestamp(),
+        "changed_by": "installation default",
+    }
+
+
+def install_record_control(storage):
+    with registry_lock:
+        if not storage.records.one("analytics_worker_control", id=1):
+            storage.records.write("analytics_worker_control", [_record_default(storage)])
+
+
+def current_control(storage):
+    if records := storage.records:
+        return records.one("analytics_worker_control", id=1) or _record_default(storage)
+    with storage.connect(storage.root / "registry.sqlite3") as connection:
+        return read_control(connection)
+
+
+def status_rows(storage):
+    if records := storage.records:
+        return current_control(storage), records.one("analytics_worker_status", id=1)
+    with storage.connect(storage.root / "registry.sqlite3") as connection:
+        control = read_control(connection)
+        status = connection.execute("SELECT * FROM analytics_worker_status WHERE id=1").fetchone()
+    return control, status
+
+
 def set_desired(storage, desired, actor):
     """Ask the worker to run or stop. Asking for what is already asked changes nothing."""
     if desired not in ("running", "stopped"):
         raise ValueError("desired must be running or stopped")
+    if records := storage.records:
+        with registry_lock:
+            control = current_control(storage)
+            changed = control["desired"] != desired
+            if changed:
+                control.update(
+                    desired=desired,
+                    revision=control["revision"] + 1,
+                    changed_at=timestamp(),
+                    changed_by=actor,
+                )
+                records.write("analytics_worker_control", [control])
+            return {**control, "changed": changed}
     with storage.connect(storage.root / "registry.sqlite3") as connection:
         connection.execute("BEGIN IMMEDIATE")
         control = read_control(connection)
@@ -134,9 +184,7 @@ def worker_state(control, status, now):
 def describe(storage, now=None):
     """What the website shows an admin: the requested state, the worker's, and its work."""
     now = now or datetime.now(UTC)
-    with storage.connect(storage.root / "registry.sqlite3") as connection:
-        control = read_control(connection)
-        status = connection.execute("SELECT * FROM analytics_worker_status WHERE id=1").fetchone()
+    control, status = status_rows(storage)
     heartbeat = _age(status["heartbeat_at"], now) if status else None
     state = worker_state(control, status, now)
     names = {game["id"]: game["name"] for game in storage.list_games()}
@@ -331,7 +379,9 @@ class Worker:
             rest_ms = max(50, rest_ms)
         if worked and rest_ms:
             self._stopping.wait(rest_ms / 1000)
-        if self._stopping.is_set():
+        if self._stopping.is_set() or (
+            self.storage.records and self.storage.settings.events_store == "clickhouse"
+        ):
             return
         try:
             listed, paths = self._wal_paths
@@ -366,32 +416,38 @@ class Worker:
         return self.storage.connect(self.storage.root / "registry.sqlite3")
 
     def _control(self):
-        with self._registry() as connection:
-            return read_control(connection)
+        return current_control(self.storage)
 
     def _claim(self):
         """Take the worker role unless another live worker has it."""
+        if records := self.storage.records:
+            with registry_lock:
+                row = records.one("analytics_worker_status", id=1)
+                return self._claim_row(row, None)
         with self._registry() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 "SELECT worker, heartbeat_at, observed, errors "
                 "FROM analytics_worker_status WHERE id=1"
             ).fetchone()
-            if (
-                row
-                and row["worker"] != self.identity
-                and row["observed"] != "exited"
-                and _age(row["heartbeat_at"], self.clock()) <= UNAVAILABLE_SECONDS
-            ):
-                if self.active:
-                    logger.warning("analytics worker %s: another worker took over", self.identity)
-                self.active = False
-                return False
-            if not self.active:
-                if row:
-                    self.failing = json.loads(row["errors"])
-                self._write(connection, observed=self.observed)
-                self.active = True
+            return self._claim_row(row, connection)
+
+    def _claim_row(self, row, connection):
+        if (
+            row
+            and row["worker"] != self.identity
+            and row["observed"] != "exited"
+            and _age(row["heartbeat_at"], self.clock()) <= UNAVAILABLE_SECONDS
+        ):
+            if self.active:
+                logger.warning("analytics worker %s: another worker took over", self.identity)
+            self.active = False
+            return False
+        if not self.active:
+            if row:
+                self.failing = json.loads(row["errors"])
+            self._write(connection, observed=self.observed, previous=row)
+            self.active = True
         return True
 
     def _write_status(self, observed=None, force=False):
@@ -399,6 +455,12 @@ class Worker:
             return
         changed = self._written != (observed or self.observed, self.acknowledged, self.job)
         if not (force or changed) and time.monotonic() - self._heartbeat_at < HEARTBEAT_SECONDS:
+            return
+        if records := self.storage.records:
+            with registry_lock:
+                row = records.one("analytics_worker_status", id=1)
+                if row is None or row["worker"] == self.identity:
+                    self._write(None, observed=observed or self.observed, previous=row)
             return
         with self._registry() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -409,40 +471,73 @@ class Worker:
                 return
             self._write(connection, observed=observed or self.observed)
 
-    def _write(self, connection, observed):
+    def _write(self, connection, observed, previous=None):
         game_id, job = self.job
         now = timestamp(self.clock())
-        connection.execute(
-            """INSERT INTO analytics_worker_status (id, worker, started_at, heartbeat_at,
-                   acknowledged_revision, observed, game_id, job, pending, last_success_at,
-                   errors, job_started_at)
-               VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(id) DO UPDATE SET worker=excluded.worker,
-                   started_at=excluded.started_at, heartbeat_at=excluded.heartbeat_at,
-                   acknowledged_revision=excluded.acknowledged_revision,
-                   observed=excluded.observed, game_id=excluded.game_id, job=excluded.job,
-                   pending=excluded.pending,
-                   last_success_at=coalesce(excluded.last_success_at, last_success_at),
-                   errors=excluded.errors,
-                   job_started_at=CASE WHEN excluded.job IS NOT NULL AND worker=excluded.worker
-                     AND started_at=excluded.started_at
-                     AND game_id IS excluded.game_id AND job=excluded.job
-                     THEN coalesce(job_started_at, excluded.job_started_at)
-                     ELSE excluded.job_started_at END""",
-            (
-                self.identity,
-                self.started_at,
-                now,
-                self.acknowledged,
-                observed,
-                game_id,
-                job,
-                json.dumps(self.pending),
-                self.last_success,
-                json.dumps(self.failing),
-                now if job else None,
-            ),
-        )
+        if records := self.storage.records:
+            previous = previous or {}
+            same_job = (
+                job
+                and previous.get("worker") == self.identity
+                and previous.get("started_at") == self.started_at
+                and previous.get("game_id") == game_id
+                and previous.get("job") == job
+            )
+            records.write(
+                "analytics_worker_status",
+                [
+                    {
+                        "id": 1,
+                        "worker": self.identity,
+                        "started_at": self.started_at,
+                        "heartbeat_at": now,
+                        "acknowledged_revision": self.acknowledged,
+                        "observed": observed,
+                        "game_id": game_id,
+                        "job": job,
+                        "job_started_at": (previous.get("job_started_at") or now)
+                        if same_job
+                        else now
+                        if job
+                        else None,
+                        "pending": json.dumps(self.pending),
+                        "last_success_at": self.last_success or previous.get("last_success_at"),
+                        "errors": json.dumps(self.failing),
+                    }
+                ],
+            )
+        else:
+            connection.execute(
+                """INSERT INTO analytics_worker_status (id, worker, started_at, heartbeat_at,
+                       acknowledged_revision, observed, game_id, job, pending, last_success_at,
+                       errors, job_started_at)
+                   VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET worker=excluded.worker,
+                       started_at=excluded.started_at, heartbeat_at=excluded.heartbeat_at,
+                       acknowledged_revision=excluded.acknowledged_revision,
+                       observed=excluded.observed, game_id=excluded.game_id, job=excluded.job,
+                       pending=excluded.pending,
+                       last_success_at=coalesce(excluded.last_success_at, last_success_at),
+                       errors=excluded.errors,
+                       job_started_at=CASE WHEN excluded.job IS NOT NULL AND worker=excluded.worker
+                         AND started_at=excluded.started_at
+                         AND game_id IS excluded.game_id AND job=excluded.job
+                         THEN coalesce(job_started_at, excluded.job_started_at)
+                         ELSE excluded.job_started_at END""",
+                (
+                    self.identity,
+                    self.started_at,
+                    now,
+                    self.acknowledged,
+                    observed,
+                    game_id,
+                    job,
+                    json.dumps(self.pending),
+                    self.last_success,
+                    json.dumps(self.failing),
+                    now if job else None,
+                ),
+            )
         self._heartbeat_at = time.monotonic()
         self._written = (observed, self.acknowledged, self.job)
 
@@ -467,8 +562,10 @@ class Worker:
             self._db_health_turn += 1
             try:
                 db_health.step(self.storage, health_game, self.clock())
-            except (OSError, sqlite3.Error) as error:
+            except (OSError, sqlite3.Error, ClickHouseError, QueryStopped) as error:
                 logger.warning("Database health for %s: %s", health_game, type(error).__name__)
+        if self.storage.records and self.storage.settings.events_store == "clickhouse":
+            return False
         for offset in range(len(games)):
             if self.should_stop(revision):
                 return False
@@ -695,10 +792,7 @@ class Worker:
 def check_health(storage, now=None):
     """0 when this installation's worker heartbeat is recent (the container healthcheck)."""
     now = now or datetime.now(UTC)
-    with storage.connect(storage.root / "registry.sqlite3") as connection:
-        row = connection.execute(
-            "SELECT heartbeat_at, observed FROM analytics_worker_status WHERE id=1"
-        ).fetchone()
+    _control, row = status_rows(storage)
     if row is None or row["observed"] == "exited":
         return 1
     return 0 if _age(row["heartbeat_at"], now) <= UNAVAILABLE_SECONDS else 1
@@ -713,16 +807,16 @@ def main(arguments=None):
     command = (arguments if arguments is not None else sys.argv[1:]) or ["run"]
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = Settings.from_env()
-    storage = Storage(settings)
-    if command[0] == "health":
-        return check_health(storage)
-    if command[0] != "run":
+    if command[0] not in ("run", "health"):
         raise SystemExit("usage: python -m avn_analytics.materialize [run|health]")
-    storage.initialize()
-    worker = Worker(storage)
-    signal.signal(signal.SIGTERM, lambda *_: worker.stop())
-    signal.signal(signal.SIGINT, lambda *_: worker.stop())
-    with ch.connect(settings):
+    with ch.connect(settings, apply_migrations=command[0] == "run") as clickhouse:
+        storage = Storage(settings, clickhouse=clickhouse)
+        if command[0] == "health":
+            return check_health(storage)
+        storage.initialize()
+        worker = Worker(storage)
+        signal.signal(signal.SIGTERM, lambda *_: worker.stop())
+        signal.signal(signal.SIGINT, lambda *_: worker.stop())
         worker.run()
     return 0
 

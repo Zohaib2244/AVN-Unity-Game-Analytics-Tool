@@ -609,6 +609,14 @@ events in both databases during the migration. Local tests start their own Click
 the binary cached by
 `scripts/setup.sh`.
 
+To switch the app records, stop the writers and run
+`python -m avn_analytics.ch.copy_records` with the SQLite source in `AVN_DATA_DIR` and the
+ClickHouse destination configured. The command copies and verifies the records. Run it with
+`--verify-only` to compare without writing. Once verification passes, set
+`AVN_RECORDS_STORE=clickhouse` for the admin, ingest and worker processes. The setting is
+independent of `AVN_EVENTS_STORE`. See [the records plan](docs/clickhouse/RECORDS.md) for
+coverage and the write order.
+
 Environment variables (see `.env.example`):
 
 | Variable | Default | Purpose |
@@ -620,6 +628,7 @@ Environment variables (see `.env.example`):
 | `AVN_CLICKHOUSE_URL` | Empty | Enables ClickHouse and its schema migrations. Use an HTTP(S) origin. The bundled service is available at `http://clickhouse:8123` on its internal Compose network |
 | `AVN_EVENTS_STORE` | `sqlite` | Ingest event destination. `both` keeps SQLite authoritative and logs ClickHouse failures. `clickhouse` writes events and ingest tallies to ClickHouse and returns 503 on storage failure. Set `AVN_CLICKHOUSE_URL` for either ClickHouse mode |
 | `AVN_READS` | `sqlite` | Where page and tool reads go. `clickhouse` answers every page already moved to ClickHouse from it (needs `AVN_CLICKHOUSE_URL` and events copied there); pages not moved yet keep reading SQLite |
+| `AVN_RECORDS_STORE` | `sqlite` | Store app records in SQLite or `clickhouse`. ClickHouse mode requires `AVN_CLICKHOUSE_URL` |
 | `AVN_CLICKHOUSE_USER` | `avn_app` | ClickHouse writer and migration user |
 | `AVN_CLICKHOUSE_PASSWORD` | Empty | Password for the ClickHouse writer. Required by the bundled service |
 | `AVN_CLICKHOUSE_READ_USER` | `avn_read` | ClickHouse read-only user |
