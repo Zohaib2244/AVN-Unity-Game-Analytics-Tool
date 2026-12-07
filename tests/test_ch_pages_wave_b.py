@@ -358,3 +358,68 @@ def test_player_summary_route(ch_games, apps):
                 apps, f"/v1/games/{game_id}/insights/player-summary", player=player
             )
             _same(sqlite, reads)
+
+
+# --- Players: chip options, group counts, listed players' values ------------------------------
+
+
+@pytest.mark.parametrize("game", ["parity", "sdk"])
+def test_chip_options_match(ch_games, game):
+    from avn_analytics import player_chips
+    from avn_analytics.ch.pages import players_chips as ch_chips
+
+    storage, game_id = ch_games.storage, getattr(ch_games, game)
+    expected = player_chips.options(storage, game_id)
+    _same(expected, ch_chips.options(ch_games.clickhouse, storage, game_id))
+    if game == "sdk":
+        assert expected["campaign"] and expected["ad_format"]
+
+
+def _saved_groups():
+    from test_ch_filters import CHIPS
+
+    return [
+        {"id": f"g{index}", "definition": {"chips": chips}}
+        for index, chips in enumerate(CHIPS.values())
+    ]
+
+
+@pytest.mark.parametrize("game, window, start, end, label", list(_cases()))
+def test_group_counts_match(ch_games, game, window, start, end, label):
+    from avn_analytics import player_chips
+    from avn_analytics.ch.pages import players_chips as ch_chips
+
+    storage, game_id = ch_games.storage, getattr(ch_games, game)
+    items = _saved_groups()
+    expected = player_chips.counts(storage, game_id, start, end, FILTERS[label], items)
+    actual = ch_chips.counts(
+        ch_games.clickhouse, storage, game_id, start, end, FILTERS[label], items
+    )
+    _same(expected, actual)
+    if game == "sdk" and label == "none":
+        assert sum(1 for count in expected["counts"].values() if count) > 5
+
+
+@pytest.mark.parametrize("game", ["parity", "sdk"])
+def test_listed_player_values_match(ch_games, game):
+    from avn_analytics import player_chips
+    from avn_analytics.ch.pages import players_chips as ch_chips
+
+    storage, game_id = ch_games.storage, getattr(ch_games, game)
+    players = _players_of(ch_games, game, 40)
+    expected = player_chips.player_values(storage, game_id, players)
+    _same(expected, ch_chips.player_values(ch_games.clickhouse, storage, game_id, players))
+    assert ch_chips.player_values(ch_games.clickhouse, storage, game_id, []) == {}
+    if game == "sdk":
+        assert any(item["campaign"] and item["earned"] for item in expected.values())
+
+
+def test_chip_routes(ch_games, apps):
+    start, end = ANCHOR.date() - timedelta(days=30), ANCHOR.date()
+    for game in (ch_games.parity, ch_games.sdk):
+        sqlite, reads = same_answer(apps, f"/v1/games/{game}/insights/player-chip-options")
+        _same(sqlite, reads)
+        sqlite, reads = same_answer(
+            apps, f"/v1/games/{game}/insights/player-group-counts", start=start, end=end
+        )
+        _same(sqlite, reads)

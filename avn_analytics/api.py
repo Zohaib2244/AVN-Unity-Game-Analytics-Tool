@@ -71,6 +71,7 @@ from .ch.pages import catalog as ch_catalog
 from .ch.pages import events_page as ch_events
 from .ch.pages import facets as ch_facets
 from .ch.pages import mappings_status as ch_mappings_status
+from .ch.pages import players_chips as ch_players_chips
 from .ch.pages import players_summary as ch_players_summary
 from .config import Settings
 from .exports import build_export, period_bounds
@@ -1862,9 +1863,12 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     def _with_values(game_id, result):
         """Each listed player's campaign, ad revenue, cost and paid-back share (player_chips.py)."""
-        found = player_chips.player_values(
-            storage, str(game_id), [row["player"] for row in result["players"]]
-        )
+        found = ch_or_sqlite(
+            ch_players_chips.player_values,
+            player_chips.player_values,
+            str(game_id),
+            [row["player"] for row in result["players"]],
+        )()
         for row in result["players"]:
             row["value"] = found.get(row["player"])
         return result
@@ -1872,7 +1876,10 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     @admin_api.get("/v1/games/{game_id}/insights/player-chip-options")
     def insights_player_chip_options(game_id: UUID):
         return cached(
-            game_id, "player-chip-options", (), lambda: player_chips.options(storage, str(game_id))
+            game_id,
+            "player-chip-options",
+            (),
+            ch_or_sqlite(ch_players_chips.options, player_chips.options, str(game_id)),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/player-group-counts")
@@ -1889,7 +1896,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "player-group-counts",
             (days, chosen, items),
-            lambda: player_chips.counts(storage, str(game_id), *days, chosen, items),
+            ch_or_sqlite(
+                ch_players_chips.counts, player_chips.counts, str(game_id), *days, chosen, items
+            ),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/journey")

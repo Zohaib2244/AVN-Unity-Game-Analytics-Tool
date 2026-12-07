@@ -556,7 +556,6 @@ def player_values(storage, game_id, players):
     the cost service knows their campaign's day, their cost and the share of it paid back."""
     if not players:
         return {}
-    from . import costs
     from .insights import read_source
 
     game = storage.get_game(game_id)
@@ -585,7 +584,13 @@ def player_values(storage, game_id, players):
                     FROM {table} WHERE {player} IN ({marks}) GROUP BY pid""",
                 (ATTRIBUTION, AD, LEVEL, *players),
             ).fetchall()
-    found = {row["pid"]: dict(row) for row in rows}
+    return values_answer(storage, game, {row["pid"]: dict(row) for row in rows})
+
+
+def values_answer(storage, game, found):
+    """player_values from {pid: {campaign, cday, earned}} (shared with ch/pages/players_chips)."""
+    from . import costs
+
     days = sorted({item["cday"] for item in found.values() if item["cday"]})
     spend, bought = {}, {}
     if days and storage.settings.cost_api_url:
