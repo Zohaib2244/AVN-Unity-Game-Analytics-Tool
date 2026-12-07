@@ -37,7 +37,6 @@ CLOSING_GRACE = 900
 FINAL_REASONS = {"quit", "recovered"}
 # The events whose params decide anything: the rest only move the times and the seq.
 WATCHED = ("session_start", "session_end", "APP_ANALYSIS")
-WATCHED_SQL = ", ".join(f"'{name}'" for name in WATCHED)
 
 
 def clock():

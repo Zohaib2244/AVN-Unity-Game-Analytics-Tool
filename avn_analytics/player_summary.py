@@ -3,12 +3,9 @@ sessions and habits. Counted from the AVN events standard (LEVEL_ANALYSIS, AD_AN
 ECONOMY_ANALYSIS, POWERUP_ANALYSIS, ...) over everything the player ever sent, so a game that sends
 none of an event simply gets an empty section. Nothing is stored."""
 
-import json
 from collections import Counter
 from datetime import date
 from statistics import median
-
-from .insights import facts_source, read_source
 
 # The standard's events this page reads; everything else is only counted for session lengths.
 READ_EVENTS = (
@@ -400,52 +397,6 @@ def summarize(events, spans):
         "settings": _settings(events),
         **_habits(events),
     }
-
-
-def player_summary(storage, game_id, player):
-    storage.get_game(game_id)
-    marks = ",".join("?" for _ in READ_EVENTS)
-    from . import event_archive, history
-
-    with storage.connect(storage.game_path(game_id)) as connection:
-        staged, archive_note = event_archive.stage(storage, connection, game_id, player=player)
-        if archive_note:
-            boundary = history.boundaries(connection)
-            raise history.Unavailable(boundary[0] if boundary else None, archive_note)
-        source = read_source(storage, connection)
-        if staged:
-            source = facts_source(connection)
-            event_archive.expose_facts(connection)
-        table = source.table
-        spans = [
-            (row["first"], row["last"])
-            for row in connection.execute(
-                f"""SELECT {source.text(f"min({source.time})")} AS first,
-                           {source.text(f"max({source.time})")} AS last
-                    FROM {table} WHERE {source.player}=?
-                    GROUP BY {source.session} ORDER BY first""",
-                (player,),
-            )
-        ]
-        rows = connection.execute(
-            f"""SELECT name, client_ts, {source.params} AS params FROM {table}
-                WHERE {source.player}=? AND name IN ({marks})
-                ORDER BY {source.time} DESC, event_id DESC LIMIT ?""",
-            (player, *READ_EVENTS, MAX_ROWS + 1),
-        ).fetchall()
-    events = [
-        {"name": row["name"], "ts": row["client_ts"], "params": json.loads(row["params"] or "{}")}
-        for row in reversed(rows[:MAX_ROWS])  # the newest are kept, oldest first again
-    ]
-
-    def first_day():
-        with storage.connect(storage.game_path(game_id)) as connection:
-            source = read_source(storage, connection)
-            return connection.execute(
-                f"SELECT substr({source.text(f'min({source.time})')}, 1, 10) FROM {source.table}"
-            ).fetchone()[0]
-
-    return answer(storage, game_id, player, events, spans, len(rows) > MAX_ROWS, first_day)
 
 
 def answer(storage, game_id, player, events, spans, partial, first_day):

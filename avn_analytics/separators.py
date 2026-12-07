@@ -20,17 +20,10 @@ are not necessarily the cause of the outcome: this is association, never cause.
 """
 
 from . import (
-    acquisition,
     insights,
     player_groups,
-    player_lifetime,
-    player_reads,
-    readbudget,
-    stability,
 )
-from .stories import Labeler
 
-FIRST_OPEN = "first_open"
 IAP_EVENT = "IAP_ANALYSIS"
 ATTRIBUTION = "ATTRIBUTION_ANALYSIS"
 OUTCOMES = {
@@ -47,7 +40,6 @@ MIN_POINTS = 5.0  # percentage points between the sides
 Z = 3.29  # 99.9%: many facts are tried, so only a clear gap is reported
 MAX_KEYS = 80  # kinds of event tried, most common first
 MAX_SHOWN = 8  # findings per direction
-SESSIONS_KEY = "sessions"
 CATEGORIES = {
     "country": "from {}",
     "platform": "on {}",
@@ -90,35 +82,6 @@ def _chip(feature):
     if kind == "media_source":
         return {"kind": "media_source", "values": [feature["value"]]}
     return None
-
-
-def compare(features, outcome_set, eligible, min_group=None, min_points=None, z=None):
-    """Pure: `features` is a list of {"label", "kind", "players": set}; `outcome_set` the eligible
-    players who met the outcome; `eligible` all players counted. Returns the findings (ranked by
-    the gap), each with both sides' counts and a sentence."""
-
-    def counted():
-        for feature in features:
-            readbudget.check()  # each one intersects sets of every eligible player
-            with_ = feature["players"] & eligible
-            yield {
-                **feature,
-                "players": with_,
-                "count": len(with_),
-                "reached": len(with_ & outcome_set),
-            }
-
-    everyone = frozenset(eligible)
-    return ranked(
-        counted(),
-        len(outcome_set),
-        len(eligible),
-        lambda feature: frozenset(feature["players"]),
-        lambda signature: everyone - signature,
-        min_group,
-        min_points,
-        z,
-    )
 
 
 COUNTS = ("players", "count", "reached", "signature")
@@ -172,32 +135,6 @@ def _words(item, verb):
         f"{item['label']} {verb}, against {_pct(item['without']['rate'])} of the "
         f"{item['without']['players']:,} who didn't"
     )
-
-
-def _cohort(connection, source, start, end, filters, outcome, window_days):
-    condition, args = insights.where(start, end, filters, source=source)
-    table, player = source.table, source.player
-    dims = source.dimensions
-    first = source.text(f"min({source.time})")
-    connection.execute("DROP TABLE IF EXISTS temp.sep_cohort")
-    connection.execute(
-        f"""CREATE TEMP TABLE sep_cohort AS
-            SELECT {player} AS pid, substr({first}, 1, 10) AS cday,
-                   {first} AS first_ts, '9999' AS cut,
-                   {dims["country"]} AS country, {dims["platform"]} AS platform,
-                   {dims["app_version"]} AS app_version
-            FROM {table} WHERE name=? AND {condition} AND {player} IS NOT NULL
-            GROUP BY pid LIMIT {MAX_PLAYERS}""",
-        [FIRST_OPEN, *args],
-    )
-    if outcome == "pays":
-        connection.execute(
-            f"""UPDATE sep_cohort SET cut = coalesce((
-                    SELECT min(client_ts) FROM {table}
-                    WHERE name=? AND {source.param("STATE")}='Purchased'
-                          AND {player} = sep_cohort.pid), '9999')""",
-            [IAP_EVENT],
-        )
 
 
 def checked(outcome, window_days):
@@ -257,160 +194,6 @@ def sessions_feature(window_days):
 
 def category_feature(name, value):
     return {"kind": name, "value": value, "label": CATEGORIES[name].format(value)}
-
-
-def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=1):
-    """Which first-day facts go with coming back (or paying), as ranked findings in words."""
-    label, day, window_days = checked(outcome, window_days)
-    storage.get_game(game_id)
-    player_lifetime.refreshed(storage, game_id)
-    with storage.connect(storage.game_path(game_id)) as connection:
-        from . import history
-
-        history.require_lifetime(connection)
-        source = insights.read_source(storage, connection)
-        table, player, param = source.table, source.player, source.param
-        # The kept player rows (player_lifetime.py) give the cohort, who came back or paid and the
-        # install source without reading any cohort player's history; None means the facts must.
-        kept = (
-            player_reads.who_stays_inputs(
-                connection, source, start, end, filters, outcome, day, MAX_PLAYERS
-            )
-            if source.players_kept
-            else None
-        )
-        if outcome == "pays" and (
-            not kept["has_purchases"]
-            if kept is not None
-            else not connection.execute(
-                f"SELECT 1 FROM {table} WHERE name=? AND {param('STATE')}='Purchased' LIMIT 1",
-                [IAP_EVENT],
-            ).fetchone()
-        ):
-            return dict(NO_PURCHASES)
-        if kept is None:
-            _cohort(connection, source, start, end, filters, outcome, window_days)
-        cohort = {
-            row["pid"]: row["cday"]
-            for row in connection.execute("SELECT pid, cday FROM sep_cohort")
-        }
-        if not cohort:
-            return dict(NO_COHORT)
-        last_day = connection.execute(
-            f"SELECT substr({source.text(f'max({source.time})')}, 1, 10) FROM {table}"
-        ).fetchone()[0]
-        eligible = {
-            pid
-            for pid, cday in cohort.items()
-            if acquisition._day_after(cday, max(day, window_days - 1)) < last_day
-        }
-        if kept is not None:
-            met = kept["met"]
-        else:
-            if outcome == "pays":
-                met = {
-                    row[0]
-                    for row in connection.execute(
-                        f"""SELECT DISTINCT sep_cohort.pid FROM {table}
-                            JOIN sep_cohort ON {player} = sep_cohort.pid
-                            WHERE name=? AND {param("STATE")}='Purchased'
-                                  AND substr(client_ts, 1, 10)
-                                      <= date(sep_cohort.cday, '+{PAY_DAYS} days')""",
-                        [IAP_EVENT],
-                    )
-                }
-            else:
-                met = {
-                    row[0]
-                    for row in connection.execute(
-                        f"""SELECT DISTINCT sep_cohort.pid FROM {table}
-                            JOIN sep_cohort ON {player} = sep_cohort.pid
-                            WHERE substr(client_ts, 1, 10) = date(sep_cohort.cday, '+{day} days')"""
-                    )
-                }
-        met &= eligible
-        refused = too_few(len(eligible), len(met), label)
-        if refused:
-            return refused
-        skipped = skipped_names(outcome)
-        marks = ",".join("?" * len(skipped))
-        # The first days of each player's play: a time range on the player index when the cohort
-        # came from the kept rows (the same UTC days), else a test of every event's day.
-        early = (
-            f"{source.time} < sep_cohort.cday_us + {window_days * player_lifetime.D}"
-            if kept is not None
-            else f"substr(client_ts, 1, 10) < date(sep_cohort.cday, '+{window_days} days')"
-        )
-        labeler = Labeler(storage.get_dictionary(game_id))
-        connection.execute("DROP TABLE IF EXISTS temp.sep_early")
-        connection.execute(
-            f"""CREATE TEMP TABLE sep_early AS
-                SELECT sep_cohort.pid AS pid,
-                       name || coalesce(' ' || nullif({param("STATE")}, ''), '') AS key,
-                       count(*) AS n
-                FROM {table} JOIN sep_cohort ON {player} = sep_cohort.pid
-                WHERE {early} AND client_ts < sep_cohort.cut AND name NOT IN ({marks})
-                GROUP BY pid, key""",
-            skipped,
-        )
-        sessions = {
-            row[0]
-            for row in connection.execute(
-                f"""SELECT sep_cohort.pid FROM {table} JOIN sep_cohort ON {player} = sep_cohort.pid
-                    WHERE {early} AND client_ts < sep_cohort.cut
-                    GROUP BY sep_cohort.pid HAVING count(DISTINCT {source.session}) >= 2"""
-            )
-        }
-        counts = {}
-        for row in readbudget.ticked(connection.execute("SELECT pid, key, n FROM sep_early")):
-            if row["pid"] in eligible:
-                counts.setdefault(row["key"], {})[row["pid"]] = row["n"]
-        stability._device_tables(connection, source, "sep_cohort", "pid")
-        attributes = {name: {} for name in CATEGORIES}
-        rows = connection.execute("SELECT pid, country, platform, app_version FROM sep_cohort")
-        for pid, country, platform, version in readbudget.ticked(rows):
-            attributes["country"][pid] = country
-            attributes["platform"][pid] = platform
-            attributes["app_version"][pid] = version
-        rows = connection.execute("SELECT pid, tier, ram_band FROM launch_device")
-        for row in readbudget.ticked(rows):
-            attributes["tier"][row["pid"]] = row["tier"]
-            attributes["ram_band"][row["pid"]] = row["ram_band"]
-        rows = connection.execute("SELECT pid, model, os_version FROM launch_model")
-        for row in readbudget.ticked(rows):
-            attributes["model"][row["pid"]] = row["model"]
-            attributes["os_version"][row["pid"]] = row["os_version"]
-        if kept is not None:
-            attributes["media_source"].update(kept["media_source"])
-        else:
-            rows = connection.execute(
-                f"""SELECT {player} AS pid, {param("MEDIA_SOURCE")} AS source, min(client_ts)
-                    FROM {table} WHERE name=? AND {param("STATE")}='Install'
-                          AND {player} IN (SELECT pid FROM sep_cohort) GROUP BY pid""",
-                [ATTRIBUTION],
-            )
-            for row in readbudget.ticked(rows):
-                attributes["media_source"][row["pid"]] = row["source"]
-
-    features = []
-    popular = sorted(counts.items(), key=lambda item: (-len(item[1]), item[0]))[:MAX_KEYS]
-    for key, per_player in readbudget.ticked(popular):
-        features.append({**event_feature(labeler, key, window_days), "players": set(per_player)})
-        values = sorted(per_player.values())
-        usual = max(2, values[len(values) // 2])
-        repeat = {pid for pid, n in readbudget.ticked(per_player.items()) if n >= usual}
-        if repeat and len(repeat) != len(per_player):
-            features.append({**event_feature(labeler, key, window_days, usual), "players": repeat})
-    features.append({**sessions_feature(window_days), "players": sessions & eligible})
-    for name in CATEGORIES:
-        groups = {}
-        for pid, value in readbudget.ticked(attributes[name].items()):
-            if value and value != "unknown" and pid in eligible:
-                groups.setdefault(value, set()).add(pid)
-        for value, members in groups.items():
-            features.append({**category_feature(name, value), "players": members})
-    found = compare(features, met, eligible)
-    return answer(found, outcome, window_days, len(eligible), len(met), len(features))
 
 
 def answer(found, outcome, window_days, eligible, met, facts_tried):

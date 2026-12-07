@@ -4,7 +4,7 @@ Run it inside the running admin container (from the folder with compose.yaml):
 
     docker compose exec -T admin python - < scripts/nutbot_usage.py
 
-Optional: DAYS=7 (default 30). Reads use the configured records store, and
+Optional: DAYS=7 (default 30). Reads the answers kept in ClickHouse, and
 only totals are printed: no questions, answers or player IDs.
 
 Answers saved by a current build carry what the server measured: real time, result size, whether
@@ -16,10 +16,8 @@ Error text is ours, but can repeat what the agent sent, so long IDs in it are ma
 import json
 import os
 import re
-import sqlite3
 from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from statistics import median
 
 STORED_OUTPUT = 2000
@@ -36,22 +34,8 @@ def percentile(values, share):
     return ordered[min(len(ordered) - 1, int(len(ordered) * share))] if ordered else None
 
 
-def read_answers(registry, days):
-    """Stored answers from the last `days` days, read without being able to write."""
-    since = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT00:00:00Z")
-    connection = sqlite3.connect(f"file:{registry}?mode=ro", uri=True, timeout=5)
-    connection.row_factory = sqlite3.Row
-    try:
-        return connection.execute(
-            "SELECT text, tools, error, seconds, input_tokens, output_tokens, cache_read_tokens"
-            " FROM nutbot_messages WHERE role='assistant' AND created_at>=?",
-            (since,),
-        ).fetchall()
-    finally:
-        connection.close()
-
-
-def read_clickhouse_answers(settings, days):
+def read_answers(settings, days):
+    """Stored answers from the last `days` days (read only)."""
     from avn_analytics.ch import connect
     from avn_analytics.ch.records import Records
 
@@ -165,10 +149,7 @@ def main():
 
     days = int(os.environ.get("DAYS", "30"))
     settings = Settings.from_env()
-    if settings.records_store == "clickhouse":
-        rows = read_clickhouse_answers(settings, days)
-    else:
-        rows = read_answers(Path(settings.data_dir) / "registry.sqlite3", days)
+    rows = read_answers(settings, days)
     show(summarise(rows), days)
 
 

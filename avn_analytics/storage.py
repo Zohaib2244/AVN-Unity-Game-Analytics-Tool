@@ -314,4 +314,3 @@ class Storage:
                 self.records.rows("dictionary", game_id=game_id), key=lambda row: row["name"]
             )
         }
-

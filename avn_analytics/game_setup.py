@@ -4,11 +4,9 @@ Agents start here: which events a game sends decides which tools can answer, and
 feed is the first thing to rule out when numbers look wrong.
 """
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from statistics import median
-
-from . import cleanup, insights
 
 SKILLS = Path(__file__).parent / "nutbot_skills"
 MAX_EVENTS = 40
@@ -60,9 +58,7 @@ def _sends(events, requirement):
     return state is None or state in found["states"]
 
 
-def setup(
-    storage, game_id, start, end, *, catalog_read=insights.catalog, versions_read=cleanup.versions
-):
+def setup(storage, game_id, start, end, *, catalog_read, versions_read):
     """The game, the events it sent in the range, and which tools have data to read."""
     game = storage.get_game(game_id)
     catalog = catalog_read(storage, game_id, start, end)
@@ -118,65 +114,6 @@ def setup(
 def _percentile(values, share):
     ordered = sorted(values)
     return ordered[min(len(ordered) - 1, max(0, round(share * len(ordered)) - 1))]
-
-
-def data_health(storage, game_id, days=14):
-    """Is data still arriving, how late, and has any event stopped being sent."""
-    days = max(2, min(int(days or 14), 60))
-    storage.get_game(game_id)
-    now = datetime.now(UTC)
-    since = (now - timedelta(days=days)).isoformat(timespec="microseconds")
-    recent = (now - timedelta(days=RECENT_DAYS)).isoformat(timespec="microseconds")
-    with storage.connect(storage.game_path(game_id)) as connection:
-        newest = connection.execute("SELECT max(server_ts) FROM events").fetchone()[0]
-        # Who and which environment come from the facts when they are ready (plain columns),
-        # found through the raw events' received-time index; else from the raw JSON.
-        source = insights.read_source(storage, connection)
-        if source.facts:
-            table = "analytics_facts"
-            received = "event_id IN (SELECT event_id FROM events WHERE server_ts>=?)"  # indexed
-        else:
-            table, received = "events", "server_ts>=?"
-        per_day = [
-            dict(row)
-            for row in connection.execute(
-                f"""SELECT substr(server_ts, 1, 10) AS day, count(*) AS events,
-                           count(DISTINCT {source.player}) AS players
-                    FROM {table} WHERE {received} GROUP BY day ORDER BY day""",
-                (since,),
-            )
-        ]
-        lags = [
-            row[0]
-            for row in connection.execute(
-                """SELECT (julianday(server_ts) - julianday(client_ts)) * 86400.0
-                   FROM events WHERE server_ts>=? ORDER BY server_ts DESC LIMIT ?""",
-                (since, LAG_SAMPLE),
-            )
-            if row[0] is not None
-        ]
-        environments = {
-            row[0] or "unknown": row[1]
-            for row in connection.execute(
-                f"SELECT {source.environment} AS env, count(*) FROM {table} "
-                f"WHERE {received} GROUP BY 1 ORDER BY 2 DESC",
-                (since,),
-            )
-        }
-        earlier = {
-            row[0]
-            for row in connection.execute(
-                "SELECT DISTINCT name FROM events WHERE server_ts>=? AND server_ts<?",
-                (since, recent),
-            )
-        }
-        latest = {
-            row[0]
-            for row in connection.execute(
-                "SELECT DISTINCT name FROM events WHERE server_ts>=?", (recent,)
-            )
-        }
-    return data_health_answer(now, days, newest, per_day, lags, environments, earlier, latest)
 
 
 def data_health_answer(now, days, newest, per_day, lags, environments, earlier, latest):

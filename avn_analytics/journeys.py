@@ -4,11 +4,8 @@ Built on the same live event queries as insights.py, but everything is named in 
 (see stories.py) and long runs of level events are folded into one line.
 """
 
-import contextlib
 import json
 import re
-import sqlite3
-from array import array
 from bisect import bisect_left, bisect_right
 from collections import Counter, namedtuple
 from datetime import datetime
@@ -17,13 +14,10 @@ from statistics import median
 
 from fastapi import HTTPException
 
-from . import analytics, level_exits, parallel_levels, readbudget, stories, summaries, usage
+from . import level_exits, micros, stories
 from .insights import (
     MAX_FUNNEL_EVENTS,
     SDK_EVENTS,
-    matches,
-    read_source,
-    where,
 )
 from .session_state import WATCHED, SessionState
 
@@ -219,75 +213,6 @@ def _definitions(storage, game_id):
 SNAPSHOT_EVENTS = {"device": "DEVICE_ANALYSIS"}
 
 
-def player_story(storage, game_id, player, start, end, show_hidden=False):
-    """One player's events as chapters (sessions) of readable lines, plus a few totals."""
-    from . import event_archive, insights
-
-    storage.get_game(game_id)
-    labeler = stories.Labeler(_definitions(storage, game_id))
-    with storage.connect(storage.game_path(game_id)) as connection:
-        staged, archive_note = event_archive.stage(storage, connection, game_id, player=player)
-        source = read_source(storage, connection)
-        if staged:
-            source = insights.facts_source(connection)
-            event_archive.expose_facts(connection)
-        condition, args = where(start, end, source=source)
-        table, value = source.table, source.envelope
-        rows = connection.execute(
-            f"""SELECT name, client_ts, server_ts, {source.session} AS session_id,
-                       {source.environment} AS environment, {source.params} AS params,
-                       {value("country")} AS country, {value("app_version")} AS app_version,
-                       {value("platform")} AS platform
-                FROM {table} WHERE {condition} AND {source.player}=?
-                ORDER BY {source.time}, event_id LIMIT ?""",
-            (*args, player, 20000),
-        ).fetchall()
-        envelope = ("user_id", "device_id", "app_version", "build", "platform", "country")
-        latest_info = connection.execute(
-            f"""SELECT client_ts, {source.environment} AS environment,
-                       {", ".join(f"{value(name)} AS {name}" for name in envelope)}
-                FROM {table} WHERE {source.player}=?
-                ORDER BY {source.time} DESC, event_id DESC LIMIT 1""",
-            (player,),
-        ).fetchone()
-        latest_profile = connection.execute(
-            f"""SELECT client_ts, {source.params} AS params
-                FROM {table} WHERE {source.player}=? AND name='session_start'
-                ORDER BY {source.time} DESC, event_id DESC LIMIT 1""",
-            (player,),
-        ).fetchone()
-        # The game's own latest snapshot of the device (AVN events standard), whichever date
-        # range is picked. The player's save is on the summary page (player_summary.py).
-        snapshots = {}
-        for key, name in SNAPSHOT_EVENTS.items():
-            found = connection.execute(
-                f"""SELECT client_ts, {source.params} AS params
-                    FROM {table} WHERE {source.player}=? AND name=?
-                      AND json_extract({source.params}, '$.STATE')='Snapshot'
-                    ORDER BY {source.time} DESC, event_id DESC LIMIT 1""",
-                (player, name),
-            ).fetchone()
-            if found:
-                values = json.loads(found["params"] or "{}")
-                values.pop("STATE", None)
-                values.pop("seq", None)
-                snapshots[key] = {"at": found["client_ts"], "values": values}
-    rows = [{**row, "params": json.loads(row["params"] or "{}")} for row in map(dict, rows)]
-    if latest_profile:
-        latest_profile = dict(latest_profile)
-        latest_profile["params"] = json.loads(latest_profile["params"] or "{}")
-    return story_answer(
-        labeler,
-        player,
-        rows,
-        dict(latest_info) if latest_info else None,
-        latest_profile,
-        snapshots,
-        show_hidden,
-        archive_note,
-    )
-
-
 def story_answer(
     labeler, player, rows, latest_info, latest_profile, snapshots, show_hidden, archive_note=None
 ):
@@ -379,124 +304,12 @@ def flow(labeler, player, status, last, events, one_session):
     }
 
 
-def _player_flows(storage, game_id, start, end, query):
-    """Per player: the events between the start step and the end step, and how it ended."""
-    origin, goal, window, one_session, ignore = route(query)
-    labeler = stories.Labeler(_definitions(storage, game_id))
-    results = []
-    with (
-        storage.connect(storage.game_path(game_id)) as connection,
-        summaries.reading(connection, lambda: read_source(storage, connection)) as source,
-    ):
-        from . import history
-
-        start = history.clip(connection, start, end, query.get("filters"))
-        condition, args = where(start, end, query.get("filters"), source=source)
-        usage.mark("facts" if source.facts else "raw")
-        total = connection.execute(
-            f"SELECT count(*) FROM {source.table} WHERE {condition}", args
-        ).fetchone()[0]
-        if total > MAX_FUNNEL_EVENTS:
-            raise HTTPException(400, "Too many events in this range. Pick fewer days.")
-        seconds = source.seconds if window else "NULL"
-        rows = connection.execute(
-            f"""SELECT {source.player} AS player, {source.session} AS session, name, client_ts,
-                       {seconds} AS ts, {source.params} AS params,
-                       {source.envelope("app_version")} AS app_version
-                FROM {source.table} WHERE {condition} AND {source.identified}
-                ORDER BY player, {source.time}, event_id""",
-            args,
-        )
-        current, player = None, None
-
-        def finish():
-            if current is None:
-                return
-            results.append(
-                flow(
-                    labeler,
-                    current["player"],
-                    current["status"],
-                    current["last"],
-                    current["events"],
-                    one_session,
-                )
-            )
-
-        for row in readbudget.ticked(rows):
-            if row["player"] != player:
-                finish()
-                player, current = row["player"], None
-            if current is None:
-                if row["name"] == origin["event"] and matches(
-                    origin, row["name"], json.loads(row["params"] or "{}")
-                ):
-                    current = {
-                        "player": player,
-                        "events": [],
-                        "status": None,
-                        "t0": row["ts"],
-                        "session": row["session"],
-                        "started": row["client_ts"],
-                        "last": row["client_ts"],
-                    }
-                continue
-            if current["status"]:
-                continue
-            if window and row["ts"] - current["t0"] > window:
-                current["status"] = "stopped"
-                continue
-            if one_session and row["session"] != current["session"]:
-                continue
-            if row["name"] in ignore:
-                continue
-            current["last"] = row["client_ts"]
-            parsed = json.loads(row["params"] or "{}")
-            if matches(goal, row["name"], parsed):
-                current["status"] = "reached"
-                continue
-            current["events"].append(
-                {
-                    "name": row["name"],
-                    "client_ts": row["client_ts"],
-                    "session_id": row["session"],
-                    "params": parsed,
-                    "app_version": row["app_version"],
-                }
-            )
-            if len(current["events"]) >= MAX_PLAYER_EVENTS:
-                current["status"] = "continued"
-        finish()
-    return results, origin, goal
-
-
-def _cached_player_flows(storage, game_id, start, end, query):
-    # The target picks from the same flows the journeys overview groups.
-    flow_query = {key: value for key, value in query.items() if key != "target"}
-    return storage.scans.get(
-        storage,
-        game_id,
-        ("journey-flows", start, end, flow_query),
-        lambda: _player_flows(storage, game_id, start, end, flow_query),
-    )
-
-
-def journeys(storage, game_id, start, end, query):
-    """Players grouped by the shape of what they did between two funnel steps."""
-    storage.get_game(game_id)
-    return journeys_answer(*_cached_player_flows(storage, game_id, start, end, query))
-
-
 def journeys_answer(flows, origin, goal):
     """The Journeys page from the players' flows (in player order)."""
     total = len(flows)
-    groups = Counter((flow["signature"], flow["status"]) for flow in readbudget.ticked(flows))
-    statuses = Counter(flow["status"] for flow in readbudget.ticked(flows))
-    exits = Counter(
-        flow["exit"] or START_EXIT
-        for flow in readbudget.ticked(flows)
-        if flow["status"] == "stopped"
-    )
+    groups = Counter((flow["signature"], flow["status"]) for flow in flows)
+    statuses = Counter(flow["status"] for flow in flows)
+    exits = Counter(flow["exit"] or START_EXIT for flow in flows if flow["status"] == "stopped")
     return {
         "from": origin,
         "to": goal,
@@ -526,17 +339,10 @@ def journeys_answer(flows, origin, goal):
     }
 
 
-def journey_players(storage, game_id, start, end, query):
-    """The players behind one journey or one exit, latest first."""
-    storage.get_game(game_id)
-    flows, _, _ = _cached_player_flows(storage, game_id, start, end, query)
-    return players_answer(flows, query["target"])
-
-
 def players_answer(flows, target):
     """The players behind one journey or one exit (`target`), from the flows in player order."""
     chosen = []
-    for flow in readbudget.ticked(flows):
+    for flow in flows:
         if target.get("exit") is not None:
             hit = flow["status"] == "stopped" and (flow["exit"] or START_EXIT) == target["exit"]
         elif target.get("steps") is not None:
@@ -581,172 +387,7 @@ TOO_MUCH = {
 }
 
 
-def _level_columns(source):
-    # client_ts / server_ts are the columns that order times: integer microseconds when the
-    # facts keep them (layout 2), so no row's text is decoded. Levels only orders and subtracts
-    # them, and turns the few it shows back into text (_time_text, _moment, _time_bound); their
-    # seconds (ts) are worked out only where used (level_exits.seconds).
-    seconds = "" if source.integer_times else f"{source.seconds} AS ts,"
-    return f"""{source.player} AS player, {source.session} AS session_id, event_id, name,
-               {source.time} AS client_ts, {source.server_time} AS server_ts, {seconds}
-               {source.params} AS params, {source.param("seq")} AS seq,
-               {source.envelope("app_version")} AS app_version,
-               {source.envelope("country")} AS country"""
-
-
-def _first_sessions(connection, start, end, filters, source):
-    """New players in their first session, as (player, rows, latest).
-
-    A new player's first event is in the range and matches the filters; rows are the events of
-    the session that event belongs to, and latest is the player's last event up to the range end
-    (so a later session shows they came back).
-    """
-    condition, args = where(start, end, filters, source=source)
-    history, history_args = where("0001-01-01", end, _history_filters(filters), source=source)
-    table, player = source.table, source.player
-    rows = connection.execute(
-        f"""WITH firsts AS (
-                SELECT {player} AS player, min({source.time}) AS first_ts FROM {table}
-                WHERE {history} AND {source.identified}
-                GROUP BY {player} HAVING first_ts>=?
-            ),
-            selected AS (SELECT event_id FROM {table} WHERE {condition} AND {source.identified})
-            SELECT {_level_columns(source)},
-                   event_id IN (SELECT event_id FROM selected) AS selected
-            FROM {table} WHERE {history} AND {source.identified}
-              AND {player} IN (SELECT player FROM firsts)
-            ORDER BY player, {source.time}, event_id LIMIT ?""",
-        (*history_args, source.bound(start), *args, *history_args, MAX_FUNNEL_EVENTS + 1),
-    )
-
-    player, events = None, []
-    for count, row in enumerate(rows, 1):
-        if count > MAX_FUNNEL_EVENTS:
-            raise _TooMuch("range")
-        if row["player"] != player:
-            if found := counted_rows(player, events, "first_session", filters):
-                yield found
-            player, events = row["player"], []
-        events.append(row)
-    if found := counted_rows(player, events, "first_session", filters):
-        yield found
-
-
-def _histories(connection, start, end, filters, source):
-    """Every event of the players active in the range, up to its end, as (player, rows, None).
-
-    A row is `selected` when it is in the range and passes every filter; the rest are the history
-    that tells whether a player came from the previous level. History passes only the filters that
-    say whether a player's events count at all (environment, platform; see HISTORY_FILTERS).
-    """
-    condition, args = where(start, end, filters, source=source)
-    history, history_args = where("0001-01-01", end, _history_filters(filters), source=source)
-    table, player = source.table, source.player
-    rows = connection.execute(
-        f"""WITH selected AS (
-                SELECT event_id, {player} AS player FROM {table}
-                WHERE {condition} AND {source.identified}
-            )
-            SELECT {_level_columns(source)},
-                   event_id IN (SELECT event_id FROM selected) AS selected
-            FROM {table}
-            WHERE {history} AND {source.identified} AND {player} IN (SELECT player FROM selected)
-            ORDER BY player, {source.time}, event_id
-            LIMIT ?""",
-        (*args, *history_args, MAX_FUNNEL_EVENTS + 1),
-    )
-    player, events = None, []
-    for count, row in enumerate(rows, 1):
-        if count > MAX_FUNNEL_EVENTS:
-            raise _TooMuch("history")
-        if row["player"] != player:
-            if counted := counted_rows(player, events, "all", filters):
-                yield counted
-            player, events = row["player"], []
-        events.append(row)
-    if counted := counted_rows(player, events, "all", filters):
-        yield counted
-
-
 LEVEL_BATCH = 200  # players whose facts are read per query
-
-
-class BatchTooBig(ValueError):
-    """player_rows read more than its row or byte allowance; retry with fewer players."""
-
-
-def scanned_players(connection, start, end, filters, scope):
-    """The players a facts level scan covers, in player order (before deciding who counts).
-
-    scope "all": players with an identified event in the range that passes the filters.
-    "first_session": players whose first event passing the history filters is in the range.
-    """
-    from .insights import facts_source
-
-    facts = facts_source(connection)
-    if scope == "first_session":
-        history, args = where("0001-01-01", end, _history_filters(filters), source=facts)
-        query = f"""SELECT player FROM analytics_facts WHERE {history} AND player IS NOT NULL
-                    GROUP BY player HAVING min({facts.time})>=? ORDER BY player"""
-        args = [*args, facts.bound(start)]
-    else:
-        condition, args = where(start, end, filters, source=facts)
-        query = f"""SELECT DISTINCT player FROM analytics_facts
-                    WHERE {condition} AND player IS NOT NULL ORDER BY player"""
-    return [row[0] for row in connection.execute(query, args)]
-
-
-def player_rows(
-    connection, players, start, end, filters, *, check=None, max_rows=None, max_bytes=None
-):
-    """(player, rows) for these players, read from their facts, in player order.
-
-    rows are a player's events up to the range end that pass the history filters, in time order,
-    each `selected` when it is in the range and passes every filter (see counted_rows for which
-    of them a scan counts).
-    """
-    from .insights import facts_source
-
-    facts = facts_source(connection)
-    condition, args = where(start, end, filters, source=facts)
-    history, history_args = where("0001-01-01", end, _history_filters(filters), source=facts)
-    read = 0
-    used_bytes = 0
-    for offset in range(0, len(players), LEVEL_BATCH):
-        batch = players[offset : offset + LEVEL_BATCH]
-        rows = connection.execute(
-            f"""SELECT {_level_columns(facts)}, ({condition}) AS selected
-                FROM analytics_facts
-                WHERE player IN ({",".join("?" * len(batch))}) AND {history}
-                ORDER BY player, {facts.time}, event_id""",
-            (*args, *batch, *history_args),
-        )
-        try:
-            player, events = None, []
-            for row in readbudget.ticked(rows):
-                read += 1
-                if check and read % 1024 == 0:
-                    check()
-                if max_rows is not None and read > max_rows:
-                    raise BatchTooBig("A player batch exceeds the Levels history memory budget")
-                if max_bytes is not None:
-                    # The UTF-8 length of the row's text values (the same total as encoding each).
-                    text = "".join([value for value in row if isinstance(value, str)])
-                    used_bytes += 1024 + (len(text) if text.isascii() else len(text.encode()))
-                    if used_bytes > max_bytes:
-                        raise BatchTooBig("A player batch exceeds the Levels history memory budget")
-                if row["player"] != player:
-                    if events:
-                        yield player, events
-                    player, events = row["player"], []
-                events.append(row)
-            if events:
-                yield player, events
-        finally:
-            # A caller that stops early (a 400 for too much data) may close the connection
-            # before this generator is collected; the statement is gone with it then.
-            with contextlib.suppress(sqlite3.ProgrammingError):
-                rows.close()
 
 
 def counted_rows(player, events, scope, filters=None):
@@ -759,12 +400,12 @@ def counted_rows(player, events, scope, filters=None):
         return None
     if (filters or {}).get("exclude_returners"):
         first = next(
-            (index for index, row in enumerate(readbudget.ticked(events)) if row["selected"]),
+            (index for index, row in enumerate(events) if row["selected"]),
             None,
         )
         if first is None or any(
             events[index]["session_id"] != events[first]["session_id"]
-            for index in readbudget.ticked(range(first + 1, len(events)))
+            for index in range(first + 1, len(events))
         ):
             return None
     if scope == "first_session":
@@ -773,10 +414,10 @@ def counted_rows(player, events, scope, filters=None):
         session = events[0]["session_id"]
         return (
             player,
-            [row for row in readbudget.ticked(events) if row["session_id"] == session],
+            [row for row in events if row["session_id"] == session],
             events[-1],
         )
-    if any(row["selected"] for row in readbudget.ticked(events)):
+    if any(row["selected"] for row in events):
         return player, events, None
     return None
 
@@ -804,8 +445,6 @@ def _new_progress():
 def _level_inputs(rows, reader, *, every_row, decoded=False, decode_selected=True):
     level, may_be_level = reader.level, reader.labeler.may_be_level
     for index, row in enumerate(rows):
-        if index % 1024 == 0:
-            readbudget.check()
         name, version = row["name"], row["app_version"]
         selected = every_row or row["selected"]
         if decoded:
@@ -1034,8 +673,6 @@ def _player_transitions(
     versions = {}  # app version -> first position (only versions the code counts as set)
     lowest = [None] * (count + 1)  # lowest level number among level events before a position
     for index, (row, info) in enumerate(events):
-        if index % 1024 == 0:
-            readbudget.check()
         if details:
             sessions.setdefault(row["session_id"], []).append(index)
         version = row["app_version"]
@@ -1063,7 +700,7 @@ def _player_transitions(
         found = session_seconds.get(session_id)
         if found is None:
             state = SessionState()
-            for position in readbudget.ticked(sessions[session_id]):
+            for position in sessions[session_id]:
                 row = events[position][0]
                 name, raw = row["name"], row["params"]
                 # Only the watched events' parameters are read; reuse the decoded ones.
@@ -1073,16 +710,14 @@ def _player_transitions(
         return found
 
     highest = [None] * (count + 1)  # highest level number among level events from a position on
-    for index in readbudget.ticked(range(count - 1, -1, -1)):
+    for index in range(count - 1, -1, -1):
         info = events[index][1]
         highest[index] = highest[index + 1]
         if info and (highest[index] is None or info[1] > highest[index]):
             highest[index] = info[1]
     runs = _session_runs(events, reader.labeler)
     groups = {}
-    for counted, (number, began) in enumerate(selected_starts.items()):
-        if counted % 1024 == 0:
-            readbudget.check()
+    for number, began in selected_starts.items():
         if detail_level is not None and number not in (detail_level, detail_level + 1):
             continue
         initial = events[began][0]
@@ -1210,7 +845,7 @@ class _SessionRuns:
             next_action = [None] * (end - first + 1)
             last_event = None
             upcoming = None
-            for position in readbudget.ticked(range(end, first - 1, -1)):
+            for position in range(end, first - 1, -1):
                 name = self.events[position][0]["name"]
                 next_action[position - first] = upcoming
                 if name not in NOT_AN_ACTION and not self.labeler.hidden(name):
@@ -1236,101 +871,6 @@ def _session_runs(events, labeler):
     """Per position: its run of consecutive events of one session, as (first, last), plus the
     run's last non-SDK event, and the next action after each position (see _SessionRuns)."""
     return _SessionRuns(events, labeler)
-
-
-def _level_scan(storage, game_id, start, end, filters, scope, *, level=None):
-    """The level table's numbers and every level's player groups, from one read of the events.
-
-    Shared by the level table and every level's player list (see readcache.py), and must not be
-    changed.
-    """
-    from . import level_rows
-
-    definitions = _definitions(storage, game_id)
-    if level_rows.SUMMARY.enabled(storage.settings):
-        scan = storage.scans.get(
-            storage,
-            game_id,
-            ("level-attempts", start, end, filters, scope, level),
-            lambda: level_rows.dashboard(
-                storage, game_id, start, end, filters, scope, definitions, level=level
-            ),
-        )
-        if scan is not None:
-            return scan
-    return storage.scans.get(
-        storage,
-        game_id,
-        ("levels", start, end, filters, scope),
-        lambda: _scan_levels(storage, game_id, start, end, filters, scope, definitions),
-    )
-
-
-def _scan_levels(storage, game_id, start, end, filters, scope, definitions):
-    from . import history
-
-    reader = _Reader(stories.Labeler(definitions), defer_details=True)
-    totals = _LevelTotals()
-    with storage.connect(storage.game_path(game_id)) as connection:
-        source = read_source(storage, connection)
-        if (filters or {}).get("segments"):
-            history.segment_guard(history.boundaries(connection), filters["segments"])
-        condition, args = where(start, end, filters, source=source)
-        anonymous_events = connection.execute(
-            f"SELECT count(*) FROM {source.table} WHERE {condition} AND NOT ({source.identified})",
-            args,
-        ).fetchone()[0]
-        total = connection.execute(
-            f"SELECT count(*) FROM {source.table} WHERE {condition} AND {source.identified}", args
-        ).fetchone()[0]
-        # The table refuses a range with too many events. Its player lists only refuse too much
-        # history, which in "all" scope includes the range's events, so both refuse here; a
-        # first-session list may still fit (its scan reads only new players).
-        too_many = total > MAX_FUNNEL_EVENTS
-        if too_many and scope != "first_session":
-            raise _TooMuch("range")
-        if source.facts:
-            players = scanned_players(connection, start, end, filters, scope)
-            kind = "range" if scope == "first_session" else "history"
-            if parallel_levels.wanted(storage, len(players)):
-                # The same parts, worked out in several processes (see parallel_levels.py).
-                read = 0
-                for _player, count, part in parallel_levels.player_parts(
-                    storage,
-                    storage.game_path(game_id),
-                    players,
-                    (start, end, filters, scope),
-                    definitions,
-                ):
-                    read += count
-                    if read > MAX_FUNNEL_EVENTS:
-                        raise _TooMuch(kind)
-                    if part is not None:
-                        totals.add(part)
-                return {
-                    "levels": totals.levels,
-                    "transitions": totals.transitions(),
-                    "features": totals.features,
-                    "anonymous_events": anonymous_events,
-                    "too_many": too_many,
-                }
-            rows = _limited(
-                player_rows(connection, players, start, end, filters), kind, scope, filters
-            )
-        elif scope == "first_session":
-            rows = _first_sessions(connection, start, end, filters, source)
-        else:
-            rows = _histories(connection, start, end, filters, source)
-        for player, events, latest in rows:
-            readbudget.check()
-            totals.add(player_levels(player, events, latest, scope, start, reader))
-    return {
-        "levels": totals.levels,
-        "transitions": totals.transitions(),
-        "features": totals.features,
-        "anonymous_events": anonymous_events,
-        "too_many": too_many,
-    }
 
 
 def _limited(found, kind, scope, filters):
@@ -1432,114 +972,6 @@ class _LevelTotals:
                 },
             }
         return result
-
-
-_GROUP_BITS = {name: 1 << index for index, name in enumerate(LEVEL_GROUPS)}
-
-
-def group_summary(groups):
-    """One player's memberships and the few facts the table needs, without their details."""
-    started = groups.get("started", {})
-    return [
-        sum(map(_GROUP_BITS.__getitem__, groups)),
-        int(bool(started.get("completed"))),
-        int(started.get("entry_context") == "returning"),
-        int(started.get("entry_context") == "missing_history"),
-    ]
-
-
-class _LevelSummary(_LevelTotals):
-    """Exact totals which retain counts, not every player's record in every group."""
-
-    # Every completion time is kept (the median and 90th percentile are exact), as 8-byte doubles
-    # rather than Python floats (about 32 bytes each); packing sorts them into a plain list.
-    new_seconds = staticmethod(lambda: array("d"))
-
-    def add_groups(self, groups):
-        for number, values in groups.items():
-            if isinstance(values, dict):
-                values = group_summary(values)
-            target = self.groups.setdefault(number, [[0] * len(LEVEL_GROUPS), 0, 0, 0])
-            for index in range(len(LEVEL_GROUPS)):
-                target[0][index] += bool(values[0] & (1 << index))
-            for index in (1, 2, 3):
-                target[index] += values[index]
-
-    def transitions(self):
-        result = {}
-        started_at = LEVEL_GROUPS.index("started")
-        for number, values in self.groups.items():
-            counts = dict(zip(LEVEL_GROUPS, values[0], strict=True))
-            started = counts["started"]
-            available = number + 1 in self.observed and started > 0
-            summary = {
-                **counts,
-                "next_level": number + 1,
-                "available": available,
-                "matched_completed": values[1],
-                "entrants": counts["returning"] + counts["missing_history"],
-                "starters_returning": values[2],
-                "starters_missing_history": values[3],
-                "net_change": self.groups.get(number + 1, [[0] * len(LEVEL_GROUPS)])[0][started_at]
-                - started
-                if available
-                else None,
-            }
-            summary["drop_percent"] = (
-                round(100 * counts["total_drop"] / started, 1) if available else None
-            )
-            summary["fail_drop_percent"] = (
-                round(100 * counts["failed_left"] / counts["failed"], 1)
-                if available and counts["failed"]
-                else None
-            )
-            result[number] = {"summary": summary}
-        return result
-
-
-def level_progress(
-    storage, game_id, start, end, filters=None, scope="all", exclude_returners=False
-):
-    """Per level: who started, who finished, tries, fails, time, power-ups, where players quit.
-
-    scope "first_session" counts only new players, within their first session.
-    """
-    storage.get_game(game_id)
-    _check_scope(scope)
-    if exclude_returners:
-        filters = {**(filters or {}), "exclude_returners": [True]}
-    try:
-        scan = _level_scan(storage, game_id, start, end, filters, scope)
-    except _TooMuch as error:
-        message = TOO_MUCH["range" if scope == "first_session" else error.kind]
-        raise HTTPException(400, message) from None
-    if scan["too_many"]:
-        raise HTTPException(400, TOO_MUCH["range"])
-    threshold = storage.analytics_thresholds(game_id)["levels_min_players"]
-    return render_levels(scan, threshold, scope)
-
-
-def level_features(
-    storage, game_id, start, end, filters=None, scope="all", exclude_returners=False
-):
-    """Per level: how often each ad format or placement, powerup and fail reason happened, and
-    what the players who met it did next (drop, left the session, left right after it).
-
-    Counts are raw (players, times, ...), so a page can show any of them as numbers or shares.
-    """
-    storage.get_game(game_id)
-    _check_scope(scope)
-    if exclude_returners:
-        filters = {**(filters or {}), "exclude_returners": [True]}
-    try:
-        scan = _level_scan(storage, game_id, start, end, filters, scope)
-    except _TooMuch as error:
-        message = TOO_MUCH["range" if scope == "first_session" else error.kind]
-        raise HTTPException(400, message) from None
-    if scan["too_many"]:
-        raise HTTPException(400, TOO_MUCH["range"])
-    threshold = storage.analytics_thresholds(game_id)["levels_min_players"]
-    return render_features(scan, threshold, scope)
 
 
 def render_features(scan, threshold, scope):
@@ -1729,27 +1161,27 @@ _SECONDS = [f"{second:02d}." for second in range(60)]
 def _time_text(value):
     """A row's time as the text it is stored as (rows of integer facts times hold microseconds).
 
-    analytics.text_of_us, with each day's date written once: floor division keeps the time of
+    micros.text_of_us, with each day's date written once: floor division keeps the time of
     day in [0, 1 day) before 1970 too, and the rest is fixed-width digits."""
     if type(value) is not int:
         return value
     day, rest = divmod(value, DAY_US)
     date = _DAY_TEXT.get(day)
     if date is None:
-        date = _DAY_TEXT[day] = analytics.text_of_us(day * DAY_US)[:11]
-    seconds, micros = divmod(rest, 1_000_000)
+        date = _DAY_TEXT[day] = micros.text_of_us(day * DAY_US)[:11]
+    seconds, fraction = divmod(rest, 1_000_000)
     minutes, second = divmod(seconds, 60)
-    return date + _CLOCK[minutes] + _SECONDS[second] + str(micros + 1_000_000)[1:] + "+00:00"
+    return date + _CLOCK[minutes] + _SECONDS[second] + str(fraction + 1_000_000)[1:] + "+00:00"
 
 
 @lru_cache(maxsize=64)
 def _bound_us(value):
-    return analytics.bound_us(value)
+    return micros.bound_us(value)
 
 
 def _time_bound(value, like):
     """A range bound (text) in the kind of time `like` is: microseconds compare with
-    analytics.bound_us(value) exactly as their text compares with value."""
+    micros.bound_us(value) exactly as their text compares with value."""
     return _bound_us(value) if type(like) is int else value
 
 
@@ -1788,59 +1220,6 @@ def _last_event(events, index, reader, runs):
         last["gap"] = round(max(0.0, _moment(row) - _moment(before)), 1)
         last["after"] = reader.detail("text", before)
     return last
-
-
-def level_players(
-    storage,
-    game_id,
-    start,
-    end,
-    filters,
-    level,
-    group="total_drop",
-    offset=0,
-    limit=50,
-    sort="exit_at",
-    scope="all",
-    last_action=None,
-    exclude_returners=False,
-    cause=None,
-    ending=None,
-):
-    """The players in one group of one level, plus the size of every group.
-
-    last_actions counts what the group's players did last on the level; last_action keeps only
-    the players whose last action was that one. causes counts the same endings by cause (all the
-    endings around one kind of ad together, with how each ended); cause and ending keep one.
-    The scan is shared with the level table and cached for a minute, so switching groups, pages,
-    levels or last actions doesn't read the events again.
-    """
-    storage.get_game(game_id)
-    if group not in LEVEL_GROUPS:
-        raise HTTPException(400, "Unknown group")
-    if sort not in LEVEL_PLAYER_SORTS:
-        raise HTTPException(400, "Unknown sort")
-    _check_scope(scope)
-    if exclude_returners:
-        filters = {**(filters or {}), "exclude_returners": [True]}
-    try:
-        scan = _level_scan(storage, game_id, start, end, filters, scope, level=level)
-    except _TooMuch:
-        message = TOO_MUCH["range" if scope == "first_session" else "history"]
-        raise HTTPException(400, message) from None
-    groups = scan["transitions"].get(level, {}).get("groups", {name: [] for name in LEVEL_GROUPS})
-    return players_in_group(
-        groups,
-        level,
-        group,
-        offset,
-        limit,
-        sort,
-        last_action,
-        cause,
-        ending,
-        reader=_Reader(stories.Labeler(_definitions(storage, game_id))),
-    )
 
 
 def _endings_by_cause(last_actions):

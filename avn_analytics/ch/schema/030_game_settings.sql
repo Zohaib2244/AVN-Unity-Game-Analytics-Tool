@@ -1,4 +1,4 @@
--- Each game's own settings and saved items (per-game .sqlite3 files today), including the
+-- Each game's own settings and saved items, including the
 -- read-time interpretation tables: the dictionary (descriptions, canonical mappings, labels,
 -- hidden), environment fixes, saved player groups and highlight rules.
 -- Editing any of them never rewrites events: readers apply them at query time.

@@ -91,4 +91,3 @@ def map_standard_levels(storage, game_id):
             "standard_setup", [{"game_id": game_id, "step": step, "done_at": timestamp()}]
         )
         storage._levels_mapped.add(game_id)
-

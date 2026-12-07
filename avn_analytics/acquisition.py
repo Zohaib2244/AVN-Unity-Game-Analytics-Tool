@@ -16,9 +16,6 @@ from collections import defaultdict
 from datetime import date, timedelta
 from statistics import median
 
-from . import event_stats, history, insights, player_lifetime, player_reads
-
-FIRST_OPEN = "first_open"
 ATTRIBUTION = "ATTRIBUTION_ANALYSIS"
 AD_EVENT = "AD_ANALYSIS"
 LEVEL_EVENT = "LEVEL_ANALYSIS"
@@ -33,118 +30,6 @@ UNATTRIBUTED = "Unattributed"
 
 def _ratio(part, whole, digits=4):
     return round(part / whole, digits) if whole else None
-
-
-def _load(storage, game_id, start, end, filters):
-    """The cohort with what each player did, read in one go. Returns (players, last day) or the
-    sentence to give when the game doesn't have the data."""
-    storage.get_game(game_id)
-    player_lifetime.refreshed(storage, game_id)
-    with storage.connect(storage.game_path(game_id)) as connection:
-        source = insights.read_source(storage, connection)
-        table, player, param = source.table, source.player, source.param
-        if not connection.execute(
-            f"SELECT 1 FROM {table} WHERE name=? LIMIT 1", (ATTRIBUTION,)
-        ).fetchone():
-            incomplete = history.unavailable(connection)
-            totals = event_stats.name_totals(connection) if incomplete else {}
-            if totals is None:
-                return incomplete.answer
-            if ATTRIBUTION not in totals:
-                return {
-                    "available": False,
-                    "note": "The game sends no attribution (ATTRIBUTION_ANALYSIS): "
-                    "install sources unknown.",
-                }
-        # The kept player rows (player_lifetime.py) build both tables without reading the install
-        # records or any cohort player's history; None means the facts must.
-        built = (
-            player_reads.acquisition_tables(
-                storage, connection, source, start, end, filters, MAX_PLAYERS
-            )
-            if source.players_kept
-            else None
-        )
-        if built == "empty":
-            return {
-                "available": False,
-                "note": "No player opened the game for the first time in this range "
-                "(with these filters).",
-            }
-        if built is None:
-            if error := history.unavailable(connection):
-                return error.answer
-            condition, args = insights.where(start, end, filters, source=source)
-            connection.execute("DROP TABLE IF EXISTS temp.cohort")
-            connection.execute(
-                f"""CREATE TEMP TABLE cohort AS
-                    SELECT f.pid AS pid, f.cday AS cday,
-                           coalesce(a.media_source, '{UNATTRIBUTED}') AS media_source,
-                           coalesce(a.campaign, '{UNATTRIBUTED}') AS campaign,
-                           coalesce(a.channel, '{UNATTRIBUTED}') AS channel,
-                           coalesce(a.creative, '{UNATTRIBUTED}') AS creative,
-                           coalesce(a.site, '{UNATTRIBUTED}') AS site,
-                           coalesce(a.status, '{UNATTRIBUTED}') AS status,
-                           a.pid IS NOT NULL AS attributed, a.click AS click
-                    FROM (SELECT {player} AS pid, substr(min(client_ts), 1, 10) AS cday
-                          FROM {table} WHERE name=? AND {condition} AND {player} IS NOT NULL
-                          GROUP BY pid) f
-                    LEFT JOIN (SELECT {player} AS pid, {param("MEDIA_SOURCE")} AS media_source,
-                                      {param("CAMPAIGN")} AS campaign,
-                                      {param("CHANNEL")} AS channel,
-                                      {param("AD")} AS creative, {param("SITE_ID")} AS site,
-                                      {param("AF_STATUS")} AS status,
-                                      {param("CLICK_TIME")} AS click, min(client_ts) AS first
-                               FROM {table}
-                               WHERE name=? AND {param("STATE")}='Install' AND {player} IS NOT NULL
-                               GROUP BY pid) a ON a.pid = f.pid
-                    LIMIT {MAX_PLAYERS}""",
-                [FIRST_OPEN, *args, ATTRIBUTION],
-            )
-            if not connection.execute("SELECT 1 FROM cohort LIMIT 1").fetchone():
-                return {
-                    "available": False,
-                    "note": "No player opened the game for the first time in this range "
-                    "(with these filters).",
-                }
-            connection.execute("DROP TABLE IF EXISTS temp.activity")
-            connection.execute(
-                f"""CREATE TEMP TABLE activity AS
-                    SELECT cohort.pid AS pid, substr(client_ts, 1, 10) AS day,
-                           sum(CASE WHEN name=? AND {param("STATE")}='Revenue'
-                                    THEN coalesce(CAST({param("REVENUE")} AS REAL), 0) ELSE 0 END)
-                               AS ad_revenue,
-                           sum(CASE WHEN name=?
-                                    THEN coalesce(CAST({param("BANNER_REVENUE")} AS REAL), 0)
-                                    ELSE 0 END) AS banner_revenue,
-                           max(CASE WHEN name=? AND {param("STATE")}='Completed'
-                                    THEN CAST({param("LEVEL_NUMBER")} AS INTEGER) END) AS level,
-                           max(CASE WHEN name=? AND {param("STATE")}='Clicked' THEN 1 ELSE 0 END)
-                               AS clicked
-                    FROM {table} JOIN cohort ON {player} = cohort.pid
-                    GROUP BY cohort.pid, day""",
-                [AD_EVENT, LEVEL_EVENT, LEVEL_EVENT, IAP_EVENT],
-            )
-        cohort = [dict(row) for row in connection.execute("SELECT * FROM cohort")]
-        days = defaultdict(dict)
-        highest, clicked = {}, set()
-        for row in connection.execute("SELECT * FROM activity"):
-            days[row["pid"]][row["day"]] = (row["ad_revenue"] or 0.0) + (
-                row["banner_revenue"] or 0.0
-            )
-            if row["level"] is not None:
-                highest[row["pid"]] = max(highest.get(row["pid"], 0), row["level"])
-            if row["clicked"]:
-                clicked.add(row["pid"])
-        newest, oldest = (source.text(f"{edge}({source.time})") for edge in ("max", "min"))
-        last_day, first_day = connection.execute(  # through the time index, not every row
-            f"SELECT substr({newest}, 1, 10), substr({oldest}, 1, 10) FROM {table}"
-        ).fetchone()
-    for item in cohort:
-        item["days"] = days.get(item["pid"], {})
-        item["level"] = highest.get(item["pid"])
-        item["clicked"] = item["pid"] in clicked
-    return {"players": cohort, "last_day": last_day, "first_day": first_day}
 
 
 def _day_after(day, offset):
@@ -210,7 +95,7 @@ def _row(value, players, total, last_day):
     }
 
 
-def acquisition(storage, game_id, start, end, filters, group_by=None, limit=15, *, loader=_load):
+def acquisition(storage, game_id, start, end, filters, group_by=None, limit=15, *, loader):
     """Installs by source, campaign, channel, creative or site, with what each group did."""
     group_by = _choice(group_by, GROUPS, "media_source", "group_by")
     data = loader(storage, game_id, start, end, filters)
@@ -239,7 +124,7 @@ def acquisition(storage, game_id, start, end, filters, group_by=None, limit=15, 
     return result
 
 
-def ltv(storage, game_id, start, end, filters, group_by=None, days=None, limit=15, *, loader=_load):
+def ltv(storage, game_id, start, end, filters, group_by=None, days=None, limit=15, *, loader):
     """Cumulative ad revenue per player by day since first open, by install source."""
     group_by = _choice(group_by, GROUPS, "media_source", "group_by")
     days = sorted({int(day) for day in days or LTV_DAYS})

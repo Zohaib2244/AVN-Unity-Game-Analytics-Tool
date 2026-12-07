@@ -7,8 +7,6 @@ has too little to say.
 
 from fastapi import HTTPException
 
-from . import ads, counting, insights, stability
-
 LEVEL = "LEVEL_ANALYSIS"
 
 
@@ -18,34 +16,6 @@ def _path(data, *keys):
             return None
         data = data[key]
     return data
-
-
-def _count(storage, game_id, start, end, filters, state, metric="count", param=None):
-    data = counting.count_events(
-        storage,
-        game_id,
-        start,
-        end,
-        filters,
-        LEVEL,
-        where=[{"param": "STATE", "op": "eq", "value": state}],
-        metric=metric,
-        param=param,
-    )
-    return _path(data, "total", "value")
-
-
-def _one(storage, game_id, start, end, filters, version):
-    narrowed = {**filters, "app_versions": [version]}
-    overview = insights.summary(storage, game_id, start, end, narrowed)
-    retention = insights.retention(storage, game_id, start, end, narrowed)["aggregate"]
-    money = ads.revenue(storage, game_id, start, end, narrowed)
-    loading = ads.health(storage, game_id, start, end, narrowed)
-    exits = stability.stability(storage, game_id, start, end, narrowed)
-    completed = _count(storage, game_id, start, end, narrowed, "Completed") or 0
-    failed = _count(storage, game_id, start, end, narrowed, "Failed") or 0
-    seconds = _count(storage, game_id, start, end, narrowed, "Completed", "median", "SECONDS")
-    return one_answer(overview, retention, money, loading, exits, completed, failed, seconds)
 
 
 def one_answer(overview, retention, money, loading, exits, completed, failed, seconds):
@@ -69,7 +39,7 @@ def one_answer(overview, retention, money, loading, exits, completed, failed, se
     }
 
 
-def versions(storage, game_id, start, end, filters, first, second, *, one_read=_one):
+def versions(storage, game_id, start, end, filters, first, second, *, one_read):
     first, second = str(first or "").strip(), str(second or "").strip()
     if not first or not second or first == second:
         raise ValueError("Give two different app versions, for example 0.0.8 and 0.0.9.")

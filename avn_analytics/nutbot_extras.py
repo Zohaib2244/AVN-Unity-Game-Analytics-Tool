@@ -1,10 +1,10 @@
 """NutBot's discovery and bookkeeping tools: setup, data health, guide, version comparison, saved items."""
 
-from . import compare, game_setup, group_library, highlights, insights
-from .nutbot_base import RANGE_PROPS, ToolError, _tool
-from .segments import SegmentedTools
+from . import game_setup, group_library, highlights, insights
 from .ch.pages import compare as ch_compare
 from .ch.pages import game_setup as ch_game_setup
+from .nutbot_base import RANGE_PROPS, ToolError, _tool
+from .segments import SegmentedTools
 
 SAVED_KINDS = ("funnels", "groups", "highlights", "reports")
 MAX_SAVED = 40

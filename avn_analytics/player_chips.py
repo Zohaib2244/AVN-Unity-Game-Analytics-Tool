@@ -16,10 +16,9 @@ The chip shapes are checked here; anything unexpected is a ValueError with a sen
 """
 
 import math
-from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
-from . import activity, player_lifetime, segments, summaries
+from . import segments
 
 ATTRIBUTION = "ATTRIBUTION_ANALYSIS"
 AD = "AD_ANALYSIS"
@@ -283,26 +282,14 @@ def conditions(chips, now=None):
     return found
 
 
-def resolve_costs(storage, game_id, found, *, members=None, cost_values=None):
+def resolve_costs(storage, game_id, found, *, members, cost_values):
     """Turn {"cost": ...} and {"churn": ...} placeholders into lists of the players who meet them:
     their campaign's cost per install on their install day (cost), their ad revenue over it
     (paid_back, in %), or those who have gone quiet longer than usual (churn_risk).
 
-    members(which) and cost_values() find them elsewhere (ClickHouse); by default from SQLite."""
+    members(which) and cost_values() read them (ch/pages/players_chips.py)."""
     if not any("cost" in item or "churn" in item for item in found):
         return found
-    if members is None:
-        from . import churn_risk
-
-        def members(which):
-            return churn_risk.members(storage, game_id, which)
-
-    if cost_values is None:
-
-        def cost_values():
-            return storage.scans.get(
-                storage, game_id, ("player-cost-values",), lambda: _cost_values(storage, game_id)
-            )
 
     value = None
     resolved = []
@@ -326,13 +313,11 @@ def resolve_costs(storage, game_id, found, *, members=None, cost_values=None):
     return resolved
 
 
-def _cost_values(storage, game_id, *, loader=None):
-    from . import acquisition, acquisition_report, costs
+def _cost_values(storage, game_id, *, loader):
+    from . import acquisition_report, costs
 
     game = storage.get_game(game_id)
-    data = (loader or acquisition._load)(
-        storage, game_id, "1900-01-01T00:00:00Z", "2299-12-31T00:00:00Z", {}
-    )
+    data = loader(storage, game_id, "1900-01-01T00:00:00Z", "2299-12-31T00:00:00Z", {})
     players = data.get("players") or []
     days = sorted({item["cday"] for item in players})
     rows = []
@@ -361,214 +346,7 @@ def _cost_values(storage, game_id, *, loader=None):
     return value
 
 
-def resolved(storage, game_id, chips):
-    """Validate once, resolving money conditions through the shared short-lived read cache."""
-    found = conditions(chips)
-    return resolve_costs(storage, game_id, found)
-
-
-def apply_filters(storage, game_id, filters):
-    """The POST equivalent of the dashboard's player_group query argument."""
-    filters = dict(filters)
-    chips = filters.pop("player_group", [])
-    if chips:
-        filters["segments"] = [*filters.get("segments", []), *resolved(storage, game_id, chips)]
-    return filters
-
-
-def members(storage, game_id, chips):
-    """Membership is lifetime-wide and independent of the days displayed on a page."""
-    from .insights import pinned, read_source, where
-    from .insights import rolled as insights_rolled
-
-    def compute():
-        found = resolved(storage, game_id, chips)
-        player_lifetime.refreshed(storage, game_id)
-        with storage.connect(storage.game_path(game_id)) as connection:
-            # Every condition a kept player row can answer (install source, earned, level, install
-            # day, last seen, ad format...) is a test of one row per player; the facts are read
-            # only for the others.
-            with player_lifetime.reading(connection, storage.settings) as view:
-                if view is not None:
-                    row_source = player_lifetime.open_source("s", view.through)
-                    if segments.summarised(found, row_source):
-                        tests, args = [], []
-                        for condition in found:
-                            sql, values = segments.clause(condition, row_source)
-                            tests.append(sql)
-                            args += values
-                        return frozenset(
-                            row[0]
-                            for row in connection.execute(
-                                f"SELECT s.player FROM {view.summary} AS s"
-                                f" WHERE {' AND '.join(tests) or '1'}",
-                                args,
-                            )
-                        )
-            source = read_source(storage, connection)
-            first, last = "0001-01-01", "9999-12-31"
-
-            def cursor():
-                # one snapshot for the hourly rows, the kept player rows and the facts tail
-                nonlocal source
-                source = pinned(connection, source)
-                if source.integer_times and activity.SUMMARY.enabled(storage.settings):
-                    return activity.current(connection)
-                return None
-
-            with summaries.reading(connection, cursor) as through:
-                if through:
-                    history, args = activity.history(through)
-                    rolled = replace(insights_rolled(source), table="chip_activity")
-                    tests = []
-                    bindings = [*args, first, last]
-                    from .history import require_lifetime
-
-                    for item in found:
-                        can_roll = item.get("aggregate") in (
-                            "count",
-                            "days",
-                            "sessions",
-                            "first_seen",
-                            "last_seen",
-                        ) and not (item.get("tests") or item.get("rule"))
-                        if not can_roll and not segments.summarised([item], source):
-                            require_lifetime(connection)
-                        test, values = segments.clause(
-                            item, rolled if can_roll else source, rolled=can_roll
-                        )
-                        tests.append(f"AND {test}")
-                        bindings.extend(values)
-                    rows = connection.execute(
-                        f"""WITH chip_activity AS (SELECT * FROM {history})
-                            SELECT DISTINCT player FROM chip_activity
-                            WHERE first_ts>=? AND first_ts<? AND player IS NOT NULL
-                            {" ".join(tests)}""",
-                        bindings,
-                    )
-                    return frozenset(row[0] for row in rows)
-                from .history import require_lifetime
-
-                require_lifetime(connection)
-                sql, args = where(first, last, {"segments": found}, source=source)
-                rows = connection.execute(
-                    f"SELECT DISTINCT {source.player} FROM {source.table} "
-                    f"WHERE {sql} AND {source.identified}",
-                    args,
-                )
-                return frozenset(row[0] for row in rows)
-
-    return storage.scans.get(storage, game_id, ("chip-members", chips), compute)
-
-
-def counts(storage, game_id, start, end, filters, items):
-    """Saved-group counts within the current days/build/filters; scan that population once."""
-    from .insights import pinned, read_source, rollup_through, where
-    from .insights import rolled as insights_rolled
-
-    rollup = storage.settings.activity_rollup
-    if rollup:
-        activity.refreshed(storage, game_id)
-    with storage.connect(storage.game_path(game_id)) as connection:
-        source = read_source(storage, connection)
-        seen = source
-
-        def cursor():
-            # The kept player rows (segments) must be read in the snapshot of the hourly rows.
-            nonlocal seen
-            seen = pinned(connection, source)
-            if not activity.SUMMARY.enabled(storage.settings):
-                return None
-            return rollup_through(connection, seen, start, end, filters)
-
-        with summaries.reading(connection, cursor) as through:
-            if through:
-                kept, kept_args = where(start, end, filters, source=insights_rolled(seen))
-                sql, args = where(start, end, filters, source=seen)
-                rows = connection.execute(
-                    f"""SELECT player FROM activity_hours WHERE {kept} AND player IS NOT NULL
-                        UNION SELECT {seen.player} FROM {seen.table}
-                        WHERE {sql} AND {seen.identified} AND id > ?""",
-                    (*kept_args, *args, through),
-                )
-            else:
-                sql, args = where(start, end, filters, source=seen)
-                rows = connection.execute(
-                    f"SELECT DISTINCT {seen.player} FROM {seen.table}"
-                    f" WHERE {sql} AND {seen.identified}",
-                    args,
-                )
-            population = {row[0] for row in rows}
-    return {
-        "all": len(population),
-        "counts": {
-            item["id"]: len(population & members(storage, game_id, item["definition"]["chips"]))
-            for item in items
-        },
-    }
-
-
 TOP_CREATIVES = 60
-
-
-def options(storage, game_id):
-    """What the chips can pick from, with how many players each value has: campaigns and media
-    sources (attribution), ad formats shown, paying networks and the most shown creatives; plus
-    `campaign_sources`, each campaign's media source."""
-    from .insights import read_source
-
-    storage.get_game(game_id)
-    player_lifetime.refreshed(storage, game_id)
-    with storage.connect(storage.game_path(game_id)) as connection:
-        with player_lifetime.reading(connection, storage.settings) as view:
-            if view is not None:
-                # One row per (player, value) is kept, so a value's players are a count of rows.
-                def values(event, key, tests=(), limit=50):
-                    state = dict(tests).get("STATE")
-                    return [
-                        {"value": row["value"], "players": row["players"]}
-                        for row in connection.execute(
-                            f"""SELECT value, count(DISTINCT player) AS players
-                                FROM {view.values} WHERE src=? AND param=? AND state=?
-                                GROUP BY value ORDER BY players DESC, value LIMIT ?""",
-                            (event, key, state, limit),
-                        )
-                    ]
-
-                pairs = connection.execute(
-                    f"""SELECT s.campaign AS campaign, s.media_source AS source,
-                               count(*) AS players
-                        FROM {view.summary} AS s WHERE s.campaign IS NOT NULL
-                        GROUP BY 1, 2"""
-                ).fetchall()
-                return {**_option_lists(values), "campaign_sources": _campaign_sources(pairs)}
-        source = read_source(storage, connection)
-        table, player, param = source.table, source.player, source.param
-
-        def values(event, key, tests=(), limit=50):
-            filters = " ".join(f"AND {param(name)} = ?" for name, _ in tests)
-            return [
-                {"value": row["value"], "players": row["players"]}
-                for row in connection.execute(
-                    f"""SELECT CAST({param(key)} AS TEXT) AS value,
-                               count(DISTINCT {player}) AS players
-                        FROM {table} WHERE name=? {filters} AND {param(key)} IS NOT NULL
-                        GROUP BY value ORDER BY players DESC, value LIMIT ?""",
-                    (event, *[value for _, value in tests], limit),
-                )
-            ]
-
-        # Each player's first install record, as the kept rows keep it.
-        pairs = connection.execute(
-            f"""SELECT campaign, source, count(*) AS players FROM (
-                    SELECT {param("CAMPAIGN")} AS campaign, {param("MEDIA_SOURCE")} AS source,
-                           min({source.time}) AS first
-                    FROM {table} WHERE name=? AND {param("STATE")}='Install'
-                    AND {player} IS NOT NULL GROUP BY {player})
-                WHERE campaign IS NOT NULL GROUP BY 1, 2""",
-            (ATTRIBUTION,),
-        ).fetchall()
-        return {**_option_lists(values), "campaign_sources": _campaign_sources(pairs)}
 
 
 def _campaign_sources(pairs):
@@ -589,56 +367,6 @@ def _option_lists(values):
         "ad_network": values(AD, "NETWORK", (("STATE", "Revenue"),)),
         "ad_creative": values(AD, "CREATIVE_ID", (("STATE", "Revenue"),), TOP_CREATIVES),
     }
-
-
-def player_values(storage, game_id, players):
-    """For the rows on screen: each player's media source and campaign, install day, ad revenue
-    so far and, when the cost service knows their campaign's day, their cost and the share of it
-    paid back. A campaign's cost is looked up under its media source."""
-    if not players:
-        return {}
-    from .insights import read_source
-
-    game = storage.get_game(game_id)
-    marks = ",".join("?" * len(players))
-    player_lifetime.refreshed(storage, game_id)
-    with storage.connect(storage.game_path(game_id)) as connection:
-        rows = _kept_player_values(storage, connection, players, marks)
-        if rows is None:
-            from .history import require_lifetime
-
-            require_lifetime(connection)
-            source = read_source(storage, connection)
-            table, player, param = source.table, source.player, source.param
-            rows = connection.execute(
-                f"""SELECT {player} AS pid,
-                           max(CASE WHEN name=? AND {param("STATE")}='Install'
-                                    THEN coalesce({param("CAMPAIGN")}, {param("MEDIA_SOURCE")})
-                                    END) AS campaign,
-                           min(CASE WHEN name='first_open' THEN substr(client_ts, 1, 10) END)
-                               AS cday,
-                           sum(CASE WHEN name=? AND {param("STATE")}='Revenue'
-                                    THEN coalesce(CAST({param("REVENUE")} AS REAL), 0)
-                                    WHEN name=?
-                                    THEN coalesce(CAST({param("BANNER_REVENUE")} AS REAL), 0)
-                                    ELSE 0 END) AS earned
-                    FROM {table} WHERE {player} IN ({marks}) GROUP BY pid""",
-                (ATTRIBUTION, AD, LEVEL, *players),
-            ).fetchall()
-
-            # The media source of each player's first install record, as the kept rows keep it.
-            first = {
-                row["pid"]: row["source"]
-                for row in connection.execute(
-                    f"""SELECT {player} AS pid, {param("MEDIA_SOURCE")} AS source,
-                               min({source.time}) AS first
-                        FROM {table} WHERE name=? AND {param("STATE")}='Install'
-                        AND {player} IN ({marks}) GROUP BY pid""",
-                    (ATTRIBUTION, *players),
-                )
-            }
-            rows = [{**dict(row), "source": first.get(row["pid"])} for row in rows]
-    return values_answer(storage, game, {row["pid"]: dict(row) for row in rows})
 
 
 def values_answer(storage, game, found):
@@ -667,18 +395,3 @@ def values_answer(storage, game, found):
             "paid_back": round(earned / cpi, 4) if cpi else None,
         }
     return result
-
-
-def _kept_player_values(storage, connection, players, marks):
-    """player_values' rows (pid, source, campaign, cday, earned) from the kept player rows, or
-    None."""
-    with player_lifetime.reading(connection, storage.settings) as view:
-        if view is None:
-            return None
-        return connection.execute(
-            f"""SELECT s.player AS pid, s.media_source AS source, s.campaign_max AS campaign,
-                       {player_lifetime.day_of("s.open_us")} AS cday,
-                       s.ad_revenue + s.banner_revenue AS earned
-                FROM {view.summary} AS s WHERE s.player IN ({marks})""",
-            list(players),
-        ).fetchall()

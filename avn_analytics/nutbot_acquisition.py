@@ -1,9 +1,9 @@
 """NutBot's acquisition tools: where players came from and what they were worth (see acquisition.py)."""
 
 from . import acquisition
+from .ch.pages import acquisition as ch_acquisition
 from .nutbot_base import RANGE_PROPS, _tool
 from .segments import SEGMENT_SCHEMA, SegmentedTools
-from .ch.pages import acquisition as ch_acquisition
 
 LIMIT = {
     "type": "integer",

@@ -19,7 +19,6 @@ logger = logging.getLogger(__name__)
 
 FLUSH_SECONDS = 5
 FLUSH_BATCH = 5000
-ROLLUP_BATCH = 1000
 BUFFER_LIMIT = 20_000
 RANK = {
     name: rank
@@ -252,37 +251,6 @@ class UsageLog:
             self.complain("roll up", error)
             return 0
 
-    @staticmethod
-    def _roll_group(connection, key, counts, rows_read):
-        saved = connection.execute(
-            "SELECT pending_ms, p95_ms FROM usage_daily"
-            " WHERE (day,game_id,surface,what,source,outcome)=(?,?,?,?,?,?)",
-            key,
-        ).fetchone()
-        count = sum(counts.values())
-        duration = sum(ms * frequency for ms, frequency in counts.items())
-        if saved and saved["pending_ms"]:
-            counts.update({int(ms): n for ms, n in json.loads(saved["pending_ms"]).items()})
-        percentile = _p95(counts)
-        if saved and not saved["pending_ms"]:  # an older timestamp arrived after its day closed
-            percentile = max(percentile, saved["p95_ms"])
-        connection.execute(
-            "INSERT INTO usage_daily(day,game_id,surface,what,source,outcome,count,total_ms,p95_ms,"
-            " rows_read,pending_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET"
-            " count=count+excluded.count,total_ms=total_ms+excluded.total_ms,"
-            " p95_ms=excluded.p95_ms,pending_ms=excluded.pending_ms,"
-            " rows_read=CASE WHEN rows_read IS NULL AND excluded.rows_read IS NULL THEN NULL"
-            " ELSE ifnull(rows_read,0)+ifnull(excluded.rows_read,0) END",
-            (
-                *key,
-                count,
-                duration,
-                percentile,
-                rows_read,
-                json.dumps(counts, separators=(",", ":")),
-            ),
-        )
-
     def step(self):
         self.flush()
         self.maintain()
@@ -296,9 +264,7 @@ class UsageLog:
             since, timestamp(now - timedelta(days=self.storage.settings.usage_days))
         )
         records = self.storage.records
-        groups, daily, slow, actors = usage_records.read(
-            records, since, detailed_since, BACKGROUND
-        )
+        groups, daily, slow, actors = usage_records.read(records, since, detailed_since, BACKGROUND)
         names = {row["id"]: (row["name"], row["platform"]) for row in self.storage.list_games()}
         return _report(
             [*groups, *daily],

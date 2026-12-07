@@ -8,9 +8,6 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from . import insights
-from .insights import PLAYER
-
 WIKIPEDIA_API = "https://en.wikipedia.org/w/api.php"
 MAX_RESPONSE_BYTES = 2_000_000
 SPEC_LABELS = {
@@ -196,30 +193,6 @@ def lookup(model):
         if result:
             return result
     raise DeviceSpecsNotFound("No reliable device specification match was found")
-
-
-def for_player(storage, game_id, player):
-    storage.get_game(game_id)
-    with storage.connect(storage.game_path(game_id)) as connection:
-        source = insights.read_source(storage, connection)
-        if source.facts:
-            # The player's own events through the facts' player index, not a scan of every event.
-            row = connection.execute(
-                f"""SELECT json_extract(params, '$.device_model') AS model
-                   FROM analytics_facts WHERE player=? AND name='session_start'
-                   AND json_extract(params, '$.device_model') IS NOT NULL
-                   ORDER BY {source.time} DESC, event_id DESC LIMIT 1""",
-                (player,),
-            ).fetchone()
-        else:
-            row = connection.execute(
-                f"""SELECT json_extract(payload, '$.params.device_model') AS model
-                    FROM events WHERE {PLAYER}=? AND name='session_start'
-                    AND json_extract(payload, '$.params.device_model') IS NOT NULL
-                    ORDER BY client_ts DESC, event_id DESC LIMIT 1""",
-                (player,),
-            ).fetchone()
-    return specs(row["model"] if row else None)
 
 
 def specs(model):

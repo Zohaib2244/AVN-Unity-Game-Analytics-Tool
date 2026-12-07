@@ -53,16 +53,10 @@ def _parquet_sql(b, source, columns):
 
 
 def _records(storage, game_id):
-    if storage.records:
-        dictionary = storage.records.rows("dictionary", game_id=game_id)
-        definitions = {row["name"]: json.loads(row["definition"]) for row in dictionary}
-        drafts = {row["name"]: list(json.loads(row["drafts"])) for row in dictionary}
-        fixes = storage.records.rows("environment_fixes", game_id=game_id)
-    else:
-        definitions = storage.get_dictionary(game_id)
-        drafts = storage.get_drafts(game_id)
-        with storage.connect(storage.game_path(game_id)) as connection:
-            fixes = [dict(row) for row in connection.execute("SELECT * FROM environment_fixes")]
+    dictionary = storage.records.rows("dictionary", game_id=game_id)
+    definitions = {row["name"]: json.loads(row["definition"]) for row in dictionary}
+    drafts = {row["name"]: list(json.loads(row["drafts"])) for row in dictionary}
+    fixes = storage.records.rows("environment_fixes", game_id=game_id)
     fixes = [
         {
             key: row[key]

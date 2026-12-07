@@ -1,5 +1,4 @@
--- Usage analytics, database health samples, worker control and status, campaign costs (all
--- from registry.sqlite3 today).
+-- Usage analytics, database health samples, worker control and status, campaign costs.
 -- Conventions as in 020_accounts.sql. Each table names its one writer.
 
 -- Writer: admin app. One row per recorded read, kept AVN_USAGE_DAYS, then folded into

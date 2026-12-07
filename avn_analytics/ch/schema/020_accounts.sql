@@ -1,5 +1,5 @@
 -- Games, ingest keys, workspaces, people, game access, the audit log and each workspace's
--- events standard (all from registry.sqlite3 today).
+-- events standard.
 -- Writer of every table here: the admin app (one process, one lock per key).
 -- Conventions (docs/clickhouse/RECORDS.md, "Conventions"):
 --   row_version  the writer's monotonic clock in microseconds, a new value on every write

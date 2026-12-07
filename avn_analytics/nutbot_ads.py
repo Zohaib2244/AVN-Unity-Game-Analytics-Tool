@@ -1,6 +1,7 @@
 """NutBot's ad tools: revenue, ad network health and how ads are served (see ads.py)."""
 
 from . import ads
+from .ch.pages import ads as ch_ads
 from .nutbot_base import RANGE_PROPS, _tool
 from .segments import SEGMENT_SCHEMA, SegmentedTools
 
@@ -69,10 +70,10 @@ class AdTools(SegmentedTools):
         )
 
     def tool_get_ad_revenue(self, run, game_id, args):
-        return self._ad_read(ads.revenue, run, game_id, args)
+        return self._ad_read(ch_ads.revenue, run, game_id, args)
 
     def tool_get_ad_health(self, run, game_id, args):
-        return self._ad_read(ads.health, run, game_id, args)
+        return self._ad_read(ch_ads.health, run, game_id, args)
 
     def tool_get_ad_serving(self, run, game_id, args):
-        return self._ad_read(ads.serving, run, game_id, args)
+        return self._ad_read(ch_ads.serving, run, game_id, args)

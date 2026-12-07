@@ -1,17 +1,11 @@
-import gzip
 import json
-import tempfile
-import zipfile
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pyarrow as pa
-from fastapi import HTTPException
 
-from . import insights, usage
+from . import insights
 from .models import timestamp
-from .parquet_io import parquet_writer, write_parquet_batch
-from .storage import full_event
 
 SKILL = Path(__file__).parent / "skill" / "SKILL.md"
 # Sent automatically by the Unity SDK and documented in the skill itself.
@@ -60,7 +54,6 @@ def analysis_guide(manifest, name_counts, undocumented):
 
 
 MAX_PARAM_COLUMNS = 200
-PARQUET_BATCH = 20_000
 FIXED_COLUMNS = [
     ("event_id", pa.string()),
     ("name", pa.string()),
@@ -75,55 +68,6 @@ FIXED_COLUMNS = [
     ("client_ts", pa.timestamp("us", tz="UTC")),
     ("server_ts", pa.timestamp("us", tz="UTC")),
 ]
-
-
-def param_columns(connection, query, args):
-    """Typed columns for event params, in first-seen order (string > float > int)."""
-    kinds = {}
-    for row in connection.execute(query, args):
-        for key, value in (json.loads(row["payload"]).get("params") or {}).items():
-            kind = "s" if isinstance(value, str) else "f" if isinstance(value, float) else "i"
-            seen = kinds.get(key)
-            if seen is None and len(kinds) >= MAX_PARAM_COLUMNS:
-                continue
-            kinds[key] = kind if seen in (None, kind) else "s" if "s" in (seen, kind) else "f"
-    types = {"s": pa.string(), "f": pa.float64(), "i": pa.int64()}
-    return {key: types[kind] for key, kind in kinds.items()}
-
-
-def write_parquet(connection, query, args, path):
-    """events.parquet: one row per event, params flattened to param_<name> columns."""
-    columns = param_columns(connection, query, args)
-    schema = pa.schema(
-        [*FIXED_COLUMNS]
-        + [(f"param_{key}", kind) for key, kind in columns.items()]
-        + [("params_json", pa.string())]
-    )
-
-    def empty():
-        return {field.name: [] for field in schema}
-
-    with parquet_writer(path, schema) as writer:
-        batch = empty()
-        for row in connection.execute(query, args):
-            event = full_event(row)
-            for name, _ in FIXED_COLUMNS:
-                value = event.get(name)
-                batch[name].append(
-                    datetime.fromisoformat(value) if name.endswith("_ts") and value else value
-                )
-            for key in columns:
-                value = event["params"].get(key)
-                batch[f"param_{key}"].append(
-                    None if value is None else str(value) if columns[key] == pa.string() else value
-                )
-            batch["params_json"].append(json.dumps(event["params"], ensure_ascii=True))
-            if len(batch["event_id"]) >= PARQUET_BATCH:
-                write_parquet_batch(writer, schema, batch)
-                batch = empty()
-        if batch["event_id"]:
-            write_parquet_batch(writer, schema, batch)
-    return list(columns)
 
 
 def period_bounds(period: str, selected_date: date, end_date: date | None = None):
@@ -149,128 +93,12 @@ def period_bounds(period: str, selected_date: date, end_date: date | None = None
 
 
 def build_export(storage, game_id, period, selected_date, basis, end_date=None, filters=None):
-    from . import event_archive
-    from .ch.pages import reader
+    """The export ZIP of one game's events in the period (ch/exports.py writes it)."""
+    from .ch.exports import build_export as build_clickhouse_export
 
-    if clickhouse := reader(storage.settings, storage.clickhouse):
-        from .ch.exports import build_export as build_clickhouse_export
-
-        return build_clickhouse_export(
-            clickhouse, storage, game_id, period, selected_date, basis, end_date, filters
-        )
-
-    game = storage.get_game(game_id)
-    start, end = period_bounds(period, selected_date, end_date)
-    if basis not in ("server_ts", "client_ts"):
-        raise ValueError("Invalid timestamp basis")
-    condition, args = insights.where(start, end, filters, column=basis)
-    with tempfile.NamedTemporaryFile(
-        dir=storage.root / "exports", suffix=".zip", delete=False
-    ) as temp:
-        output = Path(temp.name)
-    count = 0
-    usage.mark("raw")
-    raw_bytes = 0
-    observed = {}
-    name_counts = {}
-    dictionary_truncated = False
-    try:
-        with storage.connect(storage.game_path(game_id)) as connection:
-            staged, archive_note = event_archive.stage(
-                storage, connection, game_id, start, end, basis=basis
-            )
-            if staged:
-                event_archive.expose_events(connection)
-            definitions = {
-                row["name"]: json.loads(row["definition"])
-                for row in connection.execute("SELECT * FROM dictionary ORDER BY name")
-            }
-            drafts = {}
-            for row in connection.execute("SELECT name, field FROM dictionary_drafts"):
-                drafts.setdefault(row["name"], []).append(row["field"])
-            with zipfile.ZipFile(
-                output, "w", compression=zipfile.ZIP_STORED, allowZip64=True
-            ) as archive:
-                with archive.open("events.jsonl.gz", "w", force_zip64=True) as member:
-                    with gzip.GzipFile(fileobj=member, mode="wb", mtime=0) as compressed:
-                        rows = connection.execute(
-                            f"""SELECT event_id, name, client_ts, server_ts, payload FROM events
-                                WHERE {condition}
-                                ORDER BY {basis}, event_id""",
-                            args,
-                        )
-                        for row in rows:
-                            event = full_event(row)
-                            # Older rows hold the whole event already: written as stored.
-                            stored_whole = row["payload"].startswith('{"event_id"')
-                            line = (
-                                row["payload"]
-                                if stored_whole
-                                else json.dumps(event, ensure_ascii=True, separators=(",", ":"))
-                            )
-                            encoded = (line + "\n").encode("utf-8")
-                            raw_bytes += len(encoded)
-                            if raw_bytes > storage.settings.max_export_bytes:
-                                raise HTTPException(
-                                    413, "Export too large; select a shorter period"
-                                )
-                            compressed.write(encoded)
-                            name_counts[event["name"]] = name_counts.get(event["name"], 0) + 1
-                            if event["name"] not in observed and len(observed) >= 1000:
-                                dictionary_truncated = True
-                            else:
-                                params = observed.setdefault(event["name"], {})
-                                for key, value in event["params"].items():
-                                    if key not in params and len(params) >= 100:
-                                        dictionary_truncated = True
-                                        continue
-                                    params.setdefault(key, set()).add(
-                                        "string" if isinstance(value, str) else "number"
-                                    )
-                            count += 1
-                parquet_path = output.with_suffix(".parquet")
-                try:
-                    parquet_columns = write_parquet(
-                        connection,
-                        f"""SELECT event_id, name, client_ts, server_ts, payload FROM events
-                                WHERE {condition}
-                            ORDER BY {basis}, event_id""",
-                        args,
-                        parquet_path,
-                    )
-                    archive.write(parquet_path, "events.parquet")
-                finally:
-                    parquet_path.unlink(missing_ok=True)
-                environment_fixes = [
-                    dict(row)
-                    for row in connection.execute(
-                        "SELECT from_environment, to_environment, app_version, build, note "
-                        "FROM environment_fixes ORDER BY id"
-                    )
-                ]
-                write_documents(
-                    archive,
-                    game,
-                    period,
-                    basis,
-                    start,
-                    end,
-                    filters,
-                    environment_fixes,
-                    count,
-                    raw_bytes,
-                    dictionary_truncated,
-                    parquet_columns,
-                    archive_note,
-                    definitions,
-                    drafts,
-                    observed,
-                    name_counts,
-                )
-        return output
-    except BaseException:
-        output.unlink(missing_ok=True)
-        raise
+    return build_clickhouse_export(
+        storage.clickhouse, storage, game_id, period, selected_date, basis, end_date, filters
+    )
 
 
 def write_documents(

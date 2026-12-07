@@ -127,13 +127,8 @@ def _scan(clickhouse, storage, game_id, start, end, filters, scope):
 
 
 def _level_scan(clickhouse, storage, game_id, start, end, filters, scope):
-    """The scan shared by the table, the features and every player list (cached as on SQLite)."""
-    return storage.scans.get(
-        storage,
-        game_id,
-        ("ch-levels", start, end, filters, scope),
-        lambda: _scan(clickhouse, storage, game_id, start, end, filters, scope),
-    )
+    """The scan shared by the table, the features and every player list."""
+    return _scan(clickhouse, storage, game_id, start, end, filters, scope)
 
 
 def _checked(clickhouse, storage, game_id, start, end, filters, scope, exclude_returners):

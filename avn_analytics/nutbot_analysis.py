@@ -13,7 +13,6 @@ from statistics import median
 MAX_VALUES = 12
 MAX_PARAMS = 12
 MAX_EVENTS = 60
-SESSION_GAP_SECONDS = 30 * 60
 SDK_NOISE = {"session_start", "session_end", "first_open"}
 
 

@@ -141,12 +141,7 @@ def player_flows(clickhouse, storage, game_id, start, end, query):
 def _cached(clickhouse, storage, game_id, start, end, query):
     # The target picks from the same flows the journeys overview groups.
     flow_query = {key: value for key, value in query.items() if key != "target"}
-    return storage.scans.get(
-        storage,
-        game_id,
-        ("journey-flows-clickhouse", start, end, flow_query),
-        lambda: player_flows(clickhouse, storage, game_id, start, end, flow_query),
-    )
+    return player_flows(clickhouse, storage, game_id, start, end, flow_query)
 
 
 def journeys_page(clickhouse, storage, game_id, start, end, query):

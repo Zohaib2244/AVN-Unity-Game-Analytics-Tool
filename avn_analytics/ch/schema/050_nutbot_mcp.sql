@@ -1,5 +1,4 @@
--- NutBot chats, messages, saved reports and agent instances, and the MCP keys (all from
--- registry.sqlite3 today).
+-- NutBot chats, messages, saved reports and agent instances, and the MCP keys.
 -- Writer of every table here: the admin app (NutBot and the MCP server run inside it).
 -- Conventions as in 020_accounts.sql.
 

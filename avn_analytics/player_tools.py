@@ -13,7 +13,7 @@ one level attempt (ATTEMPT_ID), a page at a time.
 
 import json
 
-from . import insights, player_summary
+from . import insights
 
 ATTRIBUTION = "ATTRIBUTION_ANALYSIS"
 DEVICE = "DEVICE_ANALYSIS"
@@ -76,98 +76,6 @@ def _first(rows, state=None):
         if state is None or params.get("STATE") == state:
             return row, params
     return None, {}
-
-
-def profile(storage, game_id, player, start, end):
-    """Who this player is, in one answer."""
-    player = str(player or "")
-    if not player:
-        raise ValueError("Give the player id.")
-    storage.get_game(game_id)
-    marks = ",".join("?" * len(PROFILE_EVENTS))
-    from . import event_archive, history
-
-    with storage.connect(storage.game_path(game_id)) as connection:
-        staged, archive_note = event_archive.stage(storage, connection, game_id, player=player)
-        if archive_note:
-            boundary = history.boundaries(connection)
-            raise history.Unavailable(boundary[0] if boundary else None, archive_note)
-        source = insights.read_source(storage, connection)
-        if staged:
-            source = insights.facts_source(connection)
-            event_archive.expose_facts(connection)
-        if not connection.execute(
-            f"SELECT 1 FROM {source.table} WHERE {source.player}=? LIMIT 1", (player,)
-        ).fetchone():
-            return _absent(
-                "No events for this player id. Ids come from find_players or list_journey_players."
-            )
-        connection.execute("DROP TABLE IF EXISTS temp.pe")
-        connection.execute(
-            f"""CREATE TEMP TABLE pe AS
-                SELECT name, client_ts, {source.params} AS params
-                FROM {source.table} WHERE {source.player}=? AND name IN ({marks})
-                ORDER BY {source.time}, event_id LIMIT {MAX_PROFILE_ROWS}""",
-            (player, *PROFILE_EVENTS),
-        )
-
-        def rows(name, newest=False):
-            order = "DESC" if newest else "ASC"
-            return connection.execute(
-                "SELECT client_ts, params FROM pe WHERE name=? "
-                f"ORDER BY client_ts {order} LIMIT 200",
-                [name],
-            ).fetchall()
-
-        installs = rows(ATTRIBUTION)
-        device_snapshots = rows(DEVICE, newest=True)
-        sessions = rows(SESSION_START, newest=True)
-        snapshots = rows(PLAYER, newest=True)
-        in_range = "name=? AND client_ts>=? AND client_ts<?"
-        paid = connection.execute(
-            f"""SELECT coalesce(json_extract(params, '$.FORMAT'), 'Unknown') AS format,
-                       count(*) AS impressions,
-                       sum(CAST(json_extract(params, '$.REVENUE') AS REAL)) AS revenue
-                FROM pe WHERE {in_range} AND json_extract(params, '$.STATE')='Revenue'
-                GROUP BY format ORDER BY revenue DESC""",
-            [AD_EVENT, start, end],
-        ).fetchall()
-        banner = connection.execute(
-            f"""SELECT sum(CAST(json_extract(params, '$.BANNER_IMPRESSIONS') AS INTEGER))
-                           AS impressions,
-                       sum(CAST(json_extract(params, '$.BANNER_REVENUE') AS REAL)) AS revenue
-                FROM pe WHERE {in_range}""",
-            [LEVEL_EVENT, start, end],
-        ).fetchone()
-        killed = connection.execute(
-            f"""SELECT count(*) FROM pe WHERE {in_range}
-                AND json_extract(params, '$.STATE')='Left'
-                AND json_extract(params, '$.REASON')='Killed'""",
-            [LEVEL_EVENT, start, end],
-        ).fetchone()[0]
-        launches = connection.execute(
-            f"""SELECT coalesce(json_extract(params, '$.PREV_EXIT_REASON'), 'Not reported')
-                           AS reason, count(*) AS launches
-                FROM pe WHERE {in_range} AND json_extract(params, '$.STATE')='Launch'
-                GROUP BY reason ORDER BY launches DESC""",
-            [APP_EVENT, start, end],
-        ).fetchall()
-    base = player_summary.player_summary(storage, game_id, player)
-
-    return profile_answer(
-        player,
-        start,
-        end,
-        base,
-        installs,
-        device_snapshots,
-        sessions,
-        snapshots,
-        paid,
-        banner,
-        killed,
-        launches,
-    )
 
 
 def profile_answer(
@@ -265,61 +173,6 @@ def profile_answer(
         },
         "summary": _trim_summary(base),
     }
-
-
-def raw_events(
-    storage,
-    game_id,
-    player,
-    start,
-    end,
-    event=None,
-    ad_id=None,
-    attempt_id=None,
-    offset=0,
-    limit=50,
-):
-    """A page of the player's events in the order they happened."""
-    from . import event_archive
-
-    player = str(player or "")
-    if not player:
-        raise ValueError("Give the player id.")
-    offset = max(0, int(offset or 0))
-    limit = max(1, min(int(limit or 50), MAX_EVENTS))
-    storage.get_game(game_id)
-    with storage.connect(storage.game_path(game_id)) as connection:
-        staged, archive_note = event_archive.stage(
-            storage, connection, game_id, start, end, player=player
-        )
-        source = insights.read_source(storage, connection)
-        if staged:
-            source = insights.facts_source(connection)
-            event_archive.expose_facts(connection)
-        conditions = [f"{source.player}=?", source.between()]
-        args = [player, source.bound(start), source.bound(end)]
-        if event:
-            conditions.append("name=?")
-            args.append(str(event))
-        for key, value in (("AD_ID", ad_id), ("ATTEMPT_ID", attempt_id)):
-            if value:
-                conditions.append(f"CAST({source.param(key)} AS TEXT)=?")
-                args.append(str(value))
-        condition = " AND ".join(conditions)
-        total = connection.execute(
-            f"SELECT count(*) FROM {source.table} WHERE {condition}", args
-        ).fetchone()[0]
-        seq = source.param("seq")
-        found = connection.execute(
-            f"""SELECT client_ts, name, {source.params} AS params FROM {source.table}
-                WHERE {condition}
-                ORDER BY {source.time},
-                         CASE WHEN typeof({seq}) IN ('integer', 'real') THEN {seq} END,
-                         event_id
-                LIMIT ? OFFSET ?""",
-            [*args, limit, offset],
-        ).fetchall()
-    return raw_events_answer(player, total, found, offset, archive_note)
 
 
 def raw_events_answer(player, total, found, offset, archive_note=None):

@@ -13,7 +13,7 @@ points and as a multiple, so one phone does not make a country look broken. Devi
 from each player's latest device snapshot and session start; a player without one is "unknown".
 """
 
-from . import ads, event_days, insights, stability
+from . import ads, stability
 
 DIMENSIONS = {
     "country": "Country",
@@ -41,7 +41,6 @@ ORDERS = {
     "device_tier": ["low", "medium", "high"],
     "ram_band": [label for _, label in stability.RAM_BANDS] + ["8 GB+"],
 }
-PLAYERS_TABLE = "perf_players"
 
 
 def _pct(value):
@@ -117,66 +116,6 @@ def group_rows(exits, shows):
     return [_row(value, exits.get(value), shows.get(value)) for value in {*exits, *shows}]
 
 
-def _group_rows(connection, grp_launch, grp_ad, joins_launch, joins_ad):
-    exits = {
-        row["grp"]: row
-        for row in connection.execute(
-            f"""SELECT {grp_launch} AS grp, count(DISTINCT l.player) AS players,
-                       sum(l.events) AS launches,
-                       coalesce(sum(l.events) FILTER (WHERE l.reason IS NOT NULL), 0) AS known,
-                       coalesce(sum(l.events) FILTER (WHERE l.reason IN ({stability.MARKS})), 0)
-                           AS problems
-                FROM launches l {joins_launch} GROUP BY grp""",
-            stability.PROBLEM_REASONS,
-        )
-    }
-    shows = {
-        row["grp"]: row
-        for row in connection.execute(
-            f"""SELECT {grp_ad} AS grp, count(DISTINCT a.player) AS players,
-                       sum(a.events) AS asked,
-                       coalesce(sum(a.events) FILTER (WHERE a.state='Failed'), 0) AS failed
-                FROM ad_events a {joins_ad} WHERE a.state IN ('Show', 'Failed') GROUP BY grp"""
-        )
-    }
-    return group_rows(exits, shows)
-
-
-def _dimension_rows(connection, name):
-    if name == "country":
-        return _group_rows(
-            connection, "coalesce(l.country, 'unknown')", "coalesce(a.country, 'unknown')", "", ""
-        )
-    column = {"device_tier": "tier", "ram_band": "ram_band", "os_version": "os_version"}.get(
-        name, "model"
-    )
-    return _group_rows(
-        connection,
-        f"coalesce(d.{column}, 'unknown')",
-        f"coalesce(d.{column}, 'unknown')",
-        f"LEFT JOIN {PLAYERS_TABLE} d ON d.pid = l.player",
-        f"LEFT JOIN {PLAYERS_TABLE} d ON d.pid = a.player",
-    )
-
-
-def _device_table(connection, source):
-    """One row per player seen in the launches or ad events: tier, RAM band, model and OS."""
-    connection.execute("DROP TABLE IF EXISTS temp.perf_seen")
-    connection.execute(
-        "CREATE TEMP TABLE perf_seen AS "
-        "SELECT player FROM launches UNION SELECT player FROM ad_events"
-    )
-    stability._device_tables(connection, source, "perf_seen", "player")
-    connection.execute(f"DROP TABLE IF EXISTS temp.{PLAYERS_TABLE}")
-    connection.execute(
-        f"""CREATE TEMP TABLE {PLAYERS_TABLE} AS
-            SELECT s.player AS pid, d.tier AS tier, d.ram_band AS ram_band,
-                   m.model AS model, m.os_version AS os_version
-            FROM perf_seen s LEFT JOIN launch_device d ON d.pid = s.player
-            LEFT JOIN launch_model m ON m.pid = s.player"""
-    )
-
-
 def _merged(findings):
     """One finding per set of identical counts: the most specific group, the rest in `same_as`."""
     findings.sort(
@@ -194,66 +133,6 @@ def _merged(findings):
         key=lambda item: (-(item["rate"] - item["rest"]), SPECIFIC.index(item["dimension"]))
     )
     return merged
-
-
-def _ad_events(storage, connection, source, start, end, filters):
-    """temp.ad_events with what this page counts of the range's ads (player, country, state);
-    one row stands for `events` events: the kept per-player-day rows (event_days.py) or one."""
-    if event_days.scoped(storage, connection, source, start, end, filters, [ads.AD_EVENT]):
-        connection.execute("DROP TABLE IF EXISTS temp.ad_events_key")
-        connection.execute("DROP TABLE IF EXISTS temp.ad_events")
-        connection.execute(
-            "CREATE TEMP TABLE ad_events AS SELECT player, country, state, events"
-            " FROM temp.day_events"
-        )
-        return
-    ads._ad_events(connection, source, start, end, filters)
-    connection.execute("ALTER TABLE ad_events ADD COLUMN events INTEGER DEFAULT 1")
-
-
-def report(storage, game_id, start, end, filters, min_sample=MIN_SAMPLE):
-    """Every dimension's groups with their bad-exit and ad-failure rates, worse ones flagged."""
-    min_sample = max(1, int(min_sample))
-    storage.get_game(game_id)
-    event_days.refreshed(storage, game_id)
-    with storage.connect(storage.game_path(game_id)) as connection:
-        source = insights.read_source(storage, connection)
-        stability._launches(storage, connection, source, start, end, filters)
-        _ad_events(storage, connection, source, start, end, filters)
-        has_launches = bool(connection.execute("SELECT 1 FROM launches LIMIT 1").fetchone())
-        has_ads = bool(
-            connection.execute(
-                "SELECT 1 FROM ad_events WHERE state IN ('Show', 'Failed') LIMIT 1"
-            ).fetchone()
-        )
-        if not has_launches and not has_ads:
-            return ads._absent(
-                "app launches or ad events",
-                "APP_ANALYSIS Launch (with PREV_EXIT_REASON) or AD_ANALYSIS",
-            )
-        _device_table(connection, source)
-        everyone = {
-            "players": connection.execute("SELECT count(*) FROM perf_seen").fetchone()[0],
-            "launches": connection.execute(
-                "SELECT coalesce(sum(events), 0) FROM launches"
-            ).fetchone()[0],
-            "exit_total": connection.execute(
-                "SELECT coalesce(sum(events), 0) FROM launches WHERE reason IS NOT NULL"
-            ).fetchone()[0],
-            "exit_bad": connection.execute(
-                "SELECT coalesce(sum(events), 0) FROM launches"
-                f" WHERE reason IN ({stability.MARKS})",
-                stability.PROBLEM_REASONS,
-            ).fetchone()[0],
-            "ad_total": connection.execute(
-                "SELECT coalesce(sum(events), 0) FROM ad_events WHERE state IN ('Show', 'Failed')"
-            ).fetchone()[0],
-            "ad_bad": connection.execute(
-                "SELECT coalesce(sum(events), 0) FROM ad_events WHERE state='Failed'"
-            ).fetchone()[0],
-        }
-        rows = {name: _dimension_rows(connection, name) for name in DIMENSIONS}
-    return answer(everyone, rows, min_sample)
 
 
 def answer(everyone, groups, min_sample=MIN_SAMPLE):

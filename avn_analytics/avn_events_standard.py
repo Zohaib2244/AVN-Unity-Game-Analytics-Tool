@@ -41,11 +41,6 @@ LEVEL_MAPPINGS = [
 ]
 
 
-def follows_level_shape(event):
-    """A LEVEL_ANALYSIS event as the standard sends it, with a STATE and a LEVEL_NUMBER."""
-    return event.name == LEVEL_EVENT and "STATE" in event.params and "LEVEL_NUMBER" in event.params
-
-
 class StandardError(ValueError):
     """An uploaded file that isn't a standard; the message says what is wrong."""
 
@@ -100,17 +95,6 @@ def check(raw):
     if not events_of(text):
         raise StandardError("No events found: each event needs a heading like `# LEVEL_ANALYSIS`")
     return text.replace("\r\n", "\n")
-
-
-def init(connection):
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS workspace_standard (
-            workspace_id TEXT PRIMARY KEY,
-            text TEXT NOT NULL,
-            uploaded_at TEXT NOT NULL,
-            uploaded_by TEXT NOT NULL
-        )
-    """)
 
 
 def _uploaded(storage, workspace_id):
@@ -173,18 +157,3 @@ def bundle(text):
         archive.writestr(PROMPT, prompt())
         archive.writestr(GUIDE, text)
     return buffer.getvalue()
-
-
-def game_version(connection, recent=5000):
-    """The standard version the game's newest events say they follow (None when they don't).
-
-    Looks at the newest events only, so a big game answers at once and an update shows as soon as
-    the new build sends.
-    """
-    row = connection.execute(
-        """SELECT json_extract(payload, '$.standard_version') FROM
-           (SELECT payload FROM events ORDER BY rowid DESC LIMIT ?)
-           WHERE json_extract(payload, '$.standard_version') IS NOT NULL LIMIT 1""",
-        (recent,),
-    ).fetchone()
-    return int(row[0]) if row and row[0] is not None else None

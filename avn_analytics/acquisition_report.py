@@ -189,7 +189,7 @@ def report(
     group_by=None,
     limit=25,
     *,
-    loader=acquisition._load,
+    loader,
 ):
     """Install sources with installs, retention, value per install by day, cost and return.
     Media-source rows carry their campaigns; campaign rows say their media source."""
@@ -263,7 +263,7 @@ def cohorts(
     campaign=None,
     source=None,
     *,
-    loader=acquisition._load,
+    loader,
 ):
     """Install-day cohorts of one campaign, one media source or every paid install: cost,
     installs both ways, cost per install and the return by day since install; plus revenue and

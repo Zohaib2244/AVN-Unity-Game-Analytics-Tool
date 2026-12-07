@@ -147,8 +147,7 @@ class Chats:
         usage = message.get("usage") or {}
         context = message.get("context") or {}
         row = {
-            key: message.get(key) or ""
-            for key in ("text", "scope", "error", "harness", "model")
+            key: message.get(key) or "" for key in ("text", "scope", "error", "harness", "model")
         }
         row.update(
             {
@@ -177,9 +176,7 @@ class Chats:
     def messages(self, chat_id, with_trace=False):
         records = self.storage.records
         rows = (
-            records.query(
-                "SELECT * FROM nutbot_messages WHERE chat_id = %s ORDER BY id", [chat_id]
-            )
+            records.query("SELECT * FROM nutbot_messages WHERE chat_id = %s ORDER BY id", [chat_id])
             if records.one("nutbot_chats", id=chat_id)
             else []
         )

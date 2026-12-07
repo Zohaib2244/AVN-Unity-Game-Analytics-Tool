@@ -1,8 +1,7 @@
 """Per-player lifetime facts in ClickHouse, as grouped queries over the events.
 
-These are the three kinds of rows `player_lifetime.py` keeps beside the SQLite facts (and that
-`player_reads.py`, the Players chips and the install-source segments read), worked out when asked
-instead of kept:
+Three kinds of per-player rows (read by retention starts, Acquisition, Who stays, Ad impact, the
+Players chips and the install-source segments), worked out when asked instead of kept:
 
 - `summary_sql`: one row per player: first and last client and server time, events, the first
   `first_open` and the first ATTRIBUTION_ANALYSIS Install record (with the envelope and the
@@ -19,18 +18,19 @@ are applied by the readers, as today. "The first" event of a kind is the earlies
 then event ID.
 """
 
-from ..player_lifetime import (
-    AD,
-    AD_PARAMS,
-    AD_STATES,
-    ATTRIBUTION,
-    ATTRIBUTION_PARAMS,
-    FIRST_OPEN,
-    IAP,
-    LEVEL,
-)
 from . import filters
 from .filters import Binder
+
+AD = "AD_ANALYSIS"
+LEVEL = "LEVEL_ANALYSIS"
+IAP = "IAP_ANALYSIS"
+FIRST_OPEN = "first_open"
+ATTRIBUTION = "ATTRIBUTION_ANALYSIS"
+# The parameters of an attribution event worth reading per player (STATE tells "an install record
+# exists"), and of AD_ANALYSIS Show / Revenue events for the Players chips.
+ATTRIBUTION_PARAMS = ("MEDIA_SOURCE", "CAMPAIGN", "CHANNEL", "AD", "SITE_ID", "AF_STATUS", "STATE")
+AD_PARAMS = ("FORMAT", "NETWORK", "CREATIVE_ID")
+AD_STATES = ("Show", "Revenue")
 
 KEY = "(events.client_time, events.event_id)"
 INSTALL_FIELDS = (
@@ -260,7 +260,7 @@ def summary(clickhouse, game_id, players):
 def first_open_cohort_sql(b, game_id, start, end, chosen=None):
     """SQL: (pid, cday, first_time, country, platform, app_version) of the players whose first
     `first_open` under the filters falls in [start, end), with the dimensions of that event: the
-    cohort of Acquisition, Who stays and Ad impact (player_reads.first_open_cohort)."""
+    cohort of Acquisition, Who stays and Ad impact."""
     scope = filters.Scope(b, game_id, start, end, chosen)
     key = KEY
     dimensions = ", ".join(

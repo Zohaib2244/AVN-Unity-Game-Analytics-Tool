@@ -17,8 +17,8 @@ from fastapi import HTTPException
 
 from .ch.per_game_records import dictionary_row
 from .ch.records import game_lock
-from .events import HIDDEN_PARAMS, _simple
-from .insights import SDK_EVENTS
+from .events import _simple
+from .insights import HIDDEN_PARAMS, SDK_EVENTS
 from .models import EventDefinition, ImportFile, ImportOptions, timestamp
 
 FORMAT = "avn-events/1"
@@ -535,9 +535,7 @@ def run(storage, game_id, request, actor, *, state_loader=None):
                 for change in items
                 if options.status == "draft"
             }
-            row = dictionary_row(
-                game_id, name, definition, previous, state["drafts"].get(name, {})
-            )
+            row = dictionary_row(game_id, name, definition, previous, state["drafts"].get(name, {}))
             row["drafts"] = json.dumps(json.loads(row["drafts"]) | drafted)
             changed_rows.append(row)
         records.write("dictionary_imports", [{"game_id": game_id, **batch}])
@@ -611,9 +609,7 @@ def undo(storage, game_id, batch_id):
     records = storage.records
     with game_lock(game_id):
         row = records.one("dictionary_imports", game_id=game_id, id=batch_id)
-        definitions = {
-            item["name"]: item for item in records.rows("dictionary", game_id=game_id)
-        }
+        definitions = {item["name"]: item for item in records.rows("dictionary", game_id=game_id)}
         if row is None:
             raise HTTPException(404, "Import not found")
         if row["undone_at"]:

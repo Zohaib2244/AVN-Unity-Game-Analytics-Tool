@@ -2,12 +2,10 @@
 
 Each module here gives one page's numbers from the `events` table through the shared read layer
 (`ch/filters.py`, `ch/sessions.py`, ...). The Python around the queries only shapes bounded
-results (one row per day, group or listed player); the answer's wording and rounding are the
-SQLite page's own functions, shared, so both paths say the same thing.
-
-A route uses these when `AVN_READS=clickhouse` and a ClickHouse connection is configured
-(`reader`); otherwise it answers from SQLite as before. Reads run as the read-only user with
-the query limits of `ClickHouse.read`.
+results (one row per day, group or listed player); the answer's wording and rounding come from
+the `*_answer` functions of the matching top-level module (ads.py, events.py, ...), so the page,
+NutBot and MCP say the same thing. Reads run as the read-only user with the query limits of
+`ClickHouse.read`.
 
 Exact reads. A duplicate event (two identical SDK retries racing past the ingest ID check) is
 visible until a background merge removes it. Pages that count events of a date range read with
@@ -16,13 +14,6 @@ history totals that are polled or shown on every visit (the Games list totals, t
 read without it: reading every event's sorting key for each request would cost far more than a
 duplicate that lives until the next merge (docs/clickhouse/DIFFERENCES.md).
 """
-
-
-def reader(settings, clickhouse):
-    """The ClickHouse connection a ported page reads from, or None to answer from SQLite."""
-    if settings.reads == "clickhouse" and clickhouse is not None:
-        return clickhouse
-    return None
 
 
 class _Exact:

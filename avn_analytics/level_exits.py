@@ -12,8 +12,7 @@ who never returns never delivers them, and all we can say is the last thing we h
 
 import re
 
-from . import readbudget
-from .analytics import seconds_of_us
+from .micros import seconds_of_us
 from .stories import NUMBER_TYPES, _words, param_text
 
 SDK_EVENTS = {"session_start", "session_end", "first_open"}
@@ -43,17 +42,17 @@ def _ad(params):
 
 def _in_order(pairs):
     """seq order when every event has one (it can settle a timestamp tie), else as read."""
-    numbered = all(isinstance(row["seq"], NUMBER_TYPES) for row, _ in readbudget.ticked(pairs))
+    numbered = all(isinstance(row["seq"], NUMBER_TYPES) for row, _ in pairs)
     return sorted(pairs, key=lambda pair: pair[0]["seq"]) if numbered else pairs
 
 
 def _last_in_order(pairs):
     """_in_order(pairs)[-1][0] without sorting: the last of the highest seq (a stable sort keeps
     equal seqs in reading order), else the last read."""
-    if not all(isinstance(row["seq"], NUMBER_TYPES) for row, _ in readbudget.ticked(pairs)):
+    if not all(isinstance(row["seq"], NUMBER_TYPES) for row, _ in pairs):
         return pairs[-1][0]
     last = pairs[0][0]
-    for row, _ in readbudget.ticked(pairs):
+    for row, _ in pairs:
         if row["seq"] >= last["seq"]:
             last = row
     return last
@@ -72,7 +71,7 @@ def _background_cause(row, params):
 def _ad_closings(content, reader):
     """Ad -> position of its Closed or Failed: matched by AD_ID, else by format."""
     closed = {}
-    for position, (row, _) in enumerate(readbudget.ticked(content)):
+    for position, (row, _) in enumerate(content):
         if row["name"] != "AD_ANALYSIS":
             continue
         params = reader.params(row["params"])
@@ -131,9 +130,7 @@ def _action_reason(row, info, params, reader):
 
 def where_they_left(rows, reader):
     """The ending of one session's (row, level info) pairs, as words after "Left" or "Last seen"."""
-    content = _in_order(
-        [pair for pair in readbudget.ticked(rows) if pair[0]["name"] not in SDK_EVENTS]
-    )
+    content = _in_order([pair for pair in rows if pair[0]["name"] not in SDK_EVENTS])
     if not content:
         return IN_LEVEL
     last = content[-1][0]
@@ -141,11 +138,11 @@ def where_they_left(rows, reader):
     if cause == "Purchase":
         return "during a purchase"
     if cause == "Ad":
-        ads = [row for row, _ in readbudget.ticked(content) if row["name"] == "AD_ANALYSIS"]
+        ads = [row for row, _ in content if row["name"] == "AD_ANALYSIS"]
         return f"during {_ad(reader.params(ads[-1]['params']))}" if ads else "during an ad"
     closed = None  # read only when an ad is reached: most endings are decided before one
     passed_start = False
-    for position in readbudget.ticked(range(len(content) - 1, -1, -1)):
+    for position in range(len(content) - 1, -1, -1):
         row, info = content[position]
         if info and info[0] in ("started", "restarted"):
             passed_start = True

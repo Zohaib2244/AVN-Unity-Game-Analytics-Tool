@@ -16,7 +16,7 @@ terms (MIN_EXCESS) and relative terms (MIN_RATIO). The answer says this as a sen
 from math import sqrt
 from statistics import median
 
-from . import insights, level_attempts
+from . import level_attempts
 
 WINDOW = 3
 MIN_ATTEMPTS = 30
@@ -96,39 +96,6 @@ def flag(levels, window=WINDOW, min_excess=MIN_EXCESS, min_ratio=MIN_RATIO):
             found.append({**row, "reasons": reasons, "score": max(r["excess"] for r in reasons)})
     found.sort(key=lambda row: (-row["score"], row["level"]))
     return found
-
-
-def find(storage, game_id, start, end, filters, min_attempts=MIN_ATTEMPTS, limit=MAX_SHOWN):
-    """Levels that are much harder, or lose many more players, than the levels around them."""
-    min_attempts = max(1, int(min_attempts))
-    limit = max(1, min(int(limit), MAX_SHOWN))
-    storage.get_game(game_id)
-    with storage.connect(storage.game_path(game_id)) as connection:
-        source = insights.read_source(storage, connection)
-        missing = level_attempts._build(connection, source, start, end, filters)
-        if missing:
-            return missing
-        rows = [
-            dict(row)
-            for row in connection.execute(
-                """SELECT level_number AS level, count(*) AS attempts,
-                          count(DISTINCT player) AS players,
-                          count(*) FILTER (WHERE result='Completed') AS completed,
-                          count(*) FILTER (WHERE result='Failed') AS failed
-                   FROM attempts WHERE level_number IS NOT NULL
-                   GROUP BY level_number ORDER BY level_number"""
-            )
-        ]
-        stopped = {
-            row["level"]: row["players"]
-            for row in connection.execute(
-                """SELECT furthest AS level, count(*) AS players FROM (
-                       SELECT player, max(level_number) AS furthest FROM attempts
-                       WHERE level_number IS NOT NULL GROUP BY player)
-                   GROUP BY furthest"""
-            )
-        }
-    return answer(rows, stopped, min_attempts, limit)
 
 
 def answer(rows, stopped, min_attempts, limit):

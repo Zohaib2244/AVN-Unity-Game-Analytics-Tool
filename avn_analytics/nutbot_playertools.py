@@ -2,15 +2,14 @@
 counting.py)."""
 
 from . import churn_risk, counting, level_attempts, level_difficulty, player_tools, separators
-from .nutbot_base import RANGE_PROPS, STEP_SCHEMA, ToolError, _tool
-from .segments import SEGMENT_SCHEMA, SegmentedTools
+from .ch import tool_reads
 from .ch.pages import churn as ch_churn
 from .ch.pages import counting as ch_counting
 from .ch.pages import levels_difficulty as ch_levels_difficulty
 from .ch.pages import player as ch_player
 from .ch.pages import separators as ch_separators
-from .ch.tool_reads import level_attempts
-from .ch.tool_reads import level_designs
+from .nutbot_base import RANGE_PROPS, STEP_SCHEMA, ToolError, _tool
+from .segments import SEGMENT_SCHEMA, SegmentedTools
 
 PLAYER_ONLY_RANGE = {key: RANGE_PROPS[key] for key in ("start", "end")}
 PLAYER = {
@@ -231,7 +230,7 @@ class PlayerTools(SegmentedTools):
         level = _need(args, "level", "the level number.")
         start, end = self._range(run, args)
         return self._read(
-            level_attempts,
+            tool_reads.level_attempts,
             self.storage,
             game_id,
             start,
@@ -245,7 +244,7 @@ class PlayerTools(SegmentedTools):
     def tool_get_level_designs(self, run, game_id, args):
         start, end = self._range(run, args)
         return self._read(
-            level_designs,
+            tool_reads.level_designs,
             self.storage,
             game_id,
             start,

@@ -48,13 +48,6 @@ def _name_taken(rows, row):
     )
 
 
-def _capacity(connection):
-    count = connection.execute(
-        "SELECT count(*) FROM player_group_library WHERE deleted_at IS NULL"
-    ).fetchone()[0]
-    _check_capacity(count)
-
-
 def save(storage, game_id, item_id, definition):
     storage.get_game(game_id)
     updated = timestamp()

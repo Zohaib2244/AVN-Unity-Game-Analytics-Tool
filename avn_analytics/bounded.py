@@ -10,8 +10,6 @@ Only the tool layer (nutbot.py `_answer_tool`, which MCP shares) calls `answer`.
 stated random sample of players some tools list (`sample_listing`).
 """
 
-import zlib
-
 from . import usage
 
 # Tools that always read ordered events across many players.
@@ -63,12 +61,6 @@ def answer(call, args):
 # ---- a stated sample of players
 
 HASH_SPACE = 2**32
-
-
-def player_hash(player):
-    """A fixed number in [0, 2**32) for a player id: the same on every server and in every
-    process (Python's own hash() changes per process)."""
-    return zlib.crc32(str(player).encode())
 
 
 def sample_threshold(total, wanted):

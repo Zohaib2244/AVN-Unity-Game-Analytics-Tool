@@ -185,10 +185,6 @@ class GameUpdate(StrictModel):
     archived: bool | None = None
 
 
-class RetentionOverride(StrictModel):
-    days: Annotated[int, Field(strict=True, ge=0, le=36500)] | None
-
-
 class KeyCreate(StrictModel):
     label: Annotated[str, Field(min_length=1, max_length=128)] = "default"
 

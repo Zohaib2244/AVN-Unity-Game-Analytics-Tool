@@ -913,27 +913,19 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     @admin_api.get("/v1/games/{game_id}/mappings/status")
     def get_mapping_status(game_id: UUID):
         # Not cached: Event setup uses it to tell whether the events someone just sent have arrived.
-        return on_ch(
-            ch_mappings_status.mapping_status, str(game_id)
-        )()
+        return on_ch(ch_mappings_status.mapping_status, str(game_id))()
 
     @admin_api.post("/v1/games/{game_id}/mappings/preview")
     def preview_mapping(game_id: UUID, body: MappingPreview):
-        return on_ch(
-            ch_dictionary.preview, str(game_id), body.event, body.rule.model_dump()
-        )()
+        return on_ch(ch_dictionary.preview, str(game_id), body.event, body.rule.model_dump())()
 
     @admin_api.post("/v1/games/{game_id}/dictionary/import/prepare")
     def prepare_dictionary_import(game_id: UUID, body: ImportPrepare):
-        return on_ch(
-            ch_dictionary.prepare, str(game_id), body.options
-        )()
+        return on_ch(ch_dictionary.prepare, str(game_id), body.options)()
 
     @admin_api.post("/v1/games/{game_id}/dictionary/import")
     def dictionary_import_run(game_id: UUID, body: ImportRequest, principal: Current):
-        result = on_ch(
-            ch_dictionary.run, str(game_id), body, principal
-        )()
+        result = on_ch(ch_dictionary.run, str(game_id), body, principal)()
         if result["applied"]:
             accounts.audit(
                 principal,
@@ -1003,11 +995,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         """Which standard version the game's newest events follow, and the workspace's."""
         storage.get_game(str(game_id))
         workspace_id = accounts.workspace_of_game(str(game_id))
-        if ch_reads() is not None:
-            sent = ch_setup.game_version(ch_reads(), storage, str(game_id))
-        else:
-            with storage.connect(storage.game_path(str(game_id))) as connection:
-                sent = avn_events_standard.game_version(connection)
+        sent = ch_setup.game_version(ch_reads(), storage, str(game_id))
         current = avn_events_standard.version_of(
             avn_events_standard.text_for(storage, workspace_id)
         )
@@ -1132,10 +1120,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         basis: Literal["server_ts", "client_ts"] = "server_ts",
     ):
         start, end = bounds(period, selected_date, end_date)
-        clickhouse = ch_reads()
-        if clickhouse is not None:
-            return ch_health.health(clickhouse, storage, str(game_id), start, end, basis, chosen)
-        return storage.health(str(game_id), start, end, basis, chosen)
+        return ch_health.health(ch_reads(), storage, str(game_id), start, end, basis, chosen)
 
     @admin_api.get("/v1/games/{game_id}/health/live")
     def game_ingest_meter(game_id: UUID):
@@ -1199,9 +1184,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     ):
         days = day_range(start, end, tz_offset)
 
-        menus = on_ch(
-            ch_facets.facets_with_builds, str(game_id), *days
-        )
+        menus = on_ch(ch_facets.facets_with_builds, str(game_id), *days)
         return cached(game_id, "facets", days, menus)
 
     @admin_api.get("/v1/games/{game_id}/insights/summary")
@@ -1217,9 +1200,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "summary",
             (days, chosen, tz_offset),
-            on_ch(
-                ch_summary.summary, str(game_id), *days, chosen, tz_offset
-            ),
+            on_ch(ch_summary.summary, str(game_id), *days, chosen, tz_offset),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/sessions")
@@ -1235,9 +1216,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "sessions",
             (days, chosen, tz_offset),
-            on_ch(
-                ch_sessions.report, str(game_id), *days, chosen, tz_offset
-            ),
+            on_ch(ch_sessions.report, str(game_id), *days, chosen, tz_offset),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/retention")
@@ -1253,9 +1232,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "retention",
             (days, chosen, tz_offset),
-            on_ch(
-                ch_retention.retention, str(game_id), *days, chosen, tz_offset
-            ),
+            on_ch(ch_retention.retention, str(game_id), *days, chosen, tz_offset),
         )
 
     # ─── Ads and Acquisition pages (ads.py, acquisition_report.py, costs.py) ───
@@ -1309,9 +1286,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "ad-states",
             (days, chosen, player),
-            on_ch(
-                ch_ads.states, str(game_id), *days, chosen, player or None
-            ),
+            on_ch(ch_ads.states, str(game_id), *days, chosen, player or None),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/ads/failures")
@@ -1328,9 +1303,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "ad-failures",
             (days, chosen, player),
-            on_ch(
-                ch_ads.failures, str(game_id), *days, chosen, player or None
-            ),
+            on_ch(ch_ads.failures, str(game_id), *days, chosen, player or None),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/ads/failure")
@@ -1444,9 +1417,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "performance",
             (days, chosen),
-            on_ch(
-                ch_performance.report, str(game_id), *days, chosen
-            ),
+            on_ch(ch_performance.report, str(game_id), *days, chosen),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/churn-risk")
@@ -1469,9 +1440,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         principal: Current,
         state: Literal["any", "slipping", "gone"] = "any",
     ):
-        result = on_ch(
-            ch_churn.at_risk, str(game_id), state, everything=True
-        )()
+        result = on_ch(ch_churn.at_risk, str(game_id), state, everything=True)()
         if not result["available"]:
             raise HTTPException(404, result["note"])
         accounts.audit(principal, "export.download", str(game_id), f"churn risk ({state})")
@@ -1654,9 +1623,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "journey_players",
             (days, body),
-            on_ch(
-                ch_journeys.journey_players, str(game_id), *days, body
-            ),
+            on_ch(ch_journeys.journey_players, str(game_id), *days, body),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/story")
@@ -1693,9 +1660,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         player: Annotated[str, Query(min_length=1, max_length=128)],
     ):
         try:
-            return on_ch(
-                ch_device_specs.for_player, str(game_id), player
-            )()
+            return on_ch(ch_device_specs.for_player, str(game_id), player)()
         except device_specs.DeviceSpecsNotFound as error:
             raise HTTPException(404, str(error)) from error
         except device_specs.DeviceSpecsUnavailable as error:
@@ -1714,9 +1679,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "events",
             (days, chosen, tz_offset),
-            on_ch(
-                ch_events.overview, str(game_id), *days, chosen, tz_offset
-            ),
+            on_ch(ch_events.overview, str(game_id), *days, chosen, tz_offset),
         )
 
     @admin_api.post("/v1/games/{game_id}/insights/events/activity")
@@ -1749,9 +1712,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "event_detail",
             (name, days, chosen, tz_offset),
-            on_ch(
-                ch_events.detail, str(game_id), name, *days, chosen, tz_offset
-            ),
+            on_ch(ch_events.detail, str(game_id), name, *days, chosen, tz_offset),
         )
 
     @admin_api.post("/v1/games/{game_id}/insights/player-groups")
@@ -1952,9 +1913,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "player-group-counts",
             (days, chosen, items),
-            on_ch(
-                ch_players_chips.counts, str(game_id), *days, chosen, items
-            ),
+            on_ch(ch_players_chips.counts, str(game_id), *days, chosen, items),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/journey")

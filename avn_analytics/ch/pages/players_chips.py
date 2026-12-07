@@ -107,13 +107,8 @@ def resolved(clickhouse, storage, game_id, chips):
         game_id,
         player_chips.conditions(chips),
         members=partial(churn.members, clickhouse, storage, game_id),
-        cost_values=lambda: storage.scans.get(
-            storage,
-            game_id,
-            ("ch-player-cost-values",),
-            lambda: player_chips._cost_values(
-                storage, game_id, loader=partial(acquisition.load, clickhouse)
-            ),
+        cost_values=lambda: player_chips._cost_values(
+            storage, game_id, loader=partial(acquisition.load, clickhouse)
         ),
     )
 

@@ -4,13 +4,13 @@ See ads.py (impact), stability.py and systems.py. Every read goes through `insig
 five honour `segment`; so does get_where_it_breaks (segment_performance.py).
 """
 
-from . import ads, segment_performance, stability, systems
-from .nutbot_base import RANGE_PROPS, _tool
-from .segments import SEGMENT_SCHEMA, SegmentedTools
+from . import segment_performance, stability, systems
 from .ch.pages import ads as ch_ads
 from .ch.pages import performance as ch_performance
 from .ch.pages import stability as ch_stability
 from .ch.pages import systems as ch_systems
+from .nutbot_base import RANGE_PROPS, _tool
+from .segments import SEGMENT_SCHEMA, SegmentedTools
 
 LIMIT = {
     "type": "integer",
@@ -143,7 +143,12 @@ class SystemTools(SegmentedTools):
     def tool_get_onboarding(self, run, game_id, args):
         start, end = self._range(run, args)
         return self._read(
-            ch_systems.onboarding, self.storage, game_id, start, end, self._segment_filters(run, args)
+            ch_systems.onboarding,
+            self.storage,
+            game_id,
+            start,
+            end,
+            self._segment_filters(run, args),
         )
 
     def tool_get_store(self, run, game_id, args):
