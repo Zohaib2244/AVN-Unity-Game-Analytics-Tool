@@ -600,6 +600,7 @@ Environment variables (see `.env.example`):
 | `AVN_CLICKHOUSE_READ_USER` | `avn_read` | ClickHouse read-only user |
 | `AVN_CLICKHOUSE_READ_PASSWORD` | Empty | Password for the ClickHouse reader. Required by the bundled service |
 | `AVN_CLICKHOUSE_DATABASE` | `avn_analytics` | Database the application creates and migrates on startup |
+| `AVN_CLICKHOUSE_BIN` | `~/.cache/avn-analytics/clickhouse-26.9.19.9/clickhouse` | Local setup and test binary path. The default follows `XDG_CACHE_HOME` when set |
 | `AVN_QUERY_SECONDS` | `120` | Positive per-query time limit for ClickHouse reads, in seconds |
 | `AVN_QUERY_MEMORY` | `1073741824` | Positive per-query memory limit for ClickHouse reads, in bytes |
 | `AVN_REQUESTS_PER_MINUTE` | `120` | Per-key rate limit |
