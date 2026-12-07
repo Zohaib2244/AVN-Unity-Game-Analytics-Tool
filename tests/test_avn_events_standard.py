@@ -149,7 +149,14 @@ def test_level_mappings_the_team_made_or_removed_are_left_alone(tmp_path):
             send(ingest, mapped, [level("Started")])
             fresh = register(admin, "com.avn.fresh")
             send(ingest, fresh, [level("Started")])
-            admin.delete(f"/v1/games/{fresh['id']}/dictionary/LEVEL_ANALYSIS", headers=AUTH)
+            # Standard mappings are installed on the first admin dictionary open.
+            admin.get(f"/v1/games/{fresh['id']}/dictionary", headers=AUTH)
+            assert (
+                admin.delete(
+                    f"/v1/games/{fresh['id']}/dictionary/LEVEL_ANALYSIS", headers=AUTH
+                ).status_code
+                == 204
+            )
     with TestClient(create_app(settings, admin=True)) as admin:  # a restarted server
         with TestClient(create_app(settings)) as ingest:
             send(ingest, fresh, [level("Completed")])

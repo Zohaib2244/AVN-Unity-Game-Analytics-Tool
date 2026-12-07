@@ -10,8 +10,10 @@ from fastapi.testclient import TestClient
 from test_acquisition import at, installed, paid
 from test_backend import AUTH, TOKEN, register, send
 
-from avn_analytics import acquisition_report, ads, costs
+from avn_analytics import acquisition_report, costs
 from avn_analytics.api import create_app
+from avn_analytics.ch.pages import acquisition as ch_acquisition
+from avn_analytics.ch.pages import ads as ch_ads
 from avn_analytics.config import Settings
 from avn_analytics.exports import period_bounds
 from avn_analytics.models import Filters
@@ -144,16 +146,24 @@ def test_seen_share_is_against_installs_on_avn_builds_but_cost_per_install_is_no
     admin.put(
         f"/v1/games/{game['id']}/cost-settings", headers=AUTH, json={"first_sdk_version": "0.0.9"}
     )
-    data = acquisition_report.report(
-        storage, game["id"], START, END, Filters().model_dump(), FIRST, LAST
+    data = ch_acquisition.report(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump(), FIRST, LAST
     )
     c1 = by(data["rows"])["C1"]
     assert c1["installs"] == 2 and c1["service_installs"] == 4 and c1["sdk_installs"] == 3
     assert c1["seen_share"] == round(2 / 3, 4) and c1["seen_share_all"] == 0.5
     assert c1["cost_per_install"] == 2.5  # $10 bought all 4 installs
     assert data["all_paid"]["sdk_installs"] == 5 and data["all_paid"]["service_installs"] == 6
-    cohort = acquisition_report.cohorts(
-        storage, game["id"], START, END, Filters().model_dump(), FIRST, LAST, "C1"
+    cohort = ch_acquisition.cohorts(
+        storage.clickhouse,
+        storage,
+        game["id"],
+        START,
+        END,
+        Filters().model_dump(),
+        FIRST,
+        LAST,
+        "C1",
     )
     day = cohort["days"][0]
     assert day["sdk_installs"] == 3 and day["seen_share"] == round(2 / 3, 4)
@@ -168,8 +178,8 @@ def test_a_day_the_endpoint_sent_no_versions_for_falls_back_to_every_install(gam
     monkeypatch.setattr(
         costs, "fetch", lambda url, app_id, first, last: (list(COST_ROWS), VERSION_ROWS[:3])
     )
-    data = acquisition_report.report(
-        storage, game["id"], START, END, Filters().model_dump(), FIRST, LAST
+    data = ch_acquisition.report(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump(), FIRST, LAST
     )
     rows = by(data["rows"])
     assert rows["C1"]["sdk_installs"] == 3
@@ -214,8 +224,8 @@ def test_without_an_endpoint_or_an_ios_store_id_cost_is_off(tmp_path):
 
 def test_return_divides_value_per_player_seen_by_the_services_cost_per_install(game):
     _, game, storage, _ = game
-    data = acquisition_report.report(
-        storage, game["id"], START, END, Filters().model_dump(), FIRST, LAST
+    data = ch_acquisition.report(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump(), FIRST, LAST
     )
     assert data["cost"]["state"] == "ok"
     assert data["updated_players_left_out"] == 1  # u6 updated; its $5 never counts
@@ -236,8 +246,16 @@ def test_return_divides_value_per_player_seen_by_the_services_cost_per_install(g
 
 def test_cohorts_give_each_install_day_and_revenue_by_calendar_day(game):
     _, game, storage, _ = game
-    data = acquisition_report.cohorts(
-        storage, game["id"], START, END, Filters().model_dump(), FIRST, LAST, "C1"
+    data = ch_acquisition.cohorts(
+        storage.clickhouse,
+        storage,
+        game["id"],
+        START,
+        END,
+        Filters().model_dump(),
+        FIRST,
+        LAST,
+        "C1",
     )
     days = {row["day"]: row for row in data["days"]}
     assert list(days) == ["2026-10-01"]
@@ -254,16 +272,32 @@ def test_cohorts_give_each_install_day_and_revenue_by_calendar_day(game):
         {"source": "unityads_int", "campaign": "C2"},
     ]
     assert data["sources"] == ["unityads_int"]
-    newest = acquisition_report.cohorts(
-        storage, game["id"], START, END, Filters().model_dump(), FIRST, LAST, "C2"
+    newest = ch_acquisition.cohorts(
+        storage.clickhouse,
+        storage,
+        game["id"],
+        START,
+        END,
+        Filters().model_dump(),
+        FIRST,
+        LAST,
+        "C2",
     )
     assert newest["days"][0]["final"] is False  # the service's newest days may still grow
 
 
 def test_media_sources_carry_their_campaigns_and_organic_stands_apart(game):
     _, game, storage, _ = game
-    data = acquisition_report.report(
-        storage, game["id"], START, END, Filters().model_dump(), FIRST, LAST, "media_source"
+    data = ch_acquisition.report(
+        storage.clickhouse,
+        storage,
+        game["id"],
+        START,
+        END,
+        Filters().model_dump(),
+        FIRST,
+        LAST,
+        "media_source",
     )
     rows = by(data["rows"])
     assert set(rows) == {"unityads_int", "Organic", "No install record"}
@@ -275,8 +309,16 @@ def test_media_sources_carry_their_campaigns_and_organic_stands_apart(game):
     assert children["C1"]["cost"] == 10.0 and children["C1"]["installs"] == 2
     assert children["C2"]["cost"] == 6.0 and children["C2"]["installs"] == 1
     assert rows["Organic"]["campaigns"] == [] and rows["No install record"]["campaigns"] == []
-    flat = acquisition_report.report(
-        storage, game["id"], START, END, Filters().model_dump(), FIRST, LAST, "campaign"
+    flat = ch_acquisition.report(
+        storage.clickhouse,
+        storage,
+        game["id"],
+        START,
+        END,
+        Filters().model_dump(),
+        FIRST,
+        LAST,
+        "campaign",
     )
     assert by(flat["rows"])["C1"]["source"] == "unityads_int"
 
@@ -304,14 +346,14 @@ def test_one_campaign_name_on_two_media_sources_stays_two_campaigns():
 def test_cohorts_of_one_media_source_or_one_of_its_campaigns(game):
     _, game, storage, _ = game
     args = (storage, game["id"], START, END, Filters().model_dump(), FIRST, LAST)
-    whole = acquisition_report.cohorts(*args, "All paid", "unityads_int")
+    whole = ch_acquisition.cohorts(args[0].clickhouse, *args, "All paid", "unityads_int")
     assert whole["source"] == "unityads_int"
     assert sum(row["installs"] for row in whole["days"]) == 3
     assert sum(row["cost"] for row in whole["days"]) == 16.0
-    one = acquisition_report.cohorts(*args, "C1", "unityads_int")
+    one = ch_acquisition.cohorts(args[0].clickhouse, *args, "C1", "unityads_int")
     assert sum(row["installs"] for row in one["days"]) == 2
     assert sum(row["cost"] for row in one["days"]) == 10.0
-    elsewhere = acquisition_report.cohorts(*args, "C1", "applovin_int")
+    elsewhere = ch_acquisition.cohorts(args[0].clickhouse, *args, "C1", "applovin_int")
     assert sum(row["installs"] for row in elsewhere["days"]) == 0
     assert all(not row["cost"] for row in elsewhere["days"])
 
@@ -356,8 +398,15 @@ def test_the_install_source_filter_narrows_the_ad_pages(game):
 
 def test_revenue_splits_each_group_once_more(game):
     _, game, storage, _ = game
-    data = ads.revenue(
-        storage, game["id"], START, END, Filters().model_dump(), "network", then_by="format"
+    data = ch_ads.revenue(
+        storage.clickhouse,
+        storage,
+        game["id"],
+        START,
+        END,
+        Filters().model_dump(),
+        "network",
+        then_by="format",
     )
     applovin = by(data["groups"])["AppLovin"]
     assert data["then_values"] == ["Interstitial"]
@@ -383,8 +432,13 @@ def test_creatives_players_leave_on_are_judged_against_the_usual_share(tmp_path)
         with TestClient(create_app(settings)) as ingest:
             for chunk in range(0, len(sent), 200):
                 assert send(ingest, game, sent[chunk : chunk + 200]).status_code == 200
-        data = ads.creatives(
-            admin.app.state.storage, game["id"], START, END, Filters().model_dump()
+        data = ch_ads.creatives(
+            admin.app.state.storage.clickhouse,
+            admin.app.state.storage,
+            game["id"],
+            START,
+            END,
+            Filters().model_dump(),
         )
     assert data["usual_share"] == 0.5 and data["creatives_judged"] == 2
     rows = {row["creative"]: row for row in data["rows"]}
@@ -407,7 +461,14 @@ def test_delivery_reports_load_times_only_where_the_plugin_sends_them(tmp_path):
         game = register(admin)
         with TestClient(create_app(settings)) as ingest:
             assert send(ingest, game, loads).status_code == 200
-        data = ads.delivery(admin.app.state.storage, game["id"], START, END, Filters().model_dump())
+        data = ch_ads.delivery(
+            admin.app.state.storage.clickhouse,
+            admin.app.state.storage,
+            game["id"],
+            START,
+            END,
+            Filters().model_dump(),
+        )
     assert data["load_times_sent"] is True
     assert data["load_times"]["Interstitial"]["median_ms"] == 300
     assert data["load_failures"][0]["error"] == "NoFill"

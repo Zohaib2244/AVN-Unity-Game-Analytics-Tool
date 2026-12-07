@@ -353,7 +353,9 @@ def main():
     from ch_server import _APP_PASSWORD, _READ_PASSWORD, local_server
 
     with tempfile.TemporaryDirectory(prefix="nutbot-questions-") as folder, ExitStack() as stack:
-        url, _ = stack.enter_context(local_server(Path(folder) / "clickhouse"))
+        url, _ = stack.enter_context(
+            local_server(Path(folder) / "clickhouse", query_memory=1024**3)
+        )
         configured = Settings(
             data_dir=Path(folder),
             clickhouse_url=url,
@@ -366,6 +368,7 @@ def main():
             Path(folder), arguments.events, clickhouse=connection
         )
         bot = NutBot(settings, storage, accounts)
+        bot.clickhouse = connection
         end = (ANCHOR + timedelta(days=1)).date()
         start = end - timedelta(days=DAYS + 1)
         run = Run(

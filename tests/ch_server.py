@@ -18,7 +18,7 @@ _QUERY_MEMORY = 256 * 1024**2
 
 
 @contextmanager
-def local_server(root):
+def local_server(root, *, query_memory=_QUERY_MEMORY):
     default_cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     binary = Path(
         os.environ.get("AVN_CLICKHOUSE_BIN")
@@ -86,7 +86,7 @@ def local_server(root):
                 "AVN_CLICKHOUSE_PASSWORD": _APP_PASSWORD,
                 "AVN_CLICKHOUSE_READ_PASSWORD": _READ_PASSWORD,
                 "AVN_QUERY_SECONDS": "120",
-                "AVN_QUERY_MEMORY": str(_QUERY_MEMORY),
+                "AVN_QUERY_MEMORY": str(query_memory),
             },
         )
         try:
