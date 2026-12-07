@@ -393,8 +393,6 @@ on the synthetic games are frozen as plain fixtures.
 
 ## 7. Open decisions for the owner
 
-1. **Raw event retention.** Recommended: keep every raw event (no 45-day limit, no archive) since
-   compressed columns make it affordable; revisit only if phase 3 shows the size is a problem.
-   Alternative: a ClickHouse `TTL` that drops events older than N days.
-2. **When to start**, and whether the small `perf/page-speed` fix (Games list anonymous count) ships
-   first; it helps until cutover.
+1. ~~Raw event retention~~ **Decided (owner, 2026-12-07): keep every raw event.** No 45-day
+   limit, no archive, no ClickHouse `TTL` on `events`.
+2. ~~When to start~~ **Decided: now.** The Games-list anonymous-count fix shipped first (v0.1.67).
