@@ -184,3 +184,25 @@ def test_dual_write_retry_uses_original_receipt(clickhouse, clickhouse_settings,
         "1850-01-01T00:00:00.000000+00:00",
     )
     assert json.loads(stored[3]) == full_event(sqlite_rows(app, game)[0])
+
+
+def test_legacy_numbers_in_envelope_text_fields_are_kept_as_text():
+    """Rows stored before the API checked types may hold a number where text is expected; the
+    backfill maps them with row_for, which must not hand the client a number for a text column."""
+    envelope = {
+        "event_id": "00000000-0000-4000-8000-000000000001",
+        "name": "level_start",
+        "params": {"level": 3},
+        "client_ts": "2026-01-02T03:04:05.000000+00:00",
+        "server_ts": "2026-01-02T03:04:06.000000+00:00",
+        "device_id": 42,
+        "session_id": 7,
+        "app_version": 7,
+        "build": 101,
+        "platform": "android",
+        "environment": None,
+    }
+    row = events.row_for(envelope, "11111111-1111-4111-8111-111111111111")
+    assert (row.device_id, row.session_id, row.app_version, row.build) == ("42", "7", "7", "101")
+    assert row.platform == "android" and row.environment is None
+    assert row.params == {"level": "3"}

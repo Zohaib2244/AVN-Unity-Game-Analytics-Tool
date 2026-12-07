@@ -1,7 +1,7 @@
 """Map stored envelopes to ClickHouse and insert only new event IDs."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
 from threading import Lock
@@ -52,6 +52,14 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
 
 
+def _text(value):
+    """Envelope text as sent. Rows stored before the API checked types may hold a number where
+    text is expected now (`"app_version": 7`); it is kept as its JSON text."""
+    if value is None or isinstance(value, str):
+        return value
+    return _json(value)
+
+
 def client_stamp(event: dict, parsed: datetime | None) -> tuple[int, str | None]:
     if parsed is not None and 1900 <= parsed.year <= 2299:
         return _micros(parsed), None
@@ -68,16 +76,16 @@ def row_for(event: dict, game_id: str, client_time: datetime | None = None) -> E
         name=event["name"],
         client_time=client_us,
         server_time=_micros(datetime.fromisoformat(event["server_ts"])),
-        user_id=event.get("user_id"),
-        device_id=event.get("device_id"),
-        session_id=event.get("session_id") or "",
-        app_version=event.get("app_version") or "",
-        build=event.get("build") or "",
-        platform=event.get("platform") or "",
-        environment=event.get("environment"),
-        country=event.get("country"),
-        delivery=event.get("delivery"),
-        standard=event.get("standard"),
+        user_id=_text(event.get("user_id")),
+        device_id=_text(event.get("device_id")),
+        session_id=_text(event.get("session_id")) or "",
+        app_version=_text(event.get("app_version")) or "",
+        build=_text(event.get("build")) or "",
+        platform=_text(event.get("platform")) or "",
+        environment=_text(event.get("environment")),
+        country=_text(event.get("country")),
+        delivery=_text(event.get("delivery")),
+        standard=_text(event.get("standard")),
         standard_version=event.get("standard_version"),
         params={
             key: value if isinstance(value, str) else _json(value)
@@ -91,13 +99,13 @@ def row_for(event: dict, game_id: str, client_time: datetime | None = None) -> E
 def client_times(clickhouse: ClickHouse, events: Sequence[dict]) -> dict[str, datetime | None]:
     times = {event["client_ts"]: _iso_time(event["client_ts"]) for event in events}
     irregular = [value for value, moment in times.items() if moment is None]
-    if irregular:
+    for part in _slices(irregular):
         # Normal ingest is already normalized to ISO. For legacy text use ClickHouse's parser.
         parsed = clickhouse.read(
             """SELECT value,
                       toUnixTimestamp64Micro(parseDateTime64BestEffortOrNull(value, 6, 'UTC'))
                FROM (SELECT arrayJoin({times:Array(String)}) AS value)""",
-            {"times": irregular},
+            {"times": list(part)},
         ).result_rows
         times.update(
             (value, _EPOCH + timedelta(microseconds=micros) if micros is not None else None)
@@ -112,6 +120,16 @@ def client_datetime(client_time: int) -> datetime:
 
 def client_day(client_time: int) -> date:
     return client_datetime(client_time).date()
+
+
+# Query parameters travel as HTTP form fields, which ClickHouse caps (http_max_field_value_size,
+# 128 KiB by default). Lists of IDs or times are sent in slices that stay well below it.
+PARAMETER_SLICE = 1_000
+
+
+def _slices(values: Sequence) -> Iterator[Sequence]:
+    for start in range(0, len(values), PARAMETER_SLICE):
+        yield values[start : start + PARAMETER_SLICE]
 
 
 def _new_rows(clickhouse: ClickHouse, game_id: str, rows: Sequence[EventRow]) -> list[EventRow]:
@@ -129,20 +147,18 @@ def _new_rows(clickhouse: ClickHouse, game_id: str, rows: Sequence[EventRow]) ->
     sql = """SELECT DISTINCT event_id FROM events
              WHERE game_id = {game:UUID} AND event_id IN {ids:Array(String)}"""
     known = set()
-    if regular:
+    for ids in _slices(regular):
         known.update(
             event_id
             for (event_id,) in clickhouse.read(
                 sql + " AND event_date IN {days:Array(Date)}",
-                {"game": game_id, "ids": regular, "days": sorted(days)},
+                {"game": game_id, "ids": list(ids), "days": sorted(days)},
             ).result_rows
         )
-    if exceptional:
+    for ids in _slices(exceptional):
         known.update(
             event_id
-            for (event_id,) in clickhouse.read(
-                sql, {"game": game_id, "ids": exceptional}
-            ).result_rows
+            for (event_id,) in clickhouse.read(sql, {"game": game_id, "ids": list(ids)}).result_rows
         )
     return [row for row in rows if row.event_id not in known]
 

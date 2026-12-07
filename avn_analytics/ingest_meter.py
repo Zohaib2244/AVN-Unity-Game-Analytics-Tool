@@ -19,13 +19,48 @@ def _hour_key(moment):
     return moment.astimezone(UTC).strftime("%Y-%m-%dT%H")
 
 
-def ingest_meter(storage, game_id, now=None):
+def ingest_meter(storage, game_id, now=None, clickhouse=None):
+    """The meter as of `now`; counted by ClickHouse (ch/pages/live.py) when a connection is given,
+    else from the game's SQLite events."""
     storage.get_game(game_id)
     now = now or datetime.now(UTC)
     path = storage.game_path(game_id)
     recent_from = timestamp(now - timedelta(minutes=RECENT_MINUTES))
     versions_from = timestamp(now - timedelta(minutes=VERSIONS_WINDOW_MINUTES))
     first_hour = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=HOURS - 1)
+    if clickhouse is not None:
+        from .ch.pages import live
+
+        counts = live.counts(
+            clickhouse, game_id, recent_from, versions_from, timestamp(first_hour), VERSIONS_SHOWN
+        )
+    else:
+        counts = _counts(storage, path, recent_from, versions_from, timestamp(first_hour))
+    last, recent_events, players, counted, versions = counts
+    hourly = []
+    for step in range(HOURS):
+        key = _hour_key(first_hour + timedelta(hours=step))
+        hourly.append({"hour": key, "events": counted.get(key, 0)})
+    stored = sum(
+        file.stat().st_size for file in (path, path.with_name(path.name + "-wal")) if file.exists()
+    )
+    return {
+        "now": timestamp(now),
+        "last_event_at": last,
+        "recent_minutes": RECENT_MINUTES,
+        "recent_events": recent_events,
+        "per_minute": round(recent_events / RECENT_MINUTES, 1),
+        "players_now": players,
+        "events_24h": sum(item["events"] for item in hourly),
+        "hourly": hourly,
+        "versions": versions,
+        "stored_bytes": stored,
+    }
+
+
+def _counts(storage, path, recent_from, versions_from, hours_from):
+    """(last receipt, events and players since recent_from, {hour key: events} since hours_from,
+    the busiest versions since versions_from) from the game's SQLite events."""
     with storage.connect(path) as connection:
         last = connection.execute("SELECT max(server_ts) FROM events").fetchone()[0]
         recent = connection.execute(
@@ -38,7 +73,7 @@ def ingest_meter(storage, game_id, now=None):
             for row in connection.execute(
                 "SELECT substr(server_ts, 1, 13) AS hour, count(*) AS events"
                 " FROM events WHERE server_ts>=? GROUP BY hour",
-                (timestamp(first_hour),),
+                (hours_from,),
             )
         }
         versions = [
@@ -50,22 +85,4 @@ def ingest_meter(storage, game_id, now=None):
                 (versions_from, VERSIONS_SHOWN),
             )
         ]
-    hourly = []
-    for step in range(HOURS):
-        key = _hour_key(first_hour + timedelta(hours=step))
-        hourly.append({"hour": key, "events": counted.get(key, 0)})
-    stored = sum(
-        file.stat().st_size for file in (path, path.with_name(path.name + "-wal")) if file.exists()
-    )
-    return {
-        "now": timestamp(now),
-        "last_event_at": last,
-        "recent_minutes": RECENT_MINUTES,
-        "recent_events": recent["events"],
-        "per_minute": round(recent["events"] / RECENT_MINUTES, 1),
-        "players_now": recent["players"],
-        "events_24h": sum(item["events"] for item in hourly),
-        "hourly": hourly,
-        "versions": versions,
-        "stored_bytes": stored,
-    }
+    return last, recent["events"], recent["players"], counted, versions

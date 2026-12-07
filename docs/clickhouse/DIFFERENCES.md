@@ -107,6 +107,64 @@ A level number that does not fit a 64-bit integer (`1e20`) is not a level number
 read it as one (pinned by `_Labeler` in `tests/test_ch_levels.py`). Like the funnel step
 numbers, Python's underscore spelling (`1_000`) is not read as a number either.
 
+## Pages (`ch/pages/`, phase 5)
+
+Each ported page is asked the same questions as its SQLite function, directly and through its
+route with `AVN_READS` set either way (`tests/test_ch_pages_wave_a.py`), and answers identically
+on the test games except:
+
+### Order of rows that tie (Overview)
+
+The Overview's breakdowns (environment, version, build, country, platform: the 15 groups with the
+most players, then the most events) and its busiest events (the 15 with the most events) order
+groups that tie on those numbers by value, last first. SQLite left their order to its sorter,
+which usually gave that same order but not always.
+
+- Affected: only the order of tied rows, and so which of them is 15th when a tie straddles it.
+- Pinned by: `_settled` in `tests/test_ch_pages_wave_a.py` (both answers with ties ordered by
+  value must be equal).
+
+### Previous runs that tie (Sessions)
+
+The Sessions page lists launches after a background exit by reason, most first, and ties in the
+order their first launch was met; ClickHouse meets them in time order (client time, then event
+ID). SQLite met them in the order its query plan read the events: time order without a segment,
+but another order (by player) when a segment or chip narrowed the players. The ad formats under
+them are ordered the same way.
+
+- Affected: the order of reasons (and formats) with equally many launches, under a segment.
+- Pinned by: `_runs_settled` in `tests/test_ch_pages_wave_a.py` (the segment cases compare with
+  ties ordered by reason; without a segment the order must be identical).
+
+### Envelope values that were numbers, shown
+
+The parity fixture's old row with `"app_version": 7` (see "Envelope values that were numbers"
+above) appears in the Overview's version breakdown as the text `"7"`; SQLite showed the number
+`7` (and sorted it before every text value). Pinned by the same test.
+
+### Parameter values sent as numbers, shown as groups (Performance)
+
+Where it breaks groups players by parameters of their latest device snapshot and session start
+(`device_model`, `os_version`; tier and RAM band are derived and unaffected). A value sent as a
+JSON number (`"os_version": 11`) is shown as the text `"11"`; SQLite showed the number `11`, and
+kept it in a group apart from players who sent the text `"11"`.
+
+- Affected: only games whose SDK sends these as numbers; the SDK sends them as text.
+- Why: parameters are stored as text (see "Decimal text of numbers"); grouping by the JSON type
+  as well would need every snapshot's raw envelope.
+- Pinned by: `test_performance_device_groups_match` in `tests/test_ch_pages_wave_a.py`.
+
+### Totals read without FINAL (Games list, live meter)
+
+The Games list totals and the live ingest meter count every event of a game (or every event by
+receipt time), on every visit or poll. They read without `FINAL`, so a duplicate that two racing
+identical SDK retries slipped past the ingest ID check (PLAN.md §2.2) is counted until the
+background merge removes it. The range pages (Overview, Sessions, Performance) read with `FINAL`.
+Churn risk counts distinct days and players only, which a duplicate cannot change.
+
+- Affected: only the seconds to minutes between such a race and the next merge; SQLite never
+  stored the duplicate.
+
 ## Pages, wave B (`ch/pages/`, phase 5)
 
 Filter menus, the mappings verdict, Events and one event's detail, Content / catalog, one

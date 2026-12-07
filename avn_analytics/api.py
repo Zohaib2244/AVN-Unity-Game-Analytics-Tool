@@ -68,13 +68,17 @@ from .auth import AccessVerifier, Accounts, Principal
 from .ch import pages as ch_pages
 from .ch.ingest import EventIngest
 from .ch.pages import catalog as ch_catalog
+from .ch.pages import churn as ch_churn
 from .ch.pages import events_page as ch_events
 from .ch.pages import facets as ch_facets
 from .ch.pages import levels_difficulty as ch_levels_difficulty
 from .ch.pages import mappings_status as ch_mappings_status
+from .ch.pages import performance as ch_performance
 from .ch.pages import players_chips as ch_players_chips
 from .ch.pages import players_list as ch_players_list
 from .ch.pages import players_summary as ch_players_summary
+from .ch.pages import sessions as ch_sessions
+from .ch.pages import summary as ch_summary
 from .config import Settings
 from .exports import build_export, period_bounds
 from .mcp_keys import McpKeys
@@ -385,8 +389,16 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             headers={"Retry-After": "5"},
         )
 
-    @app.exception_handler(ClickHouseError)
     @app.exception_handler(ch.QueryStopped)
+    async def query_stopped(request, error):
+        logger.warning("ClickHouse read %s stopped (%s)", error.query_id, error.reason)
+        return JSONResponse(
+            {"detail": "This took too long to work out. Try a shorter range or fewer filters."},
+            status_code=503,
+            headers={"Retry-After": "5"},
+        )
+
+    @app.exception_handler(ClickHouseError)
     async def clickhouse_unavailable(request, exception):
         logger.error(
             "ClickHouse operation failed (%s, code %s)",
@@ -760,7 +772,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         workspace_id = accounts.pick_workspace(principal, str(workspace) if workspace else None)
         visible = {game["id"] for game in accounts.games_in(principal, workspace_id)}
         usage.mark("raw" if totals and visible else "registry")
-        result = website_overview(storage, visible, tz_offset, totals=totals)
+        result = website_overview(storage, visible, tz_offset, totals=totals, clickhouse=ch_reads())
         result["workspace"] = workspace_id
         result["analytics_thresholds"] = accounts.analytics_thresholds(workspace_id)
         return result
@@ -1158,13 +1170,14 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     @admin_api.get("/v1/games/{game_id}/health/live")
     def game_ingest_meter(game_id: UUID):
-        return ingest_meter.ingest_meter(storage, str(game_id))
+        return ingest_meter.ingest_meter(storage, str(game_id), clickhouse=ch_reads())
 
     @admin_api.get("/v1/health/live")
     def live_ingest_meters(principal: Current, games: Annotated[list[UUID], Query(max_length=100)]):
         game_ids = dict.fromkeys(str(game_id) for game_id in games)
+        clickhouse = ch_reads()
         return {
-            game_id: ingest_meter.ingest_meter(storage, game_id)
+            game_id: ingest_meter.ingest_meter(storage, game_id, clickhouse=clickhouse)
             for game_id in game_ids
             if accounts.can_see_game(principal, game_id)
         }
@@ -1235,7 +1248,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "summary",
             (days, chosen, tz_offset),
-            lambda: insights.summary(storage, str(game_id), *days, chosen, tz_offset),
+            ch_or_sqlite(
+                ch_summary.summary, insights.summary, str(game_id), *days, chosen, tz_offset
+            ),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/sessions")
@@ -1251,7 +1266,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "sessions",
             (days, chosen, tz_offset),
-            lambda: session_report.report(storage, str(game_id), *days, chosen, tz_offset),
+            ch_or_sqlite(
+                ch_sessions.report, session_report.report, str(game_id), *days, chosen, tz_offset
+            ),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/retention")
@@ -1440,7 +1457,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "performance",
             (days, chosen),
-            lambda: segment_performance.report(storage, str(game_id), *days, chosen),
+            ch_or_sqlite(
+                ch_performance.report, segment_performance.report, str(game_id), *days, chosen
+            ),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/churn-risk")
@@ -1454,7 +1473,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "churn-risk",
             (state, limit),
-            lambda: churn_risk.at_risk(storage, str(game_id), state, limit),
+            ch_or_sqlite(ch_churn.at_risk, churn_risk.at_risk, str(game_id), state, limit),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/churn-risk/export")
@@ -1463,7 +1482,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         principal: Current,
         state: Literal["any", "slipping", "gone"] = "any",
     ):
-        result = churn_risk.at_risk(storage, str(game_id), state, everything=True)
+        result = ch_or_sqlite(
+            ch_churn.at_risk, churn_risk.at_risk, str(game_id), state, everything=True
+        )()
         if not result["available"]:
             raise HTTPException(404, result["note"])
         accounts.audit(principal, "export.download", str(game_id), f"churn risk ({state})")

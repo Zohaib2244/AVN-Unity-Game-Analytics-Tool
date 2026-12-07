@@ -5,7 +5,7 @@ import pytest
 from synthetic import generate
 from test_backend import event
 
-from avn_analytics.ch import backfill
+from avn_analytics.ch import backfill, events
 from avn_analytics.models import Batch, GameCreate
 from avn_analytics.storage import Storage, full_event
 
@@ -134,3 +134,59 @@ def test_backfill_preserves_legacy_envelopes_and_unusual_dates(clickhouse, click
         "old": (datetime(1940, 1, 3, 12), None, expected["old"]),
         "future": (datetime(2201, 4, 6, 10, 3), None, expected["future"]),
     }
+
+
+def test_backfill_block_larger_than_a_form_field(clickhouse, clickhouse_settings):
+    # 5,000 event IDs are ~185 KiB as one query parameter, over ClickHouse's 128 KiB form-field
+    # limit; the duplicate check must send them in slices (production failed here).
+    storage, game_id, path = _game(clickhouse_settings)
+    total = sum(
+        storage.ingest(game_id, Batch.model_validate(batch), country=country)["accepted"]
+        for country, batch in generate(5200, days=1)
+    )
+    assert total > events.PARAMETER_SLICE * 4
+    assert backfill.copy_game(clickhouse, game_id, path, block_rows=5_000) == total
+    assert _counts(clickhouse) == total
+
+
+def test_verify_ignores_events_received_while_it_runs(clickhouse, clickhouse_settings, monkeypatch):
+    # On the server, live dual-written events landed in ClickHouse after the (slow) SQLite side
+    # was counted and before ClickHouse was, which reported a false MISMATCH.
+    storage, game_id, path = _game(clickhouse_settings)
+    batches = list(generate(400, days=2))
+    early, late = batches[: len(batches) // 2], batches[len(batches) // 2 :]
+    for country, batch in early:
+        storage.ingest(game_id, Batch.model_validate(batch), country=country)
+    backfill.copy_game(clickhouse, game_id, path)
+    real = backfill._clickhouse_totals
+
+    def late_arrivals(*args, **kwargs):
+        for country, batch in late:
+            storage.ingest(game_id, Batch.model_validate(batch), country=country)
+        backfill.copy_game(clickhouse, game_id, path)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(backfill, "_clickhouse_totals", late_arrivals)
+    assert backfill.verify_game(clickhouse, game_id, path)
+
+
+def test_verify_never_counts_every_event_id_in_one_query(
+    clickhouse, clickhouse_settings, monkeypatch
+):
+    # One query over a whole 6.4M-event game went past the per-query memory cap on the server.
+    storage, game_id, path = _game(clickhouse_settings)
+    for country, batch in generate(400, days=3):
+        storage.ingest(game_id, Batch.model_validate(batch), country=country)
+    backfill.copy_game(clickhouse, game_id, path)
+    queries = []
+    real = clickhouse.read
+
+    def spy(sql, *args, **kwargs):
+        queries.append(sql)
+        return real(sql, *args, **kwargs)
+
+    monkeypatch.setattr(clickhouse, "read", spy)
+    assert backfill.verify_game(clickhouse, game_id, path)
+    distinct = [sql for sql in queries if "uniqExact" in sql]
+    assert len(distinct) > 3
+    assert all("{day:String}" in sql or "% slices = part" in sql for sql in distinct)

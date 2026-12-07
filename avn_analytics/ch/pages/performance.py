@@ -1,0 +1,137 @@
+"""Where it breaks (`insights/performance`, segment_performance.report) from ClickHouse.
+
+The range's app launches (APP_ANALYSIS Launch, with the previous run's exit reason) and ad events
+(AD_ANALYSIS), each joined to its player's latest device snapshot (DEVICE_ANALYSIS) and session
+device model (session_start), of all time, then counted per group of every dimension in one
+pass. segment_performance.answer flags the groups that are clearly worse and words the page.
+"""
+
+from ... import segment_performance, stability
+from ...ads import AD_EVENT, _absent
+from ..filters import DIMENSIONS, IDENTIFIED, Binder, Scope, has, param, real
+from . import exact, rows
+
+KEY = "(events.client_time, events.event_id)"
+GROUPS = {
+    "country": "country",
+    "device_tier": "ifNull(tier, 'unknown')",
+    "ram_band": "ifNull(ram_band, 'unknown')",
+    "os_version": "ifNull(os_version, 'unknown')",
+    "device_model": "ifNull(model, 'unknown')",
+}
+
+
+def _text(b, key):
+    """The parameter as sent, NULL when absent (json_extract's answer for text)."""
+    return f"if({has(b, key)}, {param(b, key)}, NULL)"
+
+
+def _ram_band(value):
+    bands = ", ".join(f"{value} < {limit}, '{label}'" for limit, label in stability.RAM_BANDS)
+    return f"multiIf(isNull({value}), NULL, {bands}, '8 GB+')"
+
+
+def report(
+    clickhouse, storage, game_id, start, end, filters, min_sample=segment_performance.MIN_SAMPLE
+):
+    min_sample = max(1, int(min_sample))
+    storage.get_game(game_id)
+    clickhouse = exact(clickhouse)
+    b = Binder()
+    scope = Scope(b, game_id, start, end, filters)
+    game = b.game(game_id)
+    app, ad = b.text(stability.APP_EVENT), b.text(AD_EVENT)
+    state = param(b, "STATE")
+    launch = f"events.name = {app} AND {state} = 'Launch'"
+    problems = b.texts(stability.PROBLEM_REASONS)
+    # The range's launches and ad events (any state: every one makes its player "seen").
+    found = f"""
+        SELECT if({launch}, 'exit', 'ad') AS kind, events.player AS player,
+               {DIMENSIONS["country"]} AS country,
+               if({launch}, nullIf({param(b, "PREV_EXIT_REASON")}, ''), NULL) AS reason,
+               {state} AS state
+        FROM {scope.from_sql}
+        WHERE {scope.where} AND (({launch}) OR events.name = {ad})"""
+    seen = f"(SELECT player FROM ({found}) WHERE player != '')"
+    # Each seen player's latest device snapshot and session start with a device model, of all time
+    # and under no filter. A tuple keeps NULL values (argMax skips a bare NULL).
+    devices = f"""
+        SELECT events.player AS pid,
+               argMax((CAST(lower({_text(b, "TIER")}) AS Nullable(String)),
+                       {real(b, "RAM_MB")}), {KEY}) AS latest,
+               latest.1 AS tier, {_ram_band("latest.2")} AS ram_band
+        FROM events
+        WHERE events.game_id = {game} AND events.name = {b.text(stability.DEVICE_EVENT)}
+              AND if({has(b, "STATE")}, {state}, 'Snapshot') = 'Snapshot'
+              AND {IDENTIFIED} AND events.player IN {seen}
+        GROUP BY pid"""
+    models = f"""
+        SELECT events.player AS pid,
+               argMax((CAST({param(b, "device_model")} AS Nullable(String)),
+                       {_text(b, "os_version")}), {KEY}) AS latest,
+               latest.1 AS model, latest.2 AS os_version
+        FROM events
+        WHERE events.game_id = {game} AND events.name = {b.text(stability.SESSION_EVENT)}
+              AND {has(b, "device_model")} AND {IDENTIFIED} AND events.player IN {seen}
+        GROUP BY pid"""
+    joined = f"""
+        SELECT r.kind AS kind, r.player AS player, r.country AS country, r.reason AS reason,
+               r.state AS state, d.tier AS tier, d.ram_band AS ram_band, m.model AS model,
+               m.os_version AS os_version
+        FROM ({found}) AS r
+        LEFT JOIN ({devices}) AS d ON d.pid = r.player
+        LEFT JOIN ({models}) AS m ON m.pid = r.player"""
+    groups = ", ".join(f"({b.text(name)}, {value})" for name, value in GROUPS.items())
+    counted = rows(
+        clickhouse,
+        f"""SELECT kind, kv.1 AS dimension, kv.2 AS value,
+                   uniqExactIf(player, player != '') AS players, count() AS events,
+                   countIf(isNotNull(reason)) AS known,
+                   countIf(reason IN {problems}) AS problems,
+                   count() AS asked, countIf(state = 'Failed') AS failed
+            FROM (SELECT kind, player, reason, state, [{groups}] AS pairs FROM ({joined})
+                  WHERE kind = 'exit' OR state IN ('Show', 'Failed'))
+            ARRAY JOIN pairs AS kv
+            GROUP BY kind, dimension, value
+            UNION ALL
+            SELECT 'everyone', '', '', uniqExact(player), countIf(kind = 'exit'),
+                   countIf(kind = 'exit' AND isNotNull(reason)),
+                   countIf(kind = 'exit' AND reason IN {problems}),
+                   countIf(kind = 'ad' AND state IN ('Show', 'Failed')),
+                   countIf(kind = 'ad' AND state = 'Failed')
+            FROM ({found})""",
+        b.values,
+    )
+    exits = {name: {} for name in GROUPS}
+    shows = {name: {} for name in GROUPS}
+    everyone = None
+    for row in counted:
+        if row["kind"] == "everyone":
+            everyone = {
+                "players": row["players"],
+                "launches": row["events"],
+                "exit_total": row["known"],
+                "exit_bad": row["problems"],
+                "ad_total": row["asked"],
+                "ad_bad": row["failed"],
+            }
+        elif row["kind"] == "exit":
+            exits[row["dimension"]][row["value"]] = {
+                "players": row["players"],
+                "launches": row["events"],
+                "known": row["known"],
+                "problems": row["problems"],
+            }
+        else:
+            shows[row["dimension"]][row["value"]] = {
+                "players": row["players"],
+                "asked": row["asked"],
+                "failed": row["failed"],
+            }
+    if not everyone["launches"] and not everyone["ad_total"]:
+        return _absent(
+            "app launches or ad events",
+            "APP_ANALYSIS Launch (with PREV_EXIT_REASON) or AD_ANALYSIS",
+        )
+    groups = {name: segment_performance.group_rows(exits[name], shows[name]) for name in GROUPS}
+    return segment_performance.answer(everyone, groups, min_sample)
