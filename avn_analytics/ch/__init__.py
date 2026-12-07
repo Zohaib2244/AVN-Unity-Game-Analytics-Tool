@@ -106,11 +106,10 @@ class ClickHouse:
 
 
 @contextmanager
-def connect(settings: Settings, *, apply_migrations: bool = True) -> Iterator[ClickHouse | None]:
+def connect(settings: Settings, *, apply_migrations: bool = True) -> Iterator[ClickHouse]:
     """Open both pooled clients and apply the schema unless explicitly skipped."""
     if not settings.clickhouse_url:
-        yield None
-        return
+        raise ValueError("Set AVN_CLICKHOUSE_URL: ClickHouse holds every event and record")
 
     url = urlsplit(settings.clickhouse_url)
     if (

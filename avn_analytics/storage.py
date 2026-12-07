@@ -64,16 +64,24 @@ def declared_environments(batch: Batch):
 
 
 class Storage:
-    def __init__(self, settings: Settings, *, clickhouse):
-        if clickhouse is None:
-            raise RuntimeError("Set AVN_CLICKHOUSE_URL: ClickHouse holds every event and record")
+    def __init__(self, settings: Settings, *, clickhouse=None):
         self.settings = settings
         self.root = settings.data_dir
+        self.clickhouse = None
+        self.records = None
+        self.game_records = None
+        self.usage = UsageLog(self)  # who read what (usage.py)
+        self._levels_mapped = set()  # games whose standard level mappings were already looked at
+        if clickhouse is not None:
+            self.bind(clickhouse)
+
+    def bind(self, clickhouse):
+        """Use this ClickHouse connection (the apps connect when they start)."""
+        if clickhouse is None:
+            raise RuntimeError("Set AVN_CLICKHOUSE_URL: ClickHouse holds every event and record")
         self.clickhouse = clickhouse
         self.records = Records(clickhouse)
         self.game_records = GameRecords(self, self.records)
-        self.usage = UsageLog(self)  # who read what (usage.py)
-        self._levels_mapped = set()  # games whose standard level mappings were already looked at
 
     def initialize(self):
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
