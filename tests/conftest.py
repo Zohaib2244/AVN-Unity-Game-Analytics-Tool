@@ -136,3 +136,31 @@ def clickhouse_settings(tmp_path, clickhouse_server):
 def clickhouse(clickhouse_settings):
     with ch.connect(clickhouse_settings) as connection:
         yield connection
+
+
+@pytest.fixture(scope="session")
+def ch_games(tmp_path_factory, clickhouse_server):
+    """Two SQLite test games and the same games in one ClickHouse database, for the read-layer
+    parity tests (tests/test_ch_*.py): "parity" is tests/parity.py's edge-case game (synthetic
+    puzzle play, a mapped dictionary, an environment fix, legacy rows), "sdk" the SDK-shaped
+    game with install records, ads, purchases and level attempts (tests/player_data.py).
+    Read-only for the tests that use it."""
+    from types import SimpleNamespace
+
+    from ch_load import load_game, module_clickhouse
+    from parity import build_fixture, make_storage
+    from player_data import ingest_game
+
+    from avn_analytics.models import GameCreate
+
+    path = tmp_path_factory.mktemp("ch_games")
+    storage = make_storage(path, read_cache_seconds=0)
+    parity = build_fixture(storage)
+    sdk = storage.register_game(
+        GameCreate(name="SDK", bundle_id="com.avn.chsdk", platform="android")
+    )["id"]
+    ingest_game(storage, sdk, events=2500, seed=5, days=20)
+    with module_clickhouse(clickhouse_server, path) as clickhouse:
+        for game_id in (parity, sdk):
+            load_game(clickhouse, storage, game_id)
+        yield SimpleNamespace(storage=storage, clickhouse=clickhouse, parity=parity, sdk=sdk)
