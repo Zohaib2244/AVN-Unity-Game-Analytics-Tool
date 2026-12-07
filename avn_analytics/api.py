@@ -66,6 +66,7 @@ from . import (
 from .auth import AccessVerifier, Accounts, Principal
 from .ch import pages as ch_pages
 from .ch.ingest import EventIngest
+from .ch.pages import churn as ch_churn
 from .ch.pages import performance as ch_performance
 from .ch.pages import sessions as ch_sessions
 from .ch.pages import summary as ch_summary
@@ -1446,7 +1447,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "churn-risk",
             (state, limit),
-            lambda: churn_risk.at_risk(storage, str(game_id), state, limit),
+            ch_or_sqlite(ch_churn.at_risk, churn_risk.at_risk, str(game_id), state, limit),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/churn-risk/export")
@@ -1455,7 +1456,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         principal: Current,
         state: Literal["any", "slipping", "gone"] = "any",
     ):
-        result = churn_risk.at_risk(storage, str(game_id), state, everything=True)
+        result = ch_or_sqlite(
+            ch_churn.at_risk, churn_risk.at_risk, str(game_id), state, everything=True
+        )()
         if not result["available"]:
             raise HTTPException(404, result["note"])
         accounts.audit(principal, "export.download", str(game_id), f"churn risk ({state})")
