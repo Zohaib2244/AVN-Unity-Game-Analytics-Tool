@@ -192,7 +192,8 @@ def players(
             worth = "round(round(v.ad_revenue + v.banner_revenue, 6), 4)"
         else:
             cpi = _cpi_sql(b, clickhouse, storage, game_id)
-            worth = f"if(isNull({cpi}), NULL, round(round(round(v.ad_revenue + v.banner_revenue, 6), 4) / ({cpi}), 4))"
+            earned = "round(round(v.ad_revenue + v.banner_revenue, 6), 4)"
+            worth = f"if(isNull({cpi}), NULL, round({earned} / ({cpi}), 4))"
         listed = (
             f"SELECT p.*, {worth} AS money_value FROM ({listed}) AS p "
             f"LEFT JOIN ({lifetime}) AS v ON v.player = p.player"
@@ -206,7 +207,8 @@ def players(
         number = f"toFloat64OrNull({text})"
         order_sql = (
             f"{order_by} IS NULL, isNull({number}) {direction}, "
-            f"{number} {direction}, if(isNull({number}), {text}, '') {direction}, last_seen DESC, player"
+            f"{number} {direction}, if(isNull({number}), {text}, '') {direction}, "
+            "last_seen DESC, player"
         )
     # Two plain reads rather than one with two scalar subqueries: each subquery would carry the
     # environment join and its own pipeline under FINAL.
