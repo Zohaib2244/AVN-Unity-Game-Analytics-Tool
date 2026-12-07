@@ -140,6 +140,7 @@ def test_registration_uniqueness_and_key_storage(backend):
     assert stored[0] != stored[1]
     assert stored[1] == game["key"]["api_key"]
     assert game["key"]["api_key"] not in admin.get("/v1/games", headers=AUTH).text
+    assert admin.get("/v1/games/not-a-game-id", headers=AUTH).status_code == 404
 
 
 def test_deduplication_isolation_and_export(backend):

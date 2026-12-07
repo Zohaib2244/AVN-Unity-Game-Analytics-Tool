@@ -100,7 +100,7 @@ class AccountRecords:
         return row
 
     def workspace_of_game(self, game_id):
-        game = self.records.one("games", id=game_id)
+        game = self.storage.game_records.find_game(game_id)
         return game["workspace_id"] if game else None
 
     def workspaces_for(self, principal, counts=False):

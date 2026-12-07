@@ -546,8 +546,8 @@ def _record_games(storage, registered, cutoff, day):
     records = storage.records
     rows = records.query(
         """SELECT * EXCEPT (row_version, is_deleted) FROM db_health FINAL
-           WHERE date BETWEEN %s AND %s ORDER BY date""",
-        [cutoff, day],
+           WHERE date <= %s ORDER BY date DESC LIMIT %s BY game_id""",
+        [day, HISTORY_DAYS + 1],
     )
     by_game = {}
     for row in rows:
@@ -555,10 +555,11 @@ def _record_games(storage, registered, cutoff, day):
     games = []
     for game in registered:
         samples = by_game.get(game["id"], [])
-        latest = samples[-1] if samples else None
+        latest = samples[0] if samples else None
         history = [
             {"date": row["date"], "measured_at": row["measured_at"], "bytes": row["bytes_on_disk"]}
-            for row in samples
+            for row in reversed(samples)
+            if row["date"] >= cutoff
         ]
         snapshot = None
         if latest:

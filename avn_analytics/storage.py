@@ -127,6 +127,12 @@ class Storage:
             finally:
                 longreads.closed(watched)
 
+    def connect_event_database(self, path):
+        """Open the SQLite event database for ingest or schema maintenance."""
+        if self.records:
+            return self.connect(path, record_views=False)
+        return self.connect(path)
+
     def initialize(self):
         if self.settings.records_store == "clickhouse" and self.records is None:
             raise RuntimeError("ClickHouse records connection is missing")
@@ -151,7 +157,7 @@ class Storage:
             game_ids = self._initialize_sqlite_registry()
         for game_id in game_ids:
             if self.game_path(game_id).exists():
-                with self.connect(self.game_path(game_id), record_views=False) as database:
+                with self.connect_event_database(self.game_path(game_id)) as database:
                     try:
                         issue = self.upgrade_game_database(database)
                     except analytics.RestoreRequired as error:
@@ -328,7 +334,7 @@ class Storage:
         return self.root / "games" / f"{game_id}.sqlite3"
 
     def create_game_database(self, game_id):
-        with self.connect(self.game_path(game_id), record_views=False) as database:
+        with self.connect_event_database(self.game_path(game_id)) as database:
             database.execute("PRAGMA journal_mode=WAL")
             database.executescript("""
                 CREATE TABLE events (
@@ -755,7 +761,7 @@ class Storage:
                 declared = declared or event.params["environment"]
             if declared and event.session_id:
                 environments[event.session_id] = declared.strip().lower()[:64]
-        with self.connect(self.game_path(game_id), record_views=False) as connection:
+        with self.connect_event_database(self.game_path(game_id)) as connection:
             accepted = 0
             for (platform, app_version), part in rows.items():
                 # rowcount counts only the events this statement stored: not duplicates, and not
@@ -826,7 +832,7 @@ class Storage:
 
     def record_rejected(self, game_id, platform, app_version, delivery=None):
         """Remember a refused batch: nothing else keeps a trace of it."""
-        with self.connect(self.game_path(game_id), record_views=False) as connection:
+        with self.connect_event_database(self.game_path(game_id)) as connection:
             self._tally(
                 connection,
                 timestamp(),

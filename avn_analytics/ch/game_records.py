@@ -3,7 +3,7 @@
 import hashlib
 import secrets
 import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 
@@ -24,8 +24,15 @@ class GameRecords:
         filters = {"workspace_id": workspace_id} if workspace_id else {}
         return sorted(self.records.rows("games", **filters), key=lambda row: row["created_at"])
 
+    def find_game(self, game_id):
+        try:
+            key = UUID(str(game_id))
+        except ValueError:
+            return None
+        return self.records.one("games", id=key)
+
     def get_game(self, game_id):
-        game = self.records.one("games", id=game_id)
+        game = self.find_game(game_id)
         if game is None:
             raise HTTPException(404, "Game not found")
         return game
@@ -44,6 +51,8 @@ class GameRecords:
             "archived_at": None,
         }
         with registry_lock:
+            if workspace_id and not self.records.one("workspaces", id=workspace_id):
+                raise HTTPException(404, "Workspace not found")
             self._check_identity(row)
             if self.storage.settings.events_store != "clickhouse":
                 self.storage.create_game_database(row["id"])

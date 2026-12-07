@@ -101,9 +101,10 @@ def busy(error):
 
 
 def _registry(storage):
-    return storage.connect(
-        storage.root / "registry.sqlite3", foreign_keys=storage.settings.records_store == "sqlite"
-    )
+    path = storage.root / "registry.sqlite3"
+    if storage.settings.records_store == "clickhouse":
+        return storage.connect(path, foreign_keys=False)
+    return storage.connect(path)
 
 
 def record_problem(storage, game_id, kind, reason):

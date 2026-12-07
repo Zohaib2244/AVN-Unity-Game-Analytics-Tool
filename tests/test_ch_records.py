@@ -475,6 +475,9 @@ def test_records_with_clickhouse_events_use_no_sqlite_game_file(clickhouse_setti
         1,
         timestamp(when),
     )
+    stale = db_health.describe(storage, when + timedelta(days=30))["games"][0]
+    assert stale["snapshot"] == health
+    assert stale["history"] == []
     storage.delete_game(game_id, game["bundle_id"])
     assert clickhouse.read("SELECT count() FROM events").result_rows == [(0,)]
     assert storage.records.rows("environment_fixes", game_id=game_id)
