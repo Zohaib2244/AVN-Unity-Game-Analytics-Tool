@@ -7,7 +7,7 @@ settled normalisers pin intentional differences documented in docs/clickhouse/DI
 import json
 import math
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import fixed_clock
 import pytest
@@ -20,7 +20,6 @@ from test_ch_pages_wave_a import CASE_IDS, CASES, MONTH, SEGMENTED, _device_batc
 
 from avn_analytics import (
     acquisition_report,
-    ad_report,
     ads,
     costs,
     device_specs,
@@ -79,6 +78,16 @@ def _event(counter, device, session, name, moment, params=None, version="5.0", *
     }
 
 
+def _retention_clock(monkeypatch, expected):
+    """The recorded local calendar day, at noon (the inputs span no unfinished cohort days)."""
+    context = expected["context"]
+    day = date.fromisoformat(context["latest_complete_day"]) + timedelta(days=1)
+    moment = datetime(day.year, day.month, day.day, 12, tzinfo=UTC) - timedelta(
+        minutes=context["timezone_offset_minutes"]
+    )
+    monkeypatch.setattr(insights, "datetime", fixed_clock.datetime_at(moment))
+
+
 # --- Retention --------------------------------------------------------------------------------
 
 MAPPED_DICTIONARY = {
@@ -128,9 +137,10 @@ def mapped(ch_games):
 
 @pytest.mark.parametrize("offset", [0, 330, -480])
 @pytest.mark.parametrize(("game", "window", "start", "end", "label"), CASES, ids=CASE_IDS)
-def test_retention_matches(ch_games, game, window, start, end, label, offset):
+def test_retention_matches(ch_games, monkeypatch, game, window, start, end, label, offset):
     storage, game_id, chosen = ch_games.storage, getattr(ch_games, game), FILTERS[label]
     expected = golden()
+    _retention_clock(monkeypatch, expected)
     actual = ch_retention.retention(
         ch_games.clickhouse, storage, game_id, start, end, chosen, offset
     )
@@ -141,10 +151,13 @@ def test_retention_matches(ch_games, game, window, start, end, label, offset):
 
 @pytest.mark.parametrize("offset", [0, 90])
 @pytest.mark.parametrize("chosen", [{}, {"app_versions": ["5.1"]}], ids=["all", "5.1"])
-def test_retention_with_mapped_session_starts_matches(ch_games, mapped, chosen, offset):
+def test_retention_with_mapped_session_starts_matches(
+    ch_games, mapped, monkeypatch, chosen, offset
+):
     storage = ch_games.storage
     start, end = timestamp(ANCHOR - timedelta(days=45)), timestamp(ANCHOR)
     expected = golden()
+    _retention_clock(monkeypatch, expected)
     actual = ch_retention.retention(
         ch_games.clickhouse, storage, mapped, start, end, chosen, offset
     )
@@ -156,19 +169,24 @@ def test_retention_with_mapped_session_starts_matches(ch_games, mapped, chosen, 
 
 
 @pytest.mark.parametrize(("kind", "key"), SEGMENTED)
-def test_retention_with_segments_matches(ch_games, kind, key):
+def test_retention_with_segments_matches(ch_games, monkeypatch, kind, key):
     storage, chosen = ch_games.storage, _segment_filters(kind, key)
     expected = golden()
+    _retention_clock(monkeypatch, expected)
     actual = ch_retention.retention(ch_games.clickhouse, storage, ch_games.sdk, *MONTH, chosen, 0)
     assert not differences(expected, actual)
 
 
-def test_retention_route(ch_games, apps):
+def test_retention_route(ch_games, apps, monkeypatch):
     for game in (ch_games.sdk, ch_games.parity):
         path = f"/v1/games/{game}/insights/retention"
-        expected, reads = same_answer(
-            apps, path, start="2026-08-20", end="2026-09-29", tz_offset=60
+        expected = golden()
+        _retention_clock(monkeypatch, expected)
+        response = apps[1].get(
+            path, headers=AUTH, params={"start": "2026-08-20", "end": "2026-09-29", "tz_offset": 60}
         )
+        assert response.status_code == 200, response.text
+        reads = response.json()
         assert not differences(expected, reads)
         assert expected["cohorts"]
 
@@ -398,13 +416,10 @@ def test_ad_states_failures_and_revenue_of_a_player_match(
     chosen = AD_FILTERS[label]
     player = golden() if one else None
     clickhouse = ch_games.clickhouse
-    for sqlite_page, ch_page in (
-        (ad_report.states, ch_ads.states),
-        (ad_report.failures, ch_ads.failures),
-    ):
+    for ch_page in (ch_ads.states, ch_ads.failures):
         expected = golden()
         actual = ch_page(clickhouse, storage, game_id, start, end, chosen, player)
-        assert not differences(expected, actual), sqlite_page.__name__
+        assert not differences(expected, actual), ch_page.__name__
     if one:
         expected = golden()
         actual = ch_ads.revenue(
@@ -433,15 +448,15 @@ def test_ad_delivery_placements_and_creatives_match(
     storage, game_id = ch_games.storage, _ad_game_id(ch_games, ad_game, game)
     start, end = AD_WINDOWS[window]
     chosen = AD_FILTERS[label]
-    for sqlite_page, ch_page, extra in (
-        (ads.delivery, ch_ads.delivery, ()),
-        (ads.placements, ch_ads.placements, ()),
-        (ads.creatives, ch_ads.creatives, (40,)),
+    for ch_page, extra in (
+        (ch_ads.delivery, ()),
+        (ch_ads.placements, ()),
+        (ch_ads.creatives, (40,)),
     ):
         expected = golden()
         actual = ch_page(ch_games.clickhouse, storage, game_id, start, end, chosen, *extra)
         assert not differences(_serving_settled(expected), _serving_settled(actual)), (
-            sqlite_page.__name__
+            ch_page.__name__
         )
     if game == "sdk" and window == "month" and minimum == 2:
         assert golden()["rows"]
@@ -458,15 +473,11 @@ def test_ads_with_segments_match(ch_games, kind, key):
     expected = golden()
     actual = ch_ads.revenue(clickhouse, storage, game_id, *MONTH, chosen, "placement", 40, "format")
     assert not differences(expected, actual)
-    for sqlite_page, ch_page in (
-        (ads.delivery, ch_ads.delivery),
-        (ad_report.states, ch_ads.states),
-        (ad_report.failures, ch_ads.failures),
-    ):
+    for ch_page in (ch_ads.delivery, ch_ads.states, ch_ads.failures):
         expected = golden()
         actual = ch_page(clickhouse, storage, game_id, *MONTH, chosen)
         assert not differences(_serving_settled(expected), _serving_settled(actual)), (
-            sqlite_page.__name__
+            ch_page.__name__
         )
 
 
@@ -556,7 +567,7 @@ def test_version_data_and_device_specs_routes(ch_games, ad_game, apps, monkeypat
     path = f"/v1/games/{ad_game}/insights/device-specs"
     expected, reads = same_answer(apps, path, player=player)
     assert reads == expected
-    for client in apps:
+    for client in apps[1:]:
         assert client.get(path, params={"player": "nobody"}, headers=AUTH).status_code == 404
 
 

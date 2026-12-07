@@ -419,3 +419,7 @@ Current dashboard/tool usage rows no longer report a cached/facts source or SQLi
 steps: source is `unknown` and `rows_read` is null. Historical source values remain readable.
 Route, surface, actor, filter-name privacy, elapsed time and outcome accounting stay unchanged;
 `tests/test_usage.py` pins the current contract.
+
+Retention fixtures keep their recorded local calendar day when evaluating clock-dependent
+metadata. Tests reconstruct an equivalent local noon from `latest_complete_day`, rather than
+using the machine's current date; the complete answer and every cohort count still compare.
