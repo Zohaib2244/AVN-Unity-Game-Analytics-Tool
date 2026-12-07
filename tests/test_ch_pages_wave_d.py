@@ -87,6 +87,15 @@ def test_mappings_preview(ch_games, game):
     expected = events.mappings(s, gid)
     expected["versions"] = list(map(str, expected["versions"]))
     _same(expected, ch_dictionary.mappings(ch, s, gid))
+    # Not the legacy numeric version "7" (DIFFERENCES.md, "Envelope values that were numbers").
+    for version in [v for v in expected["versions"] if v != "7"][:2]:
+        expected = events.mappings(s, gid, version)
+        expected["versions"] = list(map(str, expected["versions"]))
+        _same(expected, ch_dictionary.mappings(ch, s, gid, version))
+    _same(
+        events.mappings(s, gid, detail=False, verdict=True),
+        ch_dictionary.mappings(ch, s, gid, detail=False, verdict=True),
+    )
     for event, definition in s.get_dictionary(gid).items():
         for rule in definition.get("canonical", []):
             _same(

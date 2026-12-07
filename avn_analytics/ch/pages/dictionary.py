@@ -138,8 +138,8 @@ def mappings(clickhouse, storage, game_id, app_version="", detail=True, verdict=
         [
             row[0]
             for row in clickhouse.read(
-                f"SELECT DISTINCT nullIf(app_version, '') FROM events WHERE game_id = {b.game(game_id)} "
-                "AND app_version != ''",
+                "SELECT DISTINCT app_version FROM events"
+                f" WHERE game_id = {b.game(game_id)} AND app_version != ''",
                 b.values,
             ).result_rows
         ]
