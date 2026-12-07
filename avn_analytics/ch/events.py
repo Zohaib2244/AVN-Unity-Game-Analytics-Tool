@@ -1,0 +1,164 @@
+"""Map stored envelopes to ClickHouse and insert only new event IDs."""
+
+import json
+from collections.abc import Sequence
+from contextlib import nullcontext
+from datetime import UTC, date, datetime, timedelta
+from threading import Lock
+from typing import NamedTuple
+
+from . import ClickHouse
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_LAST_DATE = _EPOCH.date() + timedelta(days=65535)  # ClickHouse Date is a UInt16 day number
+_FALLBACK_LOCK = Lock()
+
+
+class EventRow(NamedTuple):
+    game_id: str
+    event_id: str
+    name: str
+    client_time: int
+    server_time: int
+    user_id: str | None
+    device_id: str | None
+    session_id: str
+    app_version: str
+    build: str
+    platform: str
+    environment: str | None
+    country: str | None
+    delivery: str | None
+    standard: str | None
+    standard_version: int | None
+    params: dict[str, str]
+    raw: str
+    client_ts_raw: str | None
+
+
+def _iso_time(value: str) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(value)
+        return moment.astimezone(UTC) if moment.tzinfo else moment.replace(tzinfo=UTC)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _micros(moment: datetime) -> int:
+    return (moment - _EPOCH) // timedelta(microseconds=1)
+
+
+def _json(value) -> str:
+    return json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+
+
+def row_for(event: dict, game_id: str, client_time: datetime | None = None) -> EventRow:
+    """Map the complete stored envelope, including legacy fields retained only in raw."""
+    client_time = client_time or _iso_time(event["client_ts"])
+    server_time = _micros(datetime.fromisoformat(event["server_ts"]))
+    usable = client_time is not None and 1900 <= client_time.year <= 2299
+    return EventRow(
+        game_id=game_id,
+        event_id=event["event_id"],
+        name=event["name"],
+        client_time=_micros(client_time) if usable else server_time,
+        server_time=server_time,
+        user_id=event.get("user_id"),
+        device_id=event.get("device_id"),
+        session_id=event.get("session_id") or "",
+        app_version=event.get("app_version") or "",
+        build=event.get("build") or "",
+        platform=event.get("platform") or "",
+        environment=event.get("environment"),
+        country=event.get("country"),
+        delivery=event.get("delivery"),
+        standard=event.get("standard"),
+        standard_version=event.get("standard_version"),
+        params={
+            key: value if isinstance(value, str) else _json(value)
+            for key, value in (event.get("params") or {}).items()
+        },
+        raw=_json(event),
+        client_ts_raw=None if usable else event["client_ts"],
+    )
+
+
+def rows_for(clickhouse: ClickHouse, game_id: str, events: Sequence[dict]) -> list[EventRow]:
+    times = {event["client_ts"]: _iso_time(event["client_ts"]) for event in events}
+    irregular = [value for value, moment in times.items() if moment is None]
+    if irregular:
+        # Normal ingest is already normalized to ISO. For legacy text use ClickHouse's parser.
+        parsed = clickhouse.read(
+            """SELECT value,
+                      toUnixTimestamp64Micro(parseDateTime64BestEffortOrNull(value, 6, 'UTC'))
+               FROM (SELECT arrayJoin({times:Array(String)}) AS value)""",
+            {"times": irregular},
+        ).result_rows
+        times.update(
+            (value, _EPOCH + timedelta(microseconds=micros) if micros is not None else None)
+            for value, micros in parsed
+        )
+    return [row_for(event, game_id, times[event["client_ts"]]) for event in events]
+
+
+def client_day(client_time: int) -> date:
+    return (_EPOCH + timedelta(microseconds=client_time)).date()
+
+
+def _new_rows(clickhouse: ClickHouse, game_id: str, rows: Sequence[EventRow]) -> list[EventRow]:
+    regular, exceptional, days = [], [], set()
+    for row in rows:
+        day = client_day(row.client_time)
+        if row.client_ts_raw is None and _EPOCH.date() <= day <= _LAST_DATE:
+            regular.append(row.event_id)
+            days.add(day)
+        else:
+            # The Date column cannot represent every DateTime64 day. A fallback to receipt time
+            # can also put a retry on another day. Look up these rare IDs across the game.
+            exceptional.append(row.event_id)
+
+    sql = """SELECT DISTINCT event_id FROM events
+             WHERE game_id = {game:UUID} AND event_id IN {ids:Array(String)}"""
+    known = set()
+    if regular:
+        known.update(
+            event_id
+            for (event_id,) in clickhouse.read(
+                sql + " AND event_date IN {days:Array(Date)}",
+                {"game": game_id, "ids": regular, "days": sorted(days)},
+            ).result_rows
+        )
+    if exceptional:
+        known.update(
+            event_id
+            for (event_id,) in clickhouse.read(
+                sql, {"game": game_id, "ids": exceptional}
+            ).result_rows
+        )
+    return [row for row in rows if row.event_id not in known]
+
+
+def insert_events(
+    clickhouse: ClickHouse, game_id: str, events: Sequence[dict], *, asynchronous: bool
+) -> set[str]:
+    """Return the IDs recorded as new by this insert. Exact readers use FINAL."""
+    unique = {}
+    for event in events:
+        unique.setdefault(event["event_id"], event)
+    if not unique:
+        return set()
+
+    rows = rows_for(clickhouse, game_id, list(unique.values()))
+    # A receipt-time fallback changes the sorting key between retries. The ingest process
+    # serializes that exceptional case, while normal batches can share async insert flushes.
+    guard = _FALLBACK_LOCK if any(row.client_ts_raw is not None for row in rows) else nullcontext()
+    with guard:
+        new = _new_rows(clickhouse, game_id, rows)
+        if new:
+            clickhouse.writer.insert(
+                "events",
+                new,
+                column_names=EventRow._fields,
+                settings={"async_insert": int(asynchronous), "wait_for_async_insert": 1},
+            )
+    return {row.event_id for row in new}
