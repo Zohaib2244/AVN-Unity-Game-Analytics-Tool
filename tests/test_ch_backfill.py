@@ -147,3 +147,24 @@ def test_backfill_block_larger_than_a_form_field(clickhouse, clickhouse_settings
     assert total > events.PARAMETER_SLICE * 4
     assert backfill.copy_game(clickhouse, game_id, path, block_rows=5_000) == total
     assert _counts(clickhouse) == total
+
+
+def test_verify_ignores_events_received_while_it_runs(clickhouse, clickhouse_settings, monkeypatch):
+    # On the server, live dual-written events landed in ClickHouse after the (slow) SQLite side
+    # was counted and before ClickHouse was, which reported a false MISMATCH.
+    storage, game_id, path = _game(clickhouse_settings)
+    batches = list(generate(400, days=2))
+    early, late = batches[: len(batches) // 2], batches[len(batches) // 2 :]
+    for country, batch in early:
+        storage.ingest(game_id, Batch.model_validate(batch), country=country)
+    backfill.copy_game(clickhouse, game_id, path)
+    real = backfill._clickhouse_totals
+
+    def late_arrivals(*args, **kwargs):
+        for country, batch in late:
+            storage.ingest(game_id, Batch.model_validate(batch), country=country)
+        backfill.copy_game(clickhouse, game_id, path)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(backfill, "_clickhouse_totals", late_arrivals)
+    assert backfill.verify_game(clickhouse, game_id, path)
