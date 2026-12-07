@@ -33,6 +33,7 @@ x-clickhouse-env: &clickhouse-env
   AVN_CLICKHOUSE_DATABASE: ${AVN_CLICKHOUSE_DATABASE:-avn_analytics}
   AVN_QUERY_SECONDS: ${AVN_QUERY_SECONDS:-120}
   AVN_QUERY_MEMORY: ${AVN_QUERY_MEMORY:-1073741824}
+  AVN_READS: ${AVN_READS:-sqlite}
 
 services:
   clickhouse:
