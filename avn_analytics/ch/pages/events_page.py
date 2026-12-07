@@ -250,3 +250,38 @@ def detail(clickhouse, storage, game_id, name, start, end, filters, timezone_off
         params=params,
         samples=samples,
     )
+
+
+def activity(
+    clickhouse, storage, game_id, name, start, end, filters, tree=None, timezone_offset_minutes=0
+):
+    """Conditional activity on the Event detail and custom columns."""
+    from ...events import activity_answer
+    from ..filters import condition_sql
+
+    storage.get_game(game_id)
+    b = Binder()
+    scope = Scope(b, game_id, start, end, filters)
+    clickhouse = exact(clickhouse)
+    active = clickhouse.read(
+        f"SELECT uniqExact(events.player) FROM {scope.from_sql} WHERE {scope.where}", b.values
+    ).result_rows[0][0]
+    predicate = condition_sql(b, tree) if tree else "1"
+    where = f"{scope.where} AND events.name = {b.text(name)} AND ({predicate})"
+    (totals,) = rows(
+        clickhouse,
+        f"SELECT count() AS events, uniqExact(events.player) AS players, "
+        f"countIf({IDENTIFIED}) AS identified_events FROM {scope.from_sql} WHERE {where}",
+        b.values,
+    )
+    daily = {
+        r["day"].isoformat(): r
+        for r in rows(
+            clickhouse,
+            f"""SELECT
+        {local_day(b, timezone_offset_minutes)} AS day, count() AS events,
+        uniqExact(events.player) AS players FROM {scope.from_sql} WHERE {where} GROUP BY day""",
+            b.values,
+        )
+    }
+    return activity_answer(start, end, timezone_offset_minutes, totals, active, daily)

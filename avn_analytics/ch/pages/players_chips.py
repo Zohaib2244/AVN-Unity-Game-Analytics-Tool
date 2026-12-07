@@ -9,10 +9,12 @@ Cost, paid-back and churn chips name players found elsewhere (the cost service, 
 player_chips.resolve_costs turns them into player lists first, as on the SQLite path.
 """
 
-from ... import player_chips
+from functools import partial
+
+from ... import player_chips, segments
 from ..filters import IDENTIFIED, Binder, Scope, segment_sql
-from ..players import summary
-from . import exact, rows
+from ..players import summary, summary_sql
+from . import acquisition, churn, exact, rows
 
 
 def options(clickhouse, storage, game_id):
@@ -40,7 +42,17 @@ def options(clickhouse, storage, game_id):
             b.values,
         )
 
-    return player_chips._option_lists(values)
+    b = Binder()
+    pairs = rows(
+        clickhouse,
+        f"""SELECT campaign, media_source AS source, count() AS players
+        FROM ({summary_sql(b, game_id)}) WHERE campaign IS NOT NULL GROUP BY campaign, source""",
+        b.values,
+    )
+    return {
+        **player_chips._option_lists(values),
+        "campaign_sources": player_chips._campaign_sources(pairs),
+    }
 
 
 def counts(clickhouse, storage, game_id, start, end, filters, items):
@@ -50,7 +62,7 @@ def counts(clickhouse, storage, game_id, start, end, filters, items):
     scope = Scope(b, game_id, start, end, filters)
     columns = ["uniqExact(events.player) AS everyone"]
     for index, item in enumerate(items):
-        found = player_chips.resolved(storage, game_id, item["definition"]["chips"])
+        found = resolved(clickhouse, storage, game_id, item["definition"]["chips"])
         tests = [segment_sql(b, game_id, condition) for condition in found] or ["1"]
         columns.append(f"uniqExactIf(events.player, {' AND '.join(tests)}) AS group_{index}")
     (row,) = rows(
@@ -72,6 +84,7 @@ def player_values(clickhouse, storage, game_id, players):
     game = storage.get_game(game_id)
     found = {
         pid: {
+            "source": row["media_source"],
             "campaign": row["campaign_max"],
             "cday": row["open_time"].date().isoformat() if row["open_time"] else None,
             "earned": row["ad_revenue"] + row["banner_revenue"],
@@ -79,3 +92,63 @@ def player_values(clickhouse, storage, game_id, players):
         for pid, row in summary(exact(clickhouse), game_id, list(players)).items()
     }
     return player_chips.values_answer(storage, game, found)
+
+
+def resolved(clickhouse, storage, game_id, chips):
+    """Resolve cost and churn chips using ClickHouse event reads and the cost records."""
+    found = player_chips.conditions(chips)
+    value = None
+    result = []
+    for item in found:
+        if "churn" in item:
+            b = Binder()
+            scope = Scope(b, game_id, None, None, churn.churn_risk.EXCLUDED)
+            last = clickhouse.read(
+                f"SELECT maxOrNull({churn._day()}) FROM {scope.from_sql} WHERE {scope.where}",
+                b.values,
+            ).result_rows[0][0]
+            b = Binder()
+            wanted = churn.churn_risk.STATES if item["churn"] == "any" else (item["churn"],)
+            ids = (
+                []
+                if last is None
+                else [
+                    row[0]
+                    for row in clickhouse.read(
+                        f"SELECT pid FROM ({churn._players(b, game_id, last)}) "
+                        f"WHERE state IN {b.texts(wanted)}",
+                        b.values,
+                    ).result_rows
+                ]
+            )
+            result.append({"players": ids})
+        elif "cost" in item:
+            if value is None:
+                value = player_chips._cost_values(
+                    storage, game_id, loader=partial(acquisition.load, exact(clickhouse))
+                )
+            low, high = segments.money(item["min"]), segments.money(item["max"])
+            result.append(
+                {
+                    "players": [
+                        pid
+                        for pid, numbers in value.items()
+                        if (low is None or numbers[item["cost"]] >= low)
+                        and (high is None or numbers[item["cost"]] <= high)
+                    ]
+                }
+            )
+        else:
+            result.append(item)
+    return result
+
+
+def apply_filters(clickhouse, storage, game_id, filters):
+    filters = dict(filters)
+    chips = filters.pop("player_group", [])
+    if chips:
+        filters["segments"] = [
+            *filters.get("segments", []),
+            *resolved(clickhouse, storage, game_id, chips),
+        ]
+    return filters

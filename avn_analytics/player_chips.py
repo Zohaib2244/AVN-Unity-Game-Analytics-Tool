@@ -315,11 +315,13 @@ def resolve_costs(storage, game_id, found):
     return resolved
 
 
-def _cost_values(storage, game_id):
+def _cost_values(storage, game_id, *, loader=None):
     from . import acquisition, acquisition_report, costs
 
     game = storage.get_game(game_id)
-    data = acquisition._load(storage, game_id, "0001-01-01T00:00:00Z", "9999-12-31T00:00:00Z", {})
+    data = (loader or acquisition._load)(
+        storage, game_id, "1900-01-01T00:00:00Z", "2299-12-31T00:00:00Z", {}
+    )
     players = data.get("players") or []
     days = sorted({item["cday"] for item in players})
     rows = []

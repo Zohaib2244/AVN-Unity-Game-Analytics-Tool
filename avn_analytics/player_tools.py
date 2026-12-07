@@ -154,6 +154,37 @@ def profile(storage, game_id, player, start, end):
         ).fetchall()
     base = player_summary.player_summary(storage, game_id, player)
 
+    return profile_answer(
+        player,
+        start,
+        end,
+        base,
+        installs,
+        device_snapshots,
+        sessions,
+        snapshots,
+        paid,
+        banner,
+        killed,
+        launches,
+    )
+
+
+def profile_answer(
+    player,
+    start,
+    end,
+    base,
+    installs,
+    device_snapshots,
+    sessions,
+    snapshots,
+    paid,
+    banner,
+    killed,
+    launches,
+):
+    """Word a profile from bounded snapshots and aggregate revenue/exit rows."""
     install_row, install = _first(installs, "Install")
     if install_row:
         attribution = {
@@ -288,6 +319,11 @@ def raw_events(
                 LIMIT ? OFFSET ?""",
             [*args, limit, offset],
         ).fetchall()
+    return raw_events_answer(player, total, found, offset, archive_note)
+
+
+def raw_events_answer(player, total, found, offset, archive_note=None):
+    """Word and cap one page of raw events from either event store."""
     events, used = [], 0
     for row in found:
         params = {

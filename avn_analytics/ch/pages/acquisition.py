@@ -151,7 +151,18 @@ def report(clickhouse, storage, game_id, start, end, filters, start_day, end_day
     )
 
 
-def cohorts(clickhouse, storage, game_id, start, end, filters, start_day, end_day, campaign=None, source=None):
+def cohorts(
+    clickhouse,
+    storage,
+    game_id,
+    start,
+    end,
+    filters,
+    start_day,
+    end_day,
+    campaign=None,
+    source=None,
+):
     return acquisition_report.cohorts(
         storage,
         game_id,

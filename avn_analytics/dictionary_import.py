@@ -198,11 +198,13 @@ def _template_events(state, options):
     return chosen
 
 
-def prepare(storage, game_id, options: ImportOptions):
+def prepare(storage, game_id, options: ImportOptions, *, state_loader=None):
     """The template file and the agent prompt for a set of import options."""
     game = storage.get_game(game_id)
     with _event_inputs(storage, game_id) as connection:
-        state = _state(storage, game_id, connection)
+        state = (
+            state_loader(storage, game_id) if state_loader else _state(storage, game_id, connection)
+        )
     names = _template_events(state, options)
     truncated = len(names) > MAX_TEMPLATE_EVENTS
     events = {}
@@ -545,7 +547,7 @@ def plan(state, game_id, file: ImportFile, options: ImportOptions, exclude):
     }
 
 
-def run(storage, game_id, request, actor):
+def run(storage, game_id, request, actor, *, state_loader=None):
     """Dry run when the request has no `preview`; otherwise apply what that preview showed."""
     storage.get_game(game_id)
     options = request.options or request.file.options
@@ -556,7 +558,9 @@ def run(storage, game_id, request, actor):
     ):
         if not records:
             connection.execute("BEGIN IMMEDIATE")
-        state = _state(storage, game_id, connection)
+        state = (
+            state_loader(storage, game_id) if state_loader else _state(storage, game_id, connection)
+        )
         result = plan(state, game_id, request.file, options, request.exclude)
         if request.preview is None:
             return result | {"applied": False, "batch_id": None}

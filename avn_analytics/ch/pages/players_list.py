@@ -8,19 +8,18 @@ session's length and outcome from ch/sessions.py, over the same events the SQLit
 list is sorted and paged in SQL; only the page's rows (and their highest level and last event)
 reach Python, and insights.player_listing_answer words the page.
 
-Value columns (a parameter's latest, first or most common value) and the money sorts (campaign,
-earned, paid back) still answer from SQLite (`supports`): they are worked out per player in Python
-today and move with the NutBot tools that share them (phase 6).
+Value columns and money sorts are computed in SQL before paging.
 """
 
 import json
 
 from fastapi import HTTPException
 
-from ... import insights, rules
+from ... import costs, insights, rules
 from .. import filters as sql
 from .. import sessions
 from ..filters import IDENTIFIED, SESSION, Binder, Scope
+from ..players import summary_sql
 from . import exact, rows, time_text
 
 SORTS = {
@@ -37,11 +36,9 @@ SORTS = {
 }
 
 
-def supports(sort="last_seen", metrics=(), **_options):
-    """Whether this page can answer the question (else the route asks SQLite)."""
-    return sort not in insights.VALUE_SORTS and not any(
-        (metric.get("agg") or "count") in rules.VALUE_AGGS for metric in metrics
-    )
+def supports(**_options):
+    """All Players page question shapes are supported."""
+    return True
 
 
 def version_key_sql(value):
@@ -65,6 +62,24 @@ def _metric_sql(b, metric, scope):
     if agg in ("first", "last"):
         function = "minOrNullIf" if agg == "first" else "maxOrNullIf"
         return f"{function}(events.client_time, {condition})", "time"
+    if agg in rules.VALUE_AGGS:
+        of = metric.get("of") or metric.get("param")
+        if not of:
+            raise ValueError("Choose which parameter to show")
+        rules.param_path(of)
+        token = f"JSONExtractRaw(events.raw, 'params', {b.text(of)})"
+        present = f"{token} NOT IN ('', 'null')"
+        keyed = f"(events.client_time, {token})"
+        if agg == "value_common":
+            values = f"groupArrayIf({keyed}, {condition} AND {present})"
+            tokens = f"arrayDistinct(arrayMap(x -> x.2, {values}))"
+            ranked = (
+                f"arraySort(t -> (arrayCount(x -> x.2 = t, {values}), "
+                f"arrayMax(arrayMap(x -> x.1, arrayFilter(x -> x.2 = t, {values}))), t), {tokens})"
+            )
+            return f"nullIf(arrayElement({ranked}, -1), '')", "value"
+        function = "minOrNullIf" if agg == "value_first" else "maxOrNullIf"
+        return f"({function}({keyed}, {condition} AND {present})).2", "value"
     of = metric.get("of") or metric.get("param")
     if agg not in ("max", "min", "sum") or not of:
         raise ValueError("Choose which parameter to total or compare")
@@ -97,6 +112,8 @@ def players(
     storage.get_game(game_id)
     if sort.startswith("metric") and sort[6:].isdigit() and int(sort[6:]) < len(metrics):
         order_by = f"m{int(sort[6:])}"
+    elif sort in insights.VALUE_SORTS:
+        order_by = "money_value"
     elif sort in SORTS:
         order_by = SORTS[sort]
     else:
@@ -167,6 +184,30 @@ def players(
                l.total_play_seconds AS total_play_seconds,
                {version_key_sql("p.app_version")} AS version_sort
         FROM ({grouped}) AS p LEFT JOIN ({lengths}) AS l ON l.player = p.player"""
+    if sort in insights.VALUE_SORTS:
+        lifetime = summary_sql(b, game_id)
+        if sort == "campaign":
+            worth = "v.campaign_max"
+        elif sort == "earned":
+            worth = "round(round(v.ad_revenue + v.banner_revenue, 6), 4)"
+        else:
+            cpi = _cpi_sql(b, clickhouse, storage, game_id)
+            worth = f"if(isNull({cpi}), NULL, round(round(round(v.ad_revenue + v.banner_revenue, 6), 4) / ({cpi}), 4))"
+        listed = (
+            f"SELECT p.*, {worth} AS money_value FROM ({listed}) AS p "
+            f"LEFT JOIN ({lifetime}) AS v ON v.player = p.player"
+        )
+    order_sql = f"{order_by} IS NULL, {order_by} {direction}, last_seen DESC, player"
+    if sort in insights.VALUE_SORTS:
+        order_sql = f"{order_by} IS NULL, {order_by} {direction}, player"
+    elif sort.startswith("metric") and kinds[int(sort[6:])] == "value":
+        # SQLite orders numbers before text, with text that is only a number made numeric.
+        text = f"if(startsWith({order_by}, '\"'), JSONExtractString({order_by}), {order_by})"
+        number = f"toFloat64OrNull({text})"
+        order_sql = (
+            f"{order_by} IS NULL, isNull({number}) {direction}, "
+            f"{number} {direction}, if(isNull({number}), {text}, '') {direction}, last_seen DESC, player"
+        )
     # Two plain reads rather than one with two scalar subqueries: each subquery would carry the
     # environment join and its own pipeline under FINAL.
     (total,) = rows(clickhouse, f"SELECT count() AS total FROM ({grouped})", b.values)
@@ -179,7 +220,7 @@ def players(
     found = rows(
         clickhouse,
         f"""SELECT * FROM ({listed})
-            ORDER BY {order_by} IS NULL, {order_by} {direction}, last_seen DESC, player
+            ORDER BY {order_sql}
             LIMIT {b.integer(limit)} OFFSET {b.integer(offset)}""",
         b.values,
     )
@@ -201,7 +242,13 @@ def players(
         }
         for position, kind in enumerate(kinds):
             value = row[f"m{position}"]
-            item[f"m{position}"] = time_text(value) if kind == "time" else value
+            item[f"m{position}"] = (
+                time_text(value)
+                if kind == "time"
+                else rules.metric_value("x" + rules.VALUE_MARK + value)
+                if kind == "value" and value is not None
+                else value
+            )
         page.append(item)
     highest, last_events = _progress(clickhouse, scope, [item["player"] for item in page])
     return insights.player_listing_answer(
@@ -235,3 +282,37 @@ def _progress(clickhouse, scope, ids):
         name, raw = row["last"]
         last_events[row["player"]] = insights.last_event(name, json.loads(raw).get("params") or {})
     return highest, last_events
+
+
+def _cpi_sql(b, clickhouse, storage, game_id):
+    """A cost-record lookup, joined by media source, campaign and install day."""
+    game = storage.get_game(game_id)
+    if not storage.settings.cost_api_url:
+        return "CAST(NULL AS Nullable(Float64))"
+    c = Binder()
+    first, last = clickhouse.read(
+        f"SELECT minOrNull(client_time), maxOrNull(client_time) FROM events "
+        f"WHERE game_id = {c.game(game_id)} AND name = 'first_open'",
+        c.values,
+    ).result_rows[0]
+    if first is None:
+        return "CAST(NULL AS Nullable(Float64))"
+    costs.ensure(storage, game, first.date().isoformat(), last.date().isoformat())
+    parts = {}
+    for row in costs.rows(storage, game, first.date().isoformat(), last.date().isoformat()):
+        key = (row["network"], row["campaign"], row["day"])
+        spend, bought = parts.get(key, (0.0, 0))
+        parts[key] = spend + row["cost"], bought + row["installs"]
+    branches = []
+    for (source, campaign, day), (spend, bought) in parts.items():
+        if spend and bought:
+            branches.extend(
+                [
+                    f"(v.media_source, v.campaign_max, toString(toDate(v.open_time))) = "
+                    f"({b.text(source)}, {b.text(campaign)}, {b.text(day)})",
+                    repr(spend / bought),
+                ]
+            )
+    return (
+        f"multiIf({', '.join(branches)}, NULL)" if branches else "CAST(NULL AS Nullable(Float64))"
+    )

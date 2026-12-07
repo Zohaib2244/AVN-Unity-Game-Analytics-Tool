@@ -74,7 +74,7 @@ def versions_answer(game_id, rows):
     return {"versions": rows, "deleting": deleting}
 
 
-def start(storage, game_id, chosen, confirm, done=None):
+def start(storage, game_id, chosen, confirm, done=None, *, clickhouse=None):
     """Check the request and delete in a background thread; returns at once."""
     game = storage.get_game(game_id)
     if confirm != game["bundle_id"]:
@@ -82,8 +82,9 @@ def start(storage, game_id, chosen, confirm, done=None):
     chosen = sorted({version for version in chosen if version})
     if not chosen:
         raise HTTPException(400, "Choose at least one version")
-    with storage.connect(storage.game_path(game_id)) as connection:
-        _require_unarchived(connection)
+    if storage.settings.events_store != "clickhouse":
+        with storage.connect(storage.game_path(game_id)) as connection:
+            _require_unarchived(connection)
     with _lock:
         if game_id in _running:
             raise HTTPException(409, "Already deleting events for this game")
@@ -91,7 +92,7 @@ def start(storage, game_id, chosen, confirm, done=None):
 
     def run():
         try:
-            removed = delete(storage, game_id, chosen)
+            removed = delete(storage, game_id, chosen, clickhouse=clickhouse)
             if done:
                 done(removed)
         except Exception:
@@ -104,8 +105,33 @@ def start(storage, game_id, chosen, confirm, done=None):
     return {"status": "deleting", "versions": chosen}
 
 
-def delete(storage, game_id, chosen):
+def delete(storage, game_id, chosen, *, clickhouse=None):
     """Remove these versions' events and their facts, a window at a time; returns the count."""
+    if clickhouse is not None:
+        from .ch.filters import Binder
+
+        b = Binder()
+        where = f"game_id = {b.game(game_id)} AND app_version IN {b.texts(chosen)}"
+        count = clickhouse.read(
+            f"SELECT count() FROM events WHERE {where}", b.values, final=True
+        ).result_rows[0][0]
+        # Wait for the mutation so a completed deletion cannot keep serving the old version.
+        clickhouse.writer.command(
+            f"ALTER TABLE events DELETE WHERE {where}",
+            parameters=b.values,
+            settings={"mutations_sync": 2},
+        )
+        clickhouse.writer.command(
+            f"ALTER TABLE ingest_tally DELETE WHERE {where}",
+            parameters=b.values,
+            settings={"mutations_sync": 2},
+        )
+        if storage.settings.events_store == "clickhouse":
+            storage.reads.clear()
+            storage.scans.clear()
+            return count
+    if storage.settings.events_store == "clickhouse":
+        raise RuntimeError("ClickHouse is not configured for event deletion")
     marks = ",".join("?" * len(chosen))
     removed = 0
     with storage.connect(storage.game_path(game_id)) as connection:

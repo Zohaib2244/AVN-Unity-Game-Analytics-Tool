@@ -1112,6 +1112,11 @@ def discovery(storage, game_id):
                 example = str(value)[:60]
                 if len(param["examples"]) < 3 and example not in param["examples"]:
                     param["examples"].append(example)
+    return discovery_answer(definitions, observed)
+
+
+def discovery_answer(definitions, observed):
+    """Dictionary gaps and stale events from typed parameter and event totals."""
     missing = []
     for name, event in observed.items():
         defined = definitions.get(name)

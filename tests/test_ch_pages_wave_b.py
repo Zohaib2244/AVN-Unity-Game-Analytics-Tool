@@ -514,12 +514,12 @@ def test_players_rules_and_search_match(ch_games, game, window, start, end, labe
         _ask_players(ch_games, game, start, end, chosen, search=search)
 
 
-def test_players_value_questions_stay_on_sqlite():
+def test_players_value_questions_are_supported():
     from avn_analytics.ch.pages import players_list as ch_players
 
     assert ch_players.supports(sort="events", metrics=[{"event": "x", "agg": "max", "of": "y"}])
-    assert not ch_players.supports(sort="earned")
-    assert not ch_players.supports(metrics=[{"event": "x", "agg": "value_last", "of": "y"}])
+    assert ch_players.supports(sort="earned")
+    assert ch_players.supports(metrics=[{"event": "x", "agg": "value_last", "of": "y"}])
 
 
 def test_players_route(ch_games, apps):
