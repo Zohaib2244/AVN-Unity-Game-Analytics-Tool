@@ -206,6 +206,15 @@ When the move is done these go away (code, settings, tests, docs):
   `AVN_READ_CACHE_SECONDS`, `AVN_SCAN_PROCESSES`, `AVN_MAX_SCAN_EVENTS`, `AVN_RAW_RETENTION_DAYS`,
   `AVN_ARCHIVE_DIR`, `AVN_ANALYTICS_READ_MODE`, ...).
 
+- The migration switches themselves (owner, 2026-12-07: no options left behind): `AVN_EVENTS_STORE`,
+  `AVN_READS`, `AVN_RECORDS_STORE` and every `if settings.reads == ...` / SQLite branch they guard,
+  the dual-write path, `ch/backfill.py`, `ch/copy_records.py`, `scripts/ch_compare.py`, the
+  SQLite-vs-ClickHouse parity tests, `scripts/benchmark_clickhouse.py`, and every SQLite dependency
+  (`sqlite3` use, the pinned SQLite build and its `LD_LIBRARY_PATH` setup, `SQLITE_TMPDIR`). After
+  phase 7 the app has one storage path: ClickHouse.
+- The old data on the server: per-game `.sqlite3` files (+ `-wal`/`-shm`), `registry.sqlite3`,
+  `sqlite-tmp/`, `deleted/` (owner, 2026-12-07: no copy kept), removed by hand at cutover.
+
 What stays: the ingest and admin APIs, the website, NutBot and its agents, the MCP server, Remote
 Config / A-B tests / audiences / the planner (their storage moves), exports (now produced by
 ClickHouse), usage analytics, the Unity SDK.
