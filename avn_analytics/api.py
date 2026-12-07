@@ -71,6 +71,7 @@ from .ch.pages import catalog as ch_catalog
 from .ch.pages import events_page as ch_events
 from .ch.pages import facets as ch_facets
 from .ch.pages import mappings_status as ch_mappings_status
+from .ch.pages import players_summary as ch_players_summary
 from .config import Settings
 from .exports import build_export, period_bounds
 from .mcp_keys import McpKeys
@@ -1634,7 +1635,12 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         game_id: UUID,
         player: Annotated[str, Query(min_length=1, max_length=128)],
     ):
-        return player_summary.player_summary(storage, str(game_id), player)
+        return ch_or_sqlite(
+            ch_players_summary.player_summary_page,
+            player_summary.player_summary,
+            str(game_id),
+            player,
+        )()
 
     @admin_api.get("/v1/games/{game_id}/insights/device-specs")
     def insights_device_specs(

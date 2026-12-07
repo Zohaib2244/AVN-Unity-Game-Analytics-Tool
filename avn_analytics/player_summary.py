@@ -437,19 +437,36 @@ def player_summary(storage, game_id, player):
         {"name": row["name"], "ts": row["client_ts"], "params": json.loads(row["params"] or "{}")}
         for row in reversed(rows[:MAX_ROWS])  # the newest are kept, oldest first again
     ]
+
+    def first_day():
+        with storage.connect(storage.game_path(game_id)) as connection:
+            source = read_source(storage, connection)
+            return connection.execute(
+                f"SELECT substr({source.text(f'min({source.time})')}, 1, 10) FROM {source.table}"
+            ).fetchone()[0]
+
+    return answer(storage, game_id, player, events, spans, len(rows) > MAX_ROWS, first_day)
+
+
+def answer(storage, game_id, player, events, spans, partial, first_day):
+    """The page from one player's events (READ_EVENTS, oldest first, the newest MAX_ROWS) and
+    session spans; `first_day()` gives the game's first day of data (shared with
+    ch/pages/players_summary.py)."""
     summary = summarize(events, spans)
-    summary["cost"] = _cost(storage, game_id, summary, spans[0][0][:10] if spans else None)
+    summary["cost"] = _cost(
+        storage, game_id, summary, spans[0][0][:10] if spans else None, first_day
+    )
     return {
         "player": player,
         "events_counted": len(events),
-        "partial": len(rows) > MAX_ROWS,
+        "partial": partial,
         "first_seen": spans[0][0] if spans else None,
         "last_seen": spans[-1][1] if spans else None,
         **summary,
     }
 
 
-def _cost(storage, game_id, summary, first_seen_day):
+def _cost(storage, game_id, summary, first_seen_day, first_day):
     """What this player cost: their campaign's cost per install on their install day (the cost
     service's cost / its installs that day), and how much of it their ad revenue has paid back.
     Organic players and players with no install record cost nothing we know of; a player whose ad
@@ -463,11 +480,7 @@ def _cost(storage, game_id, summary, first_seen_day):
     if str(install.get("media_source") or "").lower() == "organic" or not install.get("campaign"):
         return {"state": "organic"}
     game = storage.get_game(game_id)
-    with storage.connect(storage.game_path(game_id)) as connection:
-        source = read_source(storage, connection)
-        first_day = connection.execute(
-            f"SELECT substr({source.text(f'min({source.time})')}, 1, 10) FROM {source.table}"
-        ).fetchone()[0]
+    first_day = first_day()
     probe = {"cday": day, "click": install.get("click_time")}
     if day and first_day and acquisition_report._updated(probe, first_day):
         return {"state": "updated", "campaign": install["campaign"]}

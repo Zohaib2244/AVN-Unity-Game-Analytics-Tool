@@ -322,3 +322,39 @@ def test_catalog_route(ch_games, apps):
         )
         _same(_catalog_settled(sqlite, counts), _catalog_settled(reads, counts))
         assert sqlite["events"]
+
+
+# --- Player summary ---------------------------------------------------------------------------
+
+
+def _players_of(ch_games, game, count=8):
+    from parity import _sample_players
+
+    return [*_sample_players(ch_games.storage, getattr(ch_games, game), count), "nobody-at-all"]
+
+
+@pytest.mark.parametrize("game", ["parity", "sdk"])
+def test_player_summary_matches(ch_games, monkeypatch, game):
+    from avn_analytics import player_summary
+    from avn_analytics.ch.pages import players_summary as ch_players_summary
+
+    storage, game_id = ch_games.storage, getattr(ch_games, game)
+    for limit in (player_summary.MAX_ROWS, 5):
+        monkeypatch.setattr(player_summary, "MAX_ROWS", limit)
+        for player in _players_of(ch_games, game):
+            expected = player_summary.player_summary(storage, game_id, player)
+            actual = ch_players_summary.player_summary_page(
+                ch_games.clickhouse, storage, game_id, player
+            )
+            _same(expected, actual)
+    assert expected["events_counted"] == 0  # "nobody-at-all"
+
+
+def test_player_summary_route(ch_games, apps):
+    for game in ("parity", "sdk"):
+        game_id = getattr(ch_games, game)
+        for player in _players_of(ch_games, game, 2):
+            sqlite, reads = same_answer(
+                apps, f"/v1/games/{game_id}/insights/player-summary", player=player
+            )
+            _same(sqlite, reads)
