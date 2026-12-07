@@ -6,11 +6,14 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from conftest import records_settings_for
 from parity import make_storage
 from synthetic import generate
 
-from avn_analytics import analytics, materialize
+from avn_analytics import analytics, ch, materialize
+from avn_analytics.config import Settings
 from avn_analytics.models import Batch, GameCreate
+from avn_analytics.storage import Storage
 
 
 def _game(storage, name):
@@ -82,11 +85,20 @@ class _Running:
 
 
 @pytest.fixture
-def storage(tmp_path, monkeypatch):
+def storage(tmp_path, monkeypatch, request):
     monkeypatch.setattr(materialize, "POLL_SECONDS", 0.05)
     monkeypatch.setattr(materialize, "HEARTBEAT_SECONDS", 0.1)
     monkeypatch.setattr(materialize, "PENDING_SECONDS", 0.1)
-    return make_storage(tmp_path, analytics_batch_rows=100)
+    if getattr(request, "param", "sqlite") == "sqlite":
+        yield make_storage(tmp_path, analytics_batch_rows=100)
+        return
+    setup = records_settings_for(request, "clickhouse")
+    settings = setup(Settings(data_dir=tmp_path, analytics_batch_rows=100))
+    with ch.connect(settings) as clickhouse:
+        storage = Storage(settings, clickhouse=clickhouse)
+        storage.initialize()
+        materialize.install_record_control(storage)
+        yield storage
 
 
 def test_a_new_installation_starts_as_configured_and_the_stored_choice_wins_afterwards(tmp_path):
@@ -167,6 +179,7 @@ def test_rapid_start_and_stop_end_in_the_last_request(storage):
         assert _wait(lambda: materialize.describe(storage)["state"] == "stopped", 5)
 
 
+@pytest.mark.parametrize("storage", ["sqlite", "clickhouse"], indirect=True)
 def test_an_acknowledgement_of_an_older_request_never_counts_for_a_newer_one(storage):
     worker = materialize.Worker(storage, identity="slow")
     materialize.set_desired(storage, "stopped", "a@example.com")
@@ -181,6 +194,7 @@ def test_an_acknowledgement_of_an_older_request_never_counts_for_a_newer_one(sto
     assert materialize.describe(storage)["state"] == "stopped"
 
 
+@pytest.mark.parametrize("storage", ["sqlite", "clickhouse"], indirect=True)
 def test_a_worker_that_stops_reporting_is_unavailable_not_stopped(storage):
     later = datetime.now(UTC) + timedelta(seconds=materialize.UNAVAILABLE_SECONDS + 1)
     worker = materialize.Worker(storage, identity="gone")
@@ -192,6 +206,7 @@ def test_a_worker_that_stops_reporting_is_unavailable_not_stopped(storage):
     assert materialize.check_health(storage, now=later) == 1
 
 
+@pytest.mark.parametrize("storage", ["sqlite", "clickhouse"], indirect=True)
 def test_only_one_worker_works_at_a_time(storage, monkeypatch):
     monkeypatch.setattr(materialize, "SLICE_SECONDS", 0)  # one step per tick
     game_id = _older_game(storage, events=1500, seed=8)

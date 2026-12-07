@@ -12,8 +12,8 @@ from avn_analytics.events import _suggestions
 
 
 @pytest.fixture
-def apps(tmp_path):
-    settings = Settings(data_dir=tmp_path, admin_token=TOKEN)
+def apps(tmp_path, record_settings):
+    settings = record_settings(Settings(data_dir=tmp_path, admin_token=TOKEN))
     with TestClient(create_app(settings, admin=True)) as admin:
         with TestClient(create_app(settings)) as ingest:
             yield admin, ingest

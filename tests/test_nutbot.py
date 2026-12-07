@@ -16,7 +16,7 @@ FAKE_AGENT = Path(__file__).parent / "fake_acp_agent.py"
 
 
 @pytest.fixture
-def bot(tmp_path, monkeypatch):
+def bot(tmp_path, monkeypatch, record_settings):
     """The admin app with the fake ACP agent standing in for the Claude adapter."""
     import sys
 
@@ -33,12 +33,14 @@ def bot(tmp_path, monkeypatch):
         return [{"name": "week", "used_percent": 91.0, "resets_at": None, "minutes": 10080}]
 
     monkeypatch.setattr(Limits, "_claude", fake_claude_limits)  # never touch the network
-    settings = Settings(
-        data_dir=tmp_path / "data",
-        admin_token=TOKEN,
-        nutbot_claude_acp=str(launcher),
-        nutbot_daily_limit=5,
-        nutbot_run_seconds=4,
+    settings = record_settings(
+        Settings(
+            data_dir=tmp_path / "data",
+            admin_token=TOKEN,
+            nutbot_claude_acp=str(launcher),
+            nutbot_daily_limit=5,
+            nutbot_run_seconds=4,
+        )
     )
     with TestClient(create_app(settings, admin=True)) as admin:
         yield admin, tmp_path, settings

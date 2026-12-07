@@ -15,13 +15,15 @@ from avn_analytics.models import Batch
 
 
 @pytest.fixture
-def backend(tmp_path):
-    settings = Settings(
-        data_dir=tmp_path,
-        admin_token=TOKEN,
-        lan_admin=False,
-        access_team_domain="example.cloudflareaccess.com",
-        access_audience="test-audience",
+def backend(tmp_path, record_settings):
+    settings = record_settings(
+        Settings(
+            data_dir=tmp_path,
+            admin_token=TOKEN,
+            lan_admin=False,
+            access_team_domain="example.cloudflareaccess.com",
+            access_audience="test-audience",
+        )
     )
     with TestClient(create_app(settings, admin=True, access_keys={})) as admin:
         yield admin, settings

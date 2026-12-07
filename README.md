@@ -609,6 +609,14 @@ events in both databases during the migration. Local tests start their own Click
 the binary cached by
 `scripts/setup.sh`.
 
+To switch the app records, stop the writers and run
+`python -m avn_analytics.ch.copy_records` with the SQLite source in `AVN_DATA_DIR` and the
+ClickHouse destination configured. The command copies and verifies the records. Run it with
+`--verify-only` to compare without writing. Once verification passes, set
+`AVN_RECORDS_STORE=clickhouse` for the admin, ingest and worker processes. The setting is
+independent of `AVN_EVENTS_STORE`. See [the records plan](docs/clickhouse/RECORDS.md) for
+coverage and the write order.
+
 Environment variables (see `.env.example`):
 
 | Variable | Default | Purpose |
