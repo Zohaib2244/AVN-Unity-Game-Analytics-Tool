@@ -577,13 +577,36 @@ kept so the page still has costs when it is down. A game is known to it by its b
 Android; an iOS game needs its store ID (such as `id123456789`), set on the Acquisition page. An
 endpoint that refuses a game makes the page say cost isn't available for that game.
 
+## Backfill SQLite events to ClickHouse
+
+With the ClickHouse connection settings exported and `AVN_DATA_DIR` pointing to the server's
+SQLite data, run the backfill using the same Python environment as the app:
+
+```bash
+python -m avn_analytics.ch.backfill --game GAME_ID --pause-ms 100
+python -m avn_analytics.ch.backfill --all --verify-only
+```
+
+Use `--all` to copy and verify every registered game, smallest SQLite database first. Each game
+copies through the last row present at the start of its pass. Re-running resumes from the last
+acknowledged block and picks up later arrivals. Avoid SQLite compaction and game-data deletes
+during the migration so the source row IDs and events stay stable.
+
+Verification reports game totals and UTC-day totals in both stores and exits with status 1 on
+any mismatch. It compares event, player and distinct event-ID counts, the first and last client
+times, and the sum of numeric `LEVEL_NUMBER` values. It also reports SQLite database and ClickHouse
+event-part sizes. Live ingest can briefly put one store ahead of the other, so use a quiet window
+for the final comparison. Unparseable or out-of-range client times use the original receipt
+time in ClickHouse and verification, and the original text is retained with the ClickHouse event.
+
 ## Configuration
 
 To try the ClickHouse foundation with Compose, set both ClickHouse passwords in `.env` and
 enable the `clickhouse` profile. Start the service and wait for its health check before
 setting `AVN_CLICKHOUSE_URL` for the apps. The bundled service uses the default user names.
-In this phase, the apps initialize the ClickHouse schema and continue to serve analytics
-from SQLite. Local tests start their own ClickHouse using the binary cached by
+Analytics reads still use SQLite. Set `AVN_EVENTS_STORE=both` on ingest to collect the same
+events in both databases during the migration. Local tests start their own ClickHouse using
+the binary cached by
 `scripts/setup.sh`.
 
 Environment variables (see `.env.example`):
@@ -600,7 +623,7 @@ Environment variables (see `.env.example`):
 | `AVN_CLICKHOUSE_PASSWORD` | Empty | Password for the ClickHouse writer. Required by the bundled service |
 | `AVN_CLICKHOUSE_READ_USER` | `avn_read` | ClickHouse read-only user |
 | `AVN_CLICKHOUSE_READ_PASSWORD` | Empty | Password for the ClickHouse reader. Required by the bundled service |
-| `AVN_CLICKHOUSE_DATABASE` | `avn_analytics` | Database the application creates and migrates on startup |
+| `AVN_CLICKHOUSE_DATABASE` | `avn_analytics` | Database the application creates and migrates |
 | `AVN_CLICKHOUSE_BIN` | `~/.cache/avn-analytics/clickhouse-26.9.19.9/clickhouse` | Local setup and test binary path. The default follows `XDG_CACHE_HOME` when set |
 | `AVN_QUERY_SECONDS` | `120` | Positive per-query time limit for ClickHouse reads, in seconds |
 | `AVN_QUERY_MEMORY` | `1073741824` | Positive per-query memory limit for ClickHouse reads, in bytes |

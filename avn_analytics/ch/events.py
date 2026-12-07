@@ -52,17 +52,22 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
 
 
+def client_stamp(event: dict, parsed: datetime | None) -> tuple[int, str | None]:
+    if parsed is not None and 1900 <= parsed.year <= 2299:
+        return _micros(parsed), None
+    return _micros(datetime.fromisoformat(event["server_ts"])), event["client_ts"]
+
+
 def row_for(event: dict, game_id: str, client_time: datetime | None = None) -> EventRow:
     """Map the complete stored envelope, including legacy fields retained only in raw."""
     client_time = client_time or _iso_time(event["client_ts"])
-    server_time = _micros(datetime.fromisoformat(event["server_ts"]))
-    usable = client_time is not None and 1900 <= client_time.year <= 2299
+    client_us, original = client_stamp(event, client_time)
     return EventRow(
         game_id=game_id,
         event_id=event["event_id"],
         name=event["name"],
-        client_time=_micros(client_time) if usable else server_time,
-        server_time=server_time,
+        client_time=client_us,
+        server_time=_micros(datetime.fromisoformat(event["server_ts"])),
         user_id=event.get("user_id"),
         device_id=event.get("device_id"),
         session_id=event.get("session_id") or "",
@@ -79,11 +84,11 @@ def row_for(event: dict, game_id: str, client_time: datetime | None = None) -> E
             for key, value in (event.get("params") or {}).items()
         },
         raw=_json(event),
-        client_ts_raw=None if usable else event["client_ts"],
+        client_ts_raw=original,
     )
 
 
-def rows_for(clickhouse: ClickHouse, game_id: str, events: Sequence[dict]) -> list[EventRow]:
+def client_times(clickhouse: ClickHouse, events: Sequence[dict]) -> dict[str, datetime | None]:
     times = {event["client_ts"]: _iso_time(event["client_ts"]) for event in events}
     irregular = [value for value, moment in times.items() if moment is None]
     if irregular:
@@ -98,11 +103,15 @@ def rows_for(clickhouse: ClickHouse, game_id: str, events: Sequence[dict]) -> li
             (value, _EPOCH + timedelta(microseconds=micros) if micros is not None else None)
             for value, micros in parsed
         )
-    return [row_for(event, game_id, times[event["client_ts"]]) for event in events]
+    return times
+
+
+def client_datetime(client_time: int) -> datetime:
+    return _EPOCH + timedelta(microseconds=client_time)
 
 
 def client_day(client_time: int) -> date:
-    return (_EPOCH + timedelta(microseconds=client_time)).date()
+    return client_datetime(client_time).date()
 
 
 def _new_rows(clickhouse: ClickHouse, game_id: str, rows: Sequence[EventRow]) -> list[EventRow]:
@@ -148,7 +157,8 @@ def insert_events(
     if not unique:
         return set()
 
-    rows = rows_for(clickhouse, game_id, list(unique.values()))
+    times = client_times(clickhouse, list(unique.values()))
+    rows = [row_for(event, game_id, times[event["client_ts"]]) for event in unique.values()]
     # A receipt-time fallback changes the sorting key between retries. The ingest process
     # serializes that exceptional case, while normal batches can share async insert flushes.
     guard = _FALLBACK_LOCK if any(row.client_ts_raw is not None for row in rows) else nullcontext()
@@ -159,6 +169,11 @@ def insert_events(
                 "events",
                 new,
                 column_names=EventRow._fields,
-                settings={"async_insert": int(asynchronous), "wait_for_async_insert": 1},
+                settings={
+                    "async_insert": int(asynchronous),
+                    "wait_for_async_insert": 1,
+                    # The schema bounds every game's events to 240 monthly partitions.
+                    "max_partitions_per_insert_block": 240,
+                },
             )
     return {row.event_id for row in new}
