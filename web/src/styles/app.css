@@ -998,6 +998,17 @@ th.sortable.num .sort-arrow { order: -1; }
 .acq-table tr.picked > td:first-child { box-shadow: inset 3px 0 var(--accent); }
 .acq-table tr.total-row > td { border-bottom: var(--bw) solid var(--line-strong); }
 .acq-table td.few { opacity: .55; }
+/* Media source › campaign: a source row heads its campaigns, which sit indented beneath it. */
+.acq-table tr.acq-source > td { background: var(--nested); border-top: var(--bw) solid var(--line); }
+.acq-table tr.acq-source.picked > td { background: color-mix(in srgb, var(--accent) 9%, var(--nested)); }
+.acq-source-name { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.acq-fold { width: 22px; height: 22px; margin-inline-start: -4px; }
+.acq-fold[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.acq-campaign-name { display: inline-block; padding-inline-start: 26px; }
+.acq-table tr.acq-campaign > td:first-child { box-shadow: inset 2px 0 var(--line); }
+.acq-table tr.acq-campaign.picked > td:first-child { box-shadow: inset 3px 0 var(--accent); }
+.acq-table tr.acq-more > td { padding-block: 2px 8px; padding-inline-start: 34px; }
+.acq-table tr.acq-other > td { border-top: var(--bw) solid var(--line); }
 .ret { font-weight: 700; }
 .ret small { font-weight: 400; color: var(--dim); }
 .ret.good, .ret-cell.good { color: var(--ok); }

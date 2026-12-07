@@ -203,7 +203,7 @@ export type PlayerRow = {
   /** The highest LEVEL_NUMBER their events name, and the last event they sent (the AVN events standard's STATE and LEVEL_NUMBER). */
   highest_level?: number | null; last_event?: { name: string; state: string | null; level: number | null } | null;
   /** Campaign, install day, ad revenue so far and, when the cost service knows it, cost and paid-back share. */
-  value?: { campaign: string | null; install_day: string | null; earned: number; cost: number | null; paid_back: number | null } | null;
+  value?: { source?: string | null; campaign: string | null; install_day: string | null; earned: number; cost: number | null; paid_back: number | null } | null;
 };
 export type PlayersResult = { total: number; players: PlayerRow[]; context?: { anonymous_events?: number } };
 
@@ -460,7 +460,8 @@ export type CostState = { state: 'off' | 'no_app_id' | 'not_allowed' | 'ok' | 'f
 export type ValueByDay = Record<string, { players: number; per_player: number | null }>;
 export type Payback = { state: 'ok' | 'thin' | 'none'; break_even_day: number | null; predicted: Record<string, number>; based_on_day: number | null; players: number; paid_back_by: number | null; summary: string };
 export type AcquisitionRow = {
-  value: string; installs: number; paid?: boolean; payback?: Payback;
+  /** A campaign row's media source; a media-source row's campaigns. */
+  value: string; installs: number; paid?: boolean; payback?: Payback; source?: string; campaigns?: AcquisitionRow[];
   retention: Record<string, { players: number; rate: number | null }>;
   value_per_install: ValueByDay;
   cost: number | null; service_installs: number | null; sdk_installs: number | null; cost_per_install: number | null; seen_share: number | null; seen_share_all: number | null;
@@ -472,7 +473,7 @@ export type AcquisitionReport = {
 };
 export type CohortDay = { day: string; installs: number; retention?: Record<string, { players: number; rate: number | null }>; value_per_install: ValueByDay; cost: number | null; service_installs: number | null; sdk_installs: number | null; cost_per_install: number | null; seen_share: number | null; seen_share_all: number | null; return: Record<string, number | null>; final: boolean };
 export type AcquisitionCohorts = {
-  available: boolean; note?: string; campaign: string; campaigns: string[]; last_day: string; cost: CostState;
+  available: boolean; note?: string; campaign: string; source?: string | null; campaigns: Array<{ source: string; campaign: string }>; sources: string[]; last_day: string; cost: CostState;
   goals: ReturnGoal[]; first_sdk_version: string; game_goals: ReturnGoal[]; has_own_goals: boolean;
   days: CohortDay[]; by_calendar_day: Array<{ day: string; revenue: number; cost: number | null }>;
 };

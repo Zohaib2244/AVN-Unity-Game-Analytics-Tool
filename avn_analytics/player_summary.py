@@ -475,7 +475,9 @@ def _cost(storage, game_id, summary, first_seen_day):
     if fetched["state"] not in ("ok", "failed"):
         return {"state": fetched["state"], "campaign": install["campaign"], "install_day": day}
     rows = [
-        row for row in costs.rows(storage, game, day, day) if row["campaign"] == install["campaign"]
+        row
+        for row in costs.rows(storage, game, day, day)
+        if row["campaign"] == install["campaign"] and row["network"] == install.get("media_source")
     ]
     spent = sum(row["cost"] for row in rows)
     bought = sum(row["installs"] for row in rows)

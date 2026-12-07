@@ -1,6 +1,7 @@
 // Acquisition: where players came from, what they cost and what they earned (acquisition_report.py).
 // A plain-words answer, the sources table (installs both ways, came back, earned per install, cost per
-// install, return against the goal), then the cohorts of one campaign: by install day (table + return
+// install, return against the goal) with each media source's campaigns beneath it and Organic and
+// No install record as sources of their own, then the cohorts of one source or one of its campaigns: by install day (table + return
 // curves with the goals) or by calendar day (revenue against cost). Goals are set here, for the game
 // and per campaign. The date range picks install days.
 import { Fragment, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
@@ -16,17 +17,20 @@ import { FilterBar, useFilters } from '@/components/Filters';
 import { Heading, Metric, QueryRegion, Skeleton, useNotify } from '@/components/feedback';
 import { rangeText, resolveRange } from '@/components/DateRange';
 import { Share } from '@/components/Share';
+import { sourceId, sourceName } from '@/lib/sources';
 import { DoraScene } from '@/components/flavour';
 import { Ico } from '@/components/icons';
-import { ALL_PAID, FEW, splitTracked, RETENTION_DAYS, TABLE_DAYS, VALUE_DAYS, answer, cleanGoals, costWords, goalOn, judgedGoal, money, pct, pct1, tone } from './acquisition/model';
+import { ALL_PAID, FEW, splitTracked, RETENTION_DAYS, TABLE_DAYS, VALUE_DAYS, answer, cleanGoals, cleanPick, costWords, foldSmall, goalOn, judgedGoal, money, pct, pct1, pickedRow, pickKey, pickText, tone, type CohortPick } from './acquisition/model';
 
-const GROUPS = [{ value: 'campaign', label: 'Campaign' }, { value: 'media_source', label: 'Media source' }, { value: 'channel', label: 'Channel' }] as const;
+const GROUPS = [{ value: 'media_source', label: 'Media source › campaign' }, { value: 'channel', label: 'Channel' }] as const;
 type Group = (typeof GROUPS)[number]['value'];
 
 export function AcquisitionPage({ game }: { game: Game }): ReactElement {
   const [filters, setFilters] = useFilters(game);
-  const [group, setGroup] = useStored<Group>(`avn-acquisition-group-${game.id}`, 'campaign');
-  const [cohort, setCohort] = useStored<string>(`avn-acquisition-cohort-${game.id}`, ALL_PAID);
+  const [storedGroup, setGroup] = useStored<string>(`avn-acquisition-group-${game.id}`, 'media_source');
+  const group: Group = storedGroup === 'channel' ? 'channel' : 'media_source';
+  const [storedPick, setCohort] = useStored<unknown>(`avn-acquisition-pick-${game.id}`, { source: null, campaign: ALL_PAID });
+  const cohort = cleanPick(storedPick);
   const query = filterQuery(filters);
   const reportPath = `${gameURL(game)}/insights/acquisition?${query}&group_by=${group}`;
   const report = useRead<AcquisitionReport>(reportPath);
@@ -51,12 +55,12 @@ export function AcquisitionPage({ game }: { game: Game }): ReactElement {
                 <div><h2 title="Earned is ad revenue per install, added up from the install day. Return is that against the cost of an install.">Sources</h2></div>
                 <Segmented<Group> label="Group installs by" value={group} onChange={setGroup} options={GROUPS.map((item) => ({ ...item }))} />
               </div>
-              <SourcesTable data={data} goalsFor={goalsFor} selected={group === 'campaign' ? cohort : null} onPick={group === 'campaign' ? setCohort : undefined} />
+              <SourcesTable data={data} goalsFor={goalsFor} selected={group === 'media_source' ? cohort : null} onPick={group === 'media_source' ? setCohort : undefined} />
             </section>
           </>
         ))}
       </QueryRegion>
-      {report.data?.available ? <CohortPanel game={game} filters={query} cohort={cohort} onCohort={setCohort} settings={settings.data} payback={cohort === ALL_PAID ? report.data.all_paid.payback : report.data.rows.find((row) => row.value === cohort)?.payback} onDay={(day) => pickDays(day, day)} /> : null}
+      {report.data?.available ? <CohortPanel game={game} filters={query} cohort={cohort} onCohort={setCohort} settings={settings.data} payback={pickedRow(report.data, cohort)?.payback} onDay={(day) => pickDays(day, day)} /> : null}
     </>
   );
 }
@@ -103,13 +107,33 @@ function CostNotice({ game, data, settings }: { game: Game; data: AcquisitionRep
 
 const faint = (players: number | undefined): string => (players != null && players < FEW ? ' few' : '');
 
-function SourcesTable({ data, goalsFor, selected, onPick }: { data: AcquisitionReport; goalsFor: (name: string) => ReturnGoal[]; selected: string | null; onPick?: (name: string) => void }): ReactElement {
+type Line = { row: AcquisitionRow; kind: 'total' | 'source' | 'campaign' | 'other'; source?: string };
+
+/** Sources in reading order: All paid, each paid media source with its campaigns beneath it (small
+ *  ones folded into one line until opened), then Organic and No install record. */
+function SourcesTable({ data, goalsFor, selected, onPick }: { data: AcquisitionReport; goalsFor: (name: string) => ReturnGoal[]; selected: CohortPick | null; onPick?: (pick: CohortPick) => void }): ReactElement {
+  const [closed, setClosed] = useState<Set<string>>(() => new Set());
+  const [opened, setOpened] = useState<Set<string>>(() => new Set());
+  const toggle = (set: Set<string>, key: string) => { const next = new Set(set); if (next.has(key)) next.delete(key); else next.add(key); return next; };
   const hasCost = data.cost.state === 'ok' || data.cost.state === 'failed';
-  const rows = [...(data.rows.some((row) => row.paid) ? [data.all_paid] : []), ...data.rows];
-  const label = GROUPS.find((item) => item.value === data.group_by)?.label ?? 'Source';
+  const nested = data.group_by === 'media_source';
+  const paidRows = data.rows.filter((row) => row.paid !== false);
+  const otherRows = data.rows.filter((row) => row.paid === false);
+  const lines: Line[] = [...(paidRows.length ? [{ row: data.all_paid, kind: 'total' as const }] : [])];
+  for (const row of paidRows) {
+    lines.push({ row, kind: nested ? 'source' : 'other' });
+    if (!nested || closed.has(row.value)) continue;
+    const { shown, folded } = foldSmall(row.campaigns ?? []);
+    for (const child of opened.has(row.value) ? [...shown, ...folded] : shown) lines.push({ row: child, kind: 'campaign', source: row.value });
+    if (folded.length && !opened.has(row.value)) lines.push({ row: { ...row, value: `more:${row.value}`, installs: folded.reduce((sum, item) => sum + item.installs, 0), campaigns: folded }, kind: 'campaign', source: row.value });
+  }
+  for (const row of otherRows) lines.push({ row, kind: 'other' });
+  const all = lines.map((line) => line.row);
   // A day nobody has reached yet (a young game) has no column: it would say “—” on every row.
-  const comeBack = RETENTION_DAYS.filter((day) => rows.some((row) => row.retention[`day_${day}`]?.players));
-  const earnedDays = TABLE_DAYS.filter((day) => rows.some((row) => row.value_per_install[`day_${day}`]?.players));
+  const comeBack = RETENTION_DAYS.filter((day) => all.some((row) => row.retention[`day_${day}`]?.players));
+  const earnedDays = TABLE_DAYS.filter((day) => all.some((row) => row.value_per_install[`day_${day}`]?.players));
+  const width = 2 + comeBack.length + earnedDays.length + (hasCost ? 2 : 0);
+  const label = nested ? 'Media source › campaign' : 'Channel';
   return (
     <>
       <div className="table-wrap">
@@ -119,27 +143,41 @@ function SourcesTable({ data, goalsFor, selected, onPick }: { data: AcquisitionR
             <tr>{comeBack.map((day) => <th key={`r${day}`} className="num">{day}</th>)}{earnedDays.map((day) => <th key={`v${day}`} className="num">{day}</th>)}</tr>
           </thead>
           <tbody>
-            {rows.map((row) => <SourceRow key={row.value} row={row} comeBack={comeBack} earnedDays={earnedDays} hasCost={hasCost} goals={goalsFor(row.value)} total={row === data.all_paid} selected={selected === row.value} onPick={onPick && (row.paid !== false) ? () => onPick(row.value) : undefined} />)}
+            {lines.map((line) => {
+              const { row, kind, source } = line;
+              if (row.value.startsWith('more:')) {
+                const count = row.campaigns?.length ?? 0;
+                return <tr key={row.value} className="acq-more"><td colSpan={width}><button type="button" className="filter-clear" onClick={() => setOpened(toggle(opened, source!))}>+ {count} more campaigns · {number(row.installs)} installs, each under {FEW}</button></td></tr>;
+              }
+              const pick: CohortPick | null = kind === 'total' ? { source: null, campaign: ALL_PAID } : kind === 'source' ? { source: row.value, campaign: ALL_PAID } : kind === 'campaign' ? { source: source!, campaign: row.value } : null;
+              const name = kind === 'source' ? (
+                <span className="acq-source-name">
+                  <button type="button" className="icon-btn acq-fold" aria-expanded={!closed.has(row.value)} aria-label={`${closed.has(row.value) ? 'Show' : 'Hide'} the campaigns of ${sourceName(row.value)}`} onClick={(event) => { event.stopPropagation(); setClosed(toggle(closed, row.value)); }}><Ico name="chevron" size={12} /></button>
+                  <b>{sourceName(row.value)}</b>{sourceId(row.value) ? <span className="muted small"> {row.value}</span> : null}
+                </span>
+              ) : kind === 'campaign' ? <span className="acq-campaign-name">{row.value}</span> : <b>{kind === 'other' && nested ? sourceName(row.value) : row.value}</b>;
+              return <SourceRow key={`${kind}:${source ?? ''}:${row.value}`} row={row} name={name} kind={kind} comeBack={comeBack} earnedDays={earnedDays} hasCost={hasCost} goals={goalsFor(kind === 'campaign' ? row.value : ALL_PAID)} selected={!!pick && !!selected && pickKey(pick) === pickKey(selected)} onPick={onPick && pick ? () => onPick(pick) : undefined} />;
+            })}
           </tbody>
         </table>
       </div>
-      <p className="foot-note">A day counts only players who have had that many days · faint numbers rest on fewer than {FEW} players{onPick ? ' · pick a campaign to see its cohorts below' : ''}.</p>
+      <p className="foot-note">A day counts only players who have had that many days · faint numbers rest on fewer than {FEW} players{onPick ? ' · pick a source or a campaign to see its cohorts below' : ''}.</p>
     </>
   );
 }
 
-function SourceRow({ row, comeBack, earnedDays, hasCost, goals, total, selected, onPick }: { row: AcquisitionRow; comeBack: number[]; earnedDays: number[]; hasCost: boolean; goals: ReturnGoal[]; total: boolean; selected: boolean; onPick?: () => void }): ReactElement {
+function SourceRow({ row, name, kind, comeBack, earnedDays, hasCost, goals, selected, onPick }: { row: AcquisitionRow; name: ReactElement; kind: Line['kind']; comeBack: number[]; earnedDays: number[]; hasCost: boolean; goals: ReturnGoal[]; selected: boolean; onPick?: () => void }): ReactElement {
   const judged = judgedGoal(row, goals);
   return (
-    <tr className={`${onPick ? 'click' : ''}${selected ? ' picked' : ''}${total ? ' total-row' : ''}`} onClick={onPick} tabIndex={onPick ? 0 : undefined} onKeyDown={(event) => { if (onPick && event.key === 'Enter') onPick(); }} aria-selected={onPick ? selected : undefined}>
-      <td><b>{row.value}</b></td>
+    <tr className={`acq-${kind}${onPick ? ' click' : ''}${selected ? ' picked' : ''}${kind === 'total' ? ' total-row' : ''}`} onClick={onPick} tabIndex={onPick ? 0 : undefined} onKeyDown={(event) => { if (onPick && event.key === 'Enter') onPick(); }} aria-selected={onPick ? selected : undefined}>
+      <td>{name}</td>
       <td className="num">{number(row.installs)}{(row.sdk_installs ?? row.service_installs) ? <span className="muted" title={row.sdk_installs != null ? 'Installs on a build that sends AVN events' : 'Every install the cost service counted'}> / {number(row.sdk_installs ?? row.service_installs ?? 0)}</span> : null}</td>
       {comeBack.map((day) => { const item = row.retention[`day_${day}`]; return <td key={`r${day}`} className={`num${faint(item?.players)}`}>{item?.players && item.rate != null ? <Share part={Math.round(item.rate * item.players)} whole={item.players} percent={item.rate * 100} unit="installs" /> : <span className="muted">—</span>}</td>; })}
       {earnedDays.map((day) => { const item = row.value_per_install[`day_${day}`]; return <td key={`v${day}`} className={`num${faint(item?.players)}`}>{item?.players ? money(item.per_player, 3) : <span className="muted">—</span>}</td>; })}
       {hasCost ? (
         <>
           <td className="num">{row.cost_per_install != null ? money(row.cost_per_install) : <span className="muted">{row.paid === false ? '—' : row.cost === 0 ? 'cost 0' : 'no cost'}</span>}</td>
-          <td className="num">{judged ? <span className={`ret ${tone(judged.value, judged.goal)}`} title={`Day ${judged.goal.day} goal: ${judged.goal.percent}%`}>{pct(judged.value)} <small>d{judged.goal.day}</small></span> : <span className="muted">{goals.length ? '—' : 'set a goal'}</span>}</td>
+          <td className="num">{judged ? <span className={`ret ${tone(judged.value, judged.goal)}`} title={`Day ${judged.goal.day} goal: ${judged.goal.percent}%`}>{pct(judged.value)} <small>d{judged.goal.day}</small></span> : <span className="muted">{row.paid === false ? '—' : goals.length ? '—' : 'set a goal'}</span>}</td>
         </>
       ) : null}
     </tr>
@@ -148,12 +186,15 @@ function SourceRow({ row, comeBack, earnedDays, hasCost, goals, total, selected,
 
 /* ─── Cohorts of one campaign ─── */
 
-function CohortPanel({ game, filters, cohort, onCohort, settings, payback, onDay }: { game: Game; filters: URLSearchParams; cohort: string; onCohort: (name: string) => void; settings: CostSettings | undefined; payback?: Payback; onDay: (day: string) => void }): ReactElement {
+function CohortPanel({ game, filters, cohort, onCohort, settings, payback, onDay }: { game: Game; filters: URLSearchParams; cohort: CohortPick; onCohort: (pick: CohortPick) => void; settings: CostSettings | undefined; payback?: Payback; onDay: (day: string) => void }): ReactElement {
   const [mode, setMode] = useStored<'install' | 'calendar'>(`avn-acquisition-mode-${game.id}`, 'install');
   const navigate = useNavigate();
-  const path = `${gameURL(game)}/insights/acquisition/cohorts?${filters}${cohort && cohort !== ALL_PAID ? `&cohort=${encodeURIComponent(cohort)}` : ''}`;
+  const campaign = cohort.campaign;
+  const path = `${gameURL(game)}/insights/acquisition/cohorts?${filters}${campaign !== ALL_PAID ? `&cohort=${encodeURIComponent(campaign)}` : ''}${cohort.source ? `&cohort_source=${encodeURIComponent(cohort.source)}` : ''}`;
   const data = useRead<AcquisitionCohorts>(path);
-  const seePlayers = () => void navigate({ to: gamePath(game, 'players'), search: cohort === ALL_PAID ? { install: 'paid' } : { campaign: cohort } });
+  const search = cohort.source ? (campaign === ALL_PAID ? { source: cohort.source } : { source: cohort.source, campaign }) : { install: 'paid' };
+  const seePlayers = () => void navigate({ to: gamePath(game, 'players'), search });
+  const options = cohortOptions(data.data, cohort);
   return (
     <section className="panel section-spacing" id="acquisition-cohorts">
       <div className="panel-header">
@@ -161,9 +202,12 @@ function CohortPanel({ game, filters, cohort, onCohort, settings, payback, onDay
           <h2 title={mode === 'install' ? 'Each install day: what it cost and how much of that its players have earned back.' : 'Revenue these players made each day, against what was spent that day.'}>Cohorts</h2>
         </div>
         <div className="quiet-actions">
-          <label className="inline-field"><span className="sr-only">Campaign</span><select aria-label="Campaign" value={cohort} onChange={(event) => onCohort(event.target.value)}>{[ALL_PAID, ...(data.data?.campaigns ?? [])].map((name) => <option key={name} value={name}>{name}</option>)}</select></label>
+          <label className="inline-field"><span className="sr-only">Source or campaign</span><select aria-label="Source or campaign" value={pickKey(cohort)} onChange={(event) => { const found = options.flatMap((group) => group.items).find((item) => pickKey(item.pick) === event.target.value); if (found) onCohort(found.pick); }}>
+            <option value={pickKey({ source: null, campaign: ALL_PAID })}>{ALL_PAID}</option>
+            {options.map((group) => <optgroup key={group.source} label={sourceName(group.source)}>{group.items.map((item) => <option key={pickKey(item.pick)} value={pickKey(item.pick)}>{item.label}</option>)}</optgroup>)}
+          </select></label>
           <Segmented<'install' | 'calendar'> label="Cohorts by" value={mode} onChange={setMode} options={[{ value: 'install', label: 'By install day' }, { value: 'calendar', label: 'By calendar day' }]} />
-          {data.data && settings ? <GoalEditor game={game} campaign={cohort} goals={settings.goals} current={data.data.goals} own={data.data.has_own_goals} /> : null}
+          {data.data && settings ? <GoalEditor game={game} campaign={campaign} goals={settings.goals} current={data.data.goals} own={data.data.has_own_goals} /> : null}
           <button type="button" className="btn primary" onClick={seePlayers}><Ico name="users" size={14} /> See these players</button>
         </div>
       </div>
@@ -177,7 +221,7 @@ function CohortPanel({ game, filters, cohort, onCohort, settings, payback, onDay
 
 function InstallDays({ data, onDay }: { data: AcquisitionCohorts; onDay: (day: string) => void }): ReactElement {
   const hasCost = data.cost.state === 'ok' || data.cost.state === 'failed';
-  if (!data.days.length) return <p className="help panel-body">No installs from {data.campaign} in these days.</p>;
+  if (!data.days.length) return <p className="help panel-body">No installs from {pickText({ source: data.source ?? null, campaign: data.campaign })} in these days.</p>;
   // Days before the first player was seen here (the build didn't send AVN events yet) fold into one line.
   const { before, tracked } = splitTracked(data.days);
   return (
@@ -284,6 +328,21 @@ function CalendarDays({ data }: { data: AcquisitionCohorts }): ReactElement {
       <p className="foot-note"><span className="key revenue" /> earned by these players that day ({money(totalRevenue)} in all) · <span className="key cost" /> spent that day ({money(totalCost)}) · earnings keep coming in for days after each install, so a young campaign looks worse here than by install day.</p>
     </>
   );
+}
+
+/** The cohort picker's choices: each media source (its whole self first), then its campaigns. The
+ *  current pick stays listed while the read for these days hasn't returned it. */
+function cohortOptions(data: AcquisitionCohorts | undefined, current: CohortPick): Array<{ source: string; items: Array<{ pick: CohortPick; label: string }> }> {
+  const bySource = new Map<string, Array<{ pick: CohortPick; label: string }>>();
+  const add = (source: string, campaign: string) => {
+    const items = bySource.get(source) ?? [{ pick: { source, campaign: ALL_PAID }, label: `All of ${sourceName(source)}` }];
+    if (campaign !== ALL_PAID && !items.some((item) => item.pick.campaign === campaign)) items.push({ pick: { source, campaign }, label: campaign });
+    bySource.set(source, items);
+  };
+  for (const source of data?.sources ?? []) add(source, ALL_PAID);
+  for (const item of data?.campaigns ?? []) add(item.source, item.campaign);
+  if (current.source) add(current.source, current.campaign);
+  return [...bySource].map(([source, items]) => ({ source, items }));
 }
 
 /* ─── Goals ─── */

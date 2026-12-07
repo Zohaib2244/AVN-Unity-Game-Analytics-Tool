@@ -1,6 +1,7 @@
 // The player list: a TanStack table with a sticky header, sortable columns (the server sorts; the page
 // shown is ordered by the same comparator so the header and the rows always agree), one row per player
 // that opens in the drawer on click or Enter.
+import { campaignText } from '@/lib/sources';
 import { useMemo, useRef, type KeyboardEvent, type MouseEvent, type ReactElement } from 'react';
 import { Link } from '@tanstack/react-router';
 import { createColumnHelper, flexRender, getCoreRowModel, useReactTable, type RowData, type VisibilityState } from '@tanstack/react-table';
@@ -51,7 +52,7 @@ export function PlayersTable({ game, rows, metrics, sort, order, timezone, visib
         })()}
       </>
     ) }),
-    ...(shows.campaign ? [column.display({ id: 'campaign', header: 'Campaign', meta: { className: 'small', sortable: true }, cell: ({ row }) => row.original.value?.campaign ?? <span className="muted">—</span> })] : []),
+    ...(shows.campaign ? [column.display({ id: 'campaign', header: 'Campaign', meta: { className: 'small', sortable: true }, cell: ({ row }) => row.original.value?.campaign ? campaignText(row.original.value.source, row.original.value.campaign) : <span className="muted">—</span> })] : []),
     column.display({ id: 'level', header: () => <span title="The highest level they reached">Level</span>, meta: { className: 'num', sortable: true }, cell: ({ row }) => (row.original.highest_level != null ? number(row.original.highest_level) : '—') }),
     ...(shows.earned ? [column.display({ id: 'earned', header: () => <span title="Ad revenue from this player so far, banners included">Earned</span>, meta: { className: 'num', sortable: true }, cell: ({ row }) => (row.original.value ? `$${row.original.value.earned.toFixed(3)}` : '—') })] : []),
     ...(shows.paidBack ? [column.display({ id: 'paid_back', header: () => <span title="Earned ÷ what their campaign paid per install on their install day">Paid back</span>, meta: { className: 'num', sortable: true }, cell: ({ row }) => { const share = row.original.value?.paid_back; return share == null ? <span className="muted">—</span> : <span className={share >= 1 ? 'good-text' : undefined}>{Math.round(share * 100)}%</span>; } })] : []),

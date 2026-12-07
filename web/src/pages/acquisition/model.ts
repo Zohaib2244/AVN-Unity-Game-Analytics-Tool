@@ -1,6 +1,7 @@
 // The Acquisition page's plain logic: goals, how a return compares with its goal, the answer above
 // the table and the words for the cost service's state.
 import type { AcquisitionReport, AcquisitionRow, CostState, ReturnGoal } from '@/lib/types';
+import { campaignText, sourceName } from '@/lib/sources';
 
 export const VALUE_DAYS = [0, 1, 3, 7, 14, 30] as const;
 export const TABLE_DAYS = [0, 1, 3, 7] as const;
@@ -38,7 +39,38 @@ export function settledDay(row: Pick<AcquisitionRow, 'value_per_install'>, days:
   return solid.length ? solid[solid.length - 1]! : known.length ? known[known.length - 1]! : null;
 }
 
-/** The sentence above the sources table. */
+/** What the sources table and the cohorts show: every paid install (source null, campaign "All
+ *  paid"), one media source (campaign "All paid"), or one campaign of one media source. */
+export type CohortPick = { source: string | null; campaign: string };
+
+/** A stored pick, or every paid install when it is missing or from before campaigns had sources. */
+export function cleanPick(value: unknown): CohortPick {
+  const pick = value as Partial<CohortPick> | null;
+  if (pick && typeof pick === 'object' && typeof pick.campaign === 'string' && pick.campaign && typeof pick.source === 'string' && pick.source) return { source: pick.source, campaign: pick.campaign };
+  return { source: null, campaign: ALL_PAID };
+}
+export const pickKey = (pick: CohortPick): string => `${pick.source ?? ''}\u0000${pick.campaign}`;
+export const pickText = (pick: CohortPick): string => (!pick.source ? ALL_PAID : pick.campaign === ALL_PAID ? sourceName(pick.source) : campaignText(pick.source, pick.campaign));
+
+/** The sources-table row a pick stands for. */
+export function pickedRow(report: AcquisitionReport, pick: CohortPick): AcquisitionRow | undefined {
+  if (!pick.source) return report.all_paid;
+  const source = report.rows.find((row) => row.value === pick.source);
+  return pick.campaign === ALL_PAID ? source : source?.campaigns?.find((row) => row.value === pick.campaign);
+}
+
+/** A source's campaigns to list, and the small ones (under FEW installs and no cost) folded into
+ *  one line, only when that folds at least two. */
+export function foldSmall(campaigns: AcquisitionRow[]): { shown: AcquisitionRow[]; folded: AcquisitionRow[] } {
+  const small = campaigns.filter((row) => row.installs < FEW && !row.cost);
+  return small.length < 2 ? { shown: campaigns, folded: [] } : { shown: campaigns.filter((row) => !small.includes(row)), folded: small };
+}
+
+/** A row's name in a sentence: a campaign with its media source, a media source by its name. */
+const rowName = (report: AcquisitionReport, row: AcquisitionRow): string => (row.source ? campaignText(row.source, row.value) : report.group_by === 'media_source' ? sourceName(row.value) : row.value);
+
+/** The sentence above the sources table: the media source that brought the most paid installs,
+ *  and its biggest campaign. */
 export function answer(report: AcquisitionReport, goals: (name: string) => ReturnGoal[]): string {
   const paid = report.rows.filter((row) => row.paid && row.installs);
   if (!report.installs) return 'No player opened the game for the first time in these days.';
@@ -46,11 +78,13 @@ export function answer(report: AcquisitionReport, goals: (name: string) => Retur
   const top = [...paid].sort((a, b) => b.installs - a.installs)[0]!;
   const day = settledDay(top);
   const value = day == null ? null : top.value_per_install[`day_${day}`]?.per_player;
-  let text = `${top.value} brought ${pct(top.installs / report.installs)} of installs`;
+  let text = `${rowName(report, top)} brought ${pct(top.installs / report.installs)} of installs`;
   if (day != null && value != null) text += `; a player from it earned ${money(value)} by day ${day}`;
   const judged = judgedGoal(top, goals(top.value));
   if (judged) text += `, ${pct(judged.value)} of their cost against a day ${judged.goal.day} goal of ${judged.goal.percent}%`;
   else if (top.cost_per_install && day != null && top.return[`day_${day}`] != null) text += `, ${pct(top.return[`day_${day}`])} of their cost`;
+  const biggest = [...(top.campaigns ?? [])].sort((a, b) => b.installs - a.installs)[0];
+  if (biggest && (top.campaigns?.length ?? 0) > 1) text += `. Its biggest campaign is ${biggest.value} (${pct(biggest.installs / top.installs)} of its installs)`;
   return `${text}.`;
 }
 

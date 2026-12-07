@@ -329,14 +329,14 @@ def _cost_values(storage, game_id):
             rows = costs.rows(storage, game, days[0], days[-1])
     spend, bought = {}, {}
     for row in rows:
-        key = (row["campaign"], row["day"])
+        key = (row["network"], row["campaign"], row["day"])
         spend[key] = spend.get(key, 0.0) + row["cost"]
         bought[key] = bought.get(key, 0) + row["installs"]
     value = {}
     for item in players:
         if acquisition_report._updated(item, data["first_day"]):
             continue
-        key = (item["campaign"], item["cday"])
+        key = (item["media_source"], item["campaign"], item["cday"])
         if not bought.get(key) or not spend.get(key):
             continue
         cpi = spend[key] / bought[key]
@@ -500,7 +500,8 @@ TOP_CREATIVES = 60
 
 def options(storage, game_id):
     """What the chips can pick from, with how many players each value has: campaigns and media
-    sources (attribution), ad formats shown, paying networks and the most shown creatives."""
+    sources (attribution), ad formats shown, paying networks and the most shown creatives; plus
+    `campaign_sources`, each campaign's media source."""
     from .insights import read_source
 
     storage.get_game(game_id)
@@ -521,7 +522,13 @@ def options(storage, game_id):
                         )
                     ]
 
-                return _option_lists(values)
+                pairs = connection.execute(
+                    f"""SELECT s.campaign AS campaign, s.media_source AS source,
+                               count(*) AS players
+                        FROM {view.summary} AS s WHERE s.campaign IS NOT NULL
+                        GROUP BY 1, 2"""
+                ).fetchall()
+                return {**_option_lists(values), "campaign_sources": _campaign_sources(pairs)}
         source = read_source(storage, connection)
         table, player, param = source.table, source.player, source.param
 
@@ -538,7 +545,27 @@ def options(storage, game_id):
                 )
             ]
 
-        return _option_lists(values)
+        # Each player's first install record, as the kept rows keep it.
+        pairs = connection.execute(
+            f"""SELECT campaign, source, count(*) AS players FROM (
+                    SELECT {param("CAMPAIGN")} AS campaign, {param("MEDIA_SOURCE")} AS source,
+                           min({source.time}) AS first
+                    FROM {table} WHERE name=? AND {param("STATE")}='Install'
+                    AND {player} IS NOT NULL GROUP BY {player})
+                WHERE campaign IS NOT NULL GROUP BY 1, 2""",
+            (ATTRIBUTION,),
+        ).fetchall()
+        return {**_option_lists(values), "campaign_sources": _campaign_sources(pairs)}
+
+
+def _campaign_sources(pairs):
+    """{campaign: media source}: the source most of a campaign's players installed through, so a
+    campaign can be shown under its media source."""
+    best = {}
+    for row in sorted(pairs, key=lambda row: (-row["players"], str(row["source"]))):
+        if row["source"] is not None:
+            best.setdefault(str(row["campaign"]), str(row["source"]))
+    return best
 
 
 def _option_lists(values):
@@ -552,8 +579,9 @@ def _option_lists(values):
 
 
 def player_values(storage, game_id, players):
-    """For the rows on screen: each player's campaign, install day, ad revenue so far and, when
-    the cost service knows their campaign's day, their cost and the share of it paid back."""
+    """For the rows on screen: each player's media source and campaign, install day, ad revenue
+    so far and, when the cost service knows their campaign's day, their cost and the share of it
+    paid back. A campaign's cost is looked up under its media source."""
     if not players:
         return {}
     from . import costs
@@ -585,21 +613,34 @@ def player_values(storage, game_id, players):
                     FROM {table} WHERE {player} IN ({marks}) GROUP BY pid""",
                 (ATTRIBUTION, AD, LEVEL, *players),
             ).fetchall()
-    found = {row["pid"]: dict(row) for row in rows}
+            # The media source of each player's first install record, as the kept rows keep it.
+            first = {
+                row["pid"]: row["source"]
+                for row in connection.execute(
+                    f"""SELECT {player} AS pid, {param("MEDIA_SOURCE")} AS source,
+                               min({source.time}) AS first
+                        FROM {table} WHERE name=? AND {param("STATE")}='Install'
+                        AND {player} IN ({marks}) GROUP BY pid""",
+                    (ATTRIBUTION, *players),
+                )
+            }
+            rows = [{**dict(row), "source": first.get(row["pid"])} for row in rows]
+    found = {row["pid"]: dict(row) for row in rows}  # pid, source, campaign, cday, earned
     days = sorted({item["cday"] for item in found.values() if item["cday"]})
     spend, bought = {}, {}
     if days and storage.settings.cost_api_url:
         costs.ensure(storage, game, days[0], days[-1])
         for row in costs.rows(storage, game, days[0], days[-1]):
-            key = (row["campaign"], row["day"])
+            key = (row["network"], row["campaign"], row["day"])
             spend[key] = spend.get(key, 0.0) + row["cost"]
             bought[key] = bought.get(key, 0) + row["installs"]
     result = {}
     for pid, item in found.items():
-        key = (item["campaign"], item["cday"])
+        key = (item["source"], item["campaign"], item["cday"])
         cpi = spend[key] / bought[key] if bought.get(key) and spend.get(key) else None
         earned = round(segments.money(item["earned"] or 0.0), 4)
         result[pid] = {
+            "source": item["source"],
             "campaign": item["campaign"],
             "install_day": item["cday"],
             "earned": earned,
@@ -610,12 +651,13 @@ def player_values(storage, game_id, players):
 
 
 def _kept_player_values(storage, connection, players, marks):
-    """player_values' rows (pid, campaign, cday, earned) from the kept player rows, or None."""
+    """player_values' rows (pid, source, campaign, cday, earned) from the kept player rows, or
+    None."""
     with player_lifetime.reading(connection, storage.settings) as view:
         if view is None:
             return None
         return connection.execute(
-            f"""SELECT s.player AS pid, s.campaign_max AS campaign,
+            f"""SELECT s.player AS pid, s.media_source AS source, s.campaign_max AS campaign,
                        {player_lifetime.day_of("s.open_us")} AS cday,
                        s.ad_revenue + s.banner_revenue AS earned
                 FROM {view.summary} AS s WHERE s.player IN ({marks})""",
