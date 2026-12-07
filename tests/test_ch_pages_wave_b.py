@@ -1,0 +1,174 @@
+"""Wave B pages (PLAN.md phase 5) answer the same from ClickHouse as from SQLite.
+
+Each page's ClickHouse function is asked the same question as today's SQLite function over the
+test games (tests/conftest.py ch_games: tests/parity.py's edge-case game and the SDK-shaped game),
+and the routes are asked through two admin apps, one per AVN_READS value (tests/ch_pages.py).
+Where the answers differ on purpose, docs/clickhouse/DIFFERENCES.md says why and a test pins it.
+"""
+
+from datetime import timedelta
+
+import pytest
+from ch_pages import both_apps, differences, same_answer
+from parity import FILTERS, ranges
+from synthetic import ANCHOR
+
+from avn_analytics import insights
+from avn_analytics.ch.pages import facets as ch_facets
+from avn_analytics.models import timestamp
+
+
+@pytest.fixture(scope="module")
+def apps(ch_games):
+    with both_apps(ch_games) as clients:
+        yield clients
+
+
+def _windows(game):
+    if game == "parity":
+        return ranges()
+    return [
+        ("month", timestamp(ANCHOR - timedelta(days=30)), timestamp(ANCHOR + timedelta(days=1))),
+        ("week", timestamp(ANCHOR - timedelta(days=9)), timestamp(ANCHOR - timedelta(days=2))),
+    ]
+
+
+def _cases(labels_for_sdk=("none", "hide_test")):
+    for game in ("parity", "sdk"):
+        labels = sorted(FILTERS) if game == "parity" else list(labels_for_sdk)
+        for window, start, end in _windows(game):
+            for label in labels:
+                yield game, window, start, end, label
+
+
+def _windows_only():
+    for game in ("parity", "sdk"):
+        for window, start, end in _windows(game):
+            yield game, window, start, end
+
+
+def _same(expected, actual):
+    assert actual == expected, "\n".join(differences(expected, actual)[:20])
+
+
+# The parity game's old row that sent `"app_version": 7`: SQLite shows the number, ClickHouse the
+# text "7" (DIFFERENCES.md, "Envelope values that were numbers, shown").
+LEGACY_VERSION = 7
+
+
+def _texted(answer, keys=("value", "app_version", "latest_app_version", "previous_app_version")):
+    """The SQLite answer with the legacy number shown as text, as ClickHouse shows it."""
+    if isinstance(answer, dict):
+        return {
+            key: str(value)
+            if key in keys and value == LEGACY_VERSION and type(value) is int
+            else _texted(value, keys)
+            for key, value in answer.items()
+        }
+    if isinstance(answer, list):
+        return [_texted(item, keys) for item in answer]
+    return answer
+
+
+def _menus_settled(answer):
+    """Filter menus with ties (same players and events) ordered by the value's text: SQLite sorts
+    the legacy number before every text value."""
+    return {
+        key: sorted(value, key=lambda row: (-row["players"], -row["events"], str(row["value"])))
+        if isinstance(value, list)
+        else value
+        for key, value in answer.items()
+    }
+
+
+# --- Filter menus -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("game, window, start, end", list(_windows_only()))
+def test_facets_match(ch_games, game, window, start, end):
+    storage, game_id = ch_games.storage, getattr(ch_games, game)
+    expected = insights.facets_with_builds(storage, game_id, start, end)
+    actual = ch_facets.facets_with_builds(ch_games.clickhouse, storage, game_id, start, end)
+    if game == "parity" and window == "all":  # the legacy row is in this window only
+        assert {"value": LEGACY_VERSION, "players": 1, "events": 1} in expected["app_version"]
+    _same(_menus_settled(_texted(expected)), _menus_settled(actual))
+    if game == "sdk":  # no legacy row: the order itself must match
+        _same(expected, actual)
+    assert expected["app_version"]
+
+
+def test_facets_route(ch_games, apps):
+    start, end = ANCHOR.date() - timedelta(days=30), ANCHOR.date()
+    for game in (ch_games.parity, ch_games.sdk):
+        sqlite, reads = same_answer(
+            apps, f"/v1/games/{game}/insights/facets", start=start, end=end, tz_offset=330
+        )
+        _same(_menus_settled(_texted(sqlite)), _menus_settled(reads))
+
+
+# --- Mapping status ---------------------------------------------------------------------------
+
+# Dictionaries the verdict is asked under besides each game's own: rules that match, rules that
+# never match, version-scoped rules (which replace the shared ones for their version), a mapped
+# moment without its number, and no mappings at all.
+CRAFTED_DICTIONARIES = {
+    "none": {},
+    "silent": {
+        "level_start": {
+            "canonical": [
+                {"action": "level_started", "param": "level", "op": "exists"},
+                {"action": "level_completed", "param": "never_sent", "op": "exists"},
+                {"action": "level_failed", "param": "level", "op": "gt", "value": "100000"},
+            ]
+        },
+        "made_up_event": {"canonical": [{"action": "session_start"}]},
+    },
+    "versions": {
+        "level_start": {
+            "canonical": [
+                {"action": "level_started", "app_version": "1.3"},
+                {"action": "level_restarted", "app_version": "1.3", "param": "level"},
+                {"action": "level_started", "param": "level", "op": "gte", "value": "2"},
+                {"action": "level_completed", "app_version": "9.9"},
+            ]
+        },
+        "session_start": {"canonical": [{"action": "session_start", "app_version": "1.0"}]},
+        "level_end": {"canonical": [{"action": "level_completed", "number_param": "nope"}]},
+    },
+}
+
+
+def _mapping_cases():
+    for game in ("parity", "sdk"):
+        yield game, None
+        for name in CRAFTED_DICTIONARIES:
+            yield game, name
+
+
+@pytest.mark.parametrize("scan", [None, 400])
+@pytest.mark.parametrize("game, dictionary", list(_mapping_cases()))
+def test_mapping_status_matches(ch_games, monkeypatch, game, dictionary, scan):
+    from avn_analytics import events
+    from avn_analytics.ch.pages import mappings_status as ch_mappings_status
+    from avn_analytics.models import EventDefinition
+
+    storage, game_id = ch_games.storage, getattr(ch_games, game)
+    if dictionary is not None:
+        crafted = {
+            name: EventDefinition.model_validate(item).model_dump()
+            for name, item in CRAFTED_DICTIONARIES[dictionary].items()
+        }
+        monkeypatch.setattr(storage, "get_dictionary", lambda _: crafted)
+    if scan:
+        monkeypatch.setattr(events, "MAPPING_SCAN", scan)
+    expected = events.mapping_status(storage, game_id)
+    actual = ch_mappings_status.mapping_status(ch_games.clickhouse, storage, game_id)
+    _same(expected, actual)
+    if dictionary in ("silent", "versions"):
+        assert any(issue["kind"] == "silent" for issue in expected["issues"])
+
+
+def test_mapping_status_route(ch_games, apps):
+    for game in (ch_games.parity, ch_games.sdk):
+        sqlite, reads = same_answer(apps, f"/v1/games/{game}/mappings/status")
+        _same(sqlite, reads)

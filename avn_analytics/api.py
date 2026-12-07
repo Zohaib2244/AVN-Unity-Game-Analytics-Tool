@@ -65,7 +65,10 @@ from . import (
     usage,
 )
 from .auth import AccessVerifier, Accounts, Principal
+from .ch import pages as ch_pages
 from .ch.ingest import EventIngest
+from .ch.pages import facets as ch_facets
+from .ch.pages import mappings_status as ch_mappings_status
 from .config import Settings
 from .exports import build_export, period_bounds
 from .mcp_keys import McpKeys
@@ -199,6 +202,18 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     if admin and len(settings.admin_token) < 32:
         raise ValueError("Set AVN_ADMIN_TOKEN to a random token of at least 32 characters")
     storage = Storage(settings)
+
+    def ch_reads():
+        """ClickHouse for the pages already moved there (AVN_READS=clickhouse), else None."""
+        return ch_pages.reader(settings, getattr(app.state, "clickhouse", None))
+
+    def ch_or_sqlite(on_clickhouse, on_sqlite, *args, **kwargs):
+        """A ported page's computation: its ClickHouse function when reads go there (called with
+        the connection and storage first), else the SQLite one (called with storage first)."""
+        clickhouse = ch_reads()
+        if clickhouse is not None:
+            return lambda: on_clickhouse(clickhouse, storage, *args, **kwargs)
+        return lambda: on_sqlite(storage, *args, **kwargs)
 
     def cached(game_id, kind, parts, compute):
         """The slow dashboard reads, kept for AVN_READ_CACHE_SECONDS (see readcache.py)."""
@@ -927,7 +942,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     @admin_api.get("/v1/games/{game_id}/mappings/status")
     def get_mapping_status(game_id: UUID):
         # Not cached: Event setup uses it to tell whether the events someone just sent have arrived.
-        return events.mapping_status(storage, str(game_id))
+        return ch_or_sqlite(
+            ch_mappings_status.mapping_status, events.mapping_status, str(game_id)
+        )()
 
     @admin_api.post("/v1/games/{game_id}/mappings/preview")
     def preview_mapping(game_id: UUID, body: MappingPreview):
@@ -1194,9 +1211,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     ):
         days = day_range(start, end, tz_offset)
 
-        def menus():
-            return insights.facets_with_builds(storage, str(game_id), *days)
-
+        menus = ch_or_sqlite(
+            ch_facets.facets_with_builds, insights.facets_with_builds, str(game_id), *days
+        )
         return cached(game_id, "facets", days, menus)
 
     @admin_api.get("/v1/games/{game_id}/insights/summary")
