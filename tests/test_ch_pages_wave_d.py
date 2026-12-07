@@ -157,7 +157,38 @@ def test_levels(ch_games, scope, game):
     from avn_analytics.ch.pages import levels
 
     s, gid, ch = ch_games.storage, getattr(ch_games, game), ch_games.clickhouse
+    for returners in (False, True):
+        _same(
+            journeys.level_progress(s, gid, *MONTH, scope=scope, exclude_returners=returners),
+            levels.level_progress(ch, s, gid, *MONTH, scope=scope, exclude_returners=returners),
+        )
     _same(
-        journeys.level_progress(s, gid, *MONTH, scope=scope),
-        levels.level_progress(ch, s, gid, *MONTH, scope=scope),
+        journeys.level_features(s, gid, *MONTH, scope=scope),
+        levels.level_features(ch, s, gid, *MONTH, scope=scope),
     )
+    table = journeys.level_progress(s, gid, *MONTH, scope=scope)
+    numbers = [row["level"] for row in table["levels"]][:4]
+    assert numbers
+    for level in numbers:
+        for group in ("total_drop", "started", "kept_going", "returning"):
+            for sort in ("exit_at", "tries"):
+                _same(
+                    journeys.level_players(
+                        s, gid, *MONTH, None, level, group, sort=sort, scope=scope, limit=10
+                    ),
+                    levels.level_players(
+                        ch, s, gid, *MONTH, None, level, group, sort=sort, scope=scope, limit=10
+                    ),
+                )
+
+
+def test_levels_filtered(ch_games):
+    from avn_analytics import journeys
+    from avn_analytics.ch.pages import levels
+
+    s, gid, ch = ch_games.storage, ch_games.sdk, ch_games.clickhouse
+    for chosen in ({"environments": ["production"]}, {"platforms": ["android"]}):
+        _same(
+            journeys.level_progress(s, gid, *MONTH, chosen),
+            levels.level_progress(ch, s, gid, *MONTH, chosen),
+        )

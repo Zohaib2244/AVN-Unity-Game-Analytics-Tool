@@ -78,6 +78,7 @@ from .ch.pages import facets as ch_facets
 from .ch.pages import funnel as ch_funnel
 from .ch.pages import health as ch_health
 from .ch.pages import journeys as ch_journeys
+from .ch.pages import levels as ch_levels
 from .ch.pages import levels_difficulty as ch_levels_difficulty
 from .ch.pages import mappings_status as ch_mappings_status
 from .ch.pages import performance as ch_performance
@@ -87,8 +88,8 @@ from .ch.pages import players_summary as ch_players_summary
 from .ch.pages import retention as ch_retention
 from .ch.pages import separators as ch_separators
 from .ch.pages import sessions as ch_sessions
-from .ch.pages import story as ch_story
 from .ch.pages import setup as ch_setup
+from .ch.pages import story as ch_story
 from .ch.pages import summary as ch_summary
 from .ch.pages import versions as ch_versions
 from .config import Settings
@@ -1857,14 +1858,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         exclude_returners: bool = False,
         tz_offset: TimezoneOffset = 0,
     ):
-        return journeys.level_progress(
-            storage,
+        return ch_or_sqlite(
+            ch_levels.level_progress,
+            journeys.level_progress,
             str(game_id),
             *day_range(start, end, tz_offset),
             chosen,
             scope,
             exclude_returners=exclude_returners,
-        )
+        )()
 
     @admin_api.get("/v1/games/{game_id}/insights/levels/difficulty")
     def insights_level_difficulty(
@@ -1900,14 +1902,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         exclude_returners: bool = False,
         tz_offset: TimezoneOffset = 0,
     ):
-        return journeys.level_features(
-            storage,
+        return ch_or_sqlite(
+            ch_levels.level_features,
+            journeys.level_features,
             str(game_id),
             *day_range(start, end, tz_offset),
             chosen,
             scope,
             exclude_returners=exclude_returners,
-        )
+        )()
 
     @admin_api.get("/v1/games/{game_id}/insights/levels/players")
     def insights_level_players(
@@ -1942,8 +1945,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         limit: Annotated[int, Query(ge=1, le=2000)] = 50,
         tz_offset: TimezoneOffset = 0,
     ):
-        return journeys.level_players(
-            storage,
+        return ch_or_sqlite(
+            ch_levels.level_players,
+            journeys.level_players,
             str(game_id),
             *day_range(start, end, tz_offset),
             chosen,
@@ -1957,7 +1961,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             exclude_returners=exclude_returners,
             cause=cause,
             ending=ending,
-        )
+        )()
 
     @admin_api.get("/v1/games/{game_id}/insights/players")
     def insights_players(
