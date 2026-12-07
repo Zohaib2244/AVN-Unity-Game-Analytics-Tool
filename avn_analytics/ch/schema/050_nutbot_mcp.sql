@@ -3,8 +3,11 @@
 -- Writer of every table here: the admin app (NutBot and the MCP server run inside it).
 -- Conventions as in 020_accounts.sql.
 
--- updated_at moves with every message, so a chat gets a new row version per message.
--- deleted_at is the soft delete the website can undo for a day. is_deleted is the prune.
+-- updated_at moves with every message, so a chat gets a new row version per message (written
+-- after the message row: a crash in between leaves the message with an older updated_at).
+-- deleted_at is the soft delete the website can undo for a day. is_deleted is the prune: the
+-- chat's tombstone first, then its messages are removed, so a crash leaves only orphaned
+-- messages that nobody can open and the next prune removes.
 CREATE TABLE IF NOT EXISTS nutbot_chats
 (
     email         String,
@@ -102,7 +105,8 @@ ENGINE = AggregatingMergeTree
 ORDER BY (key_id, day);
 
 -- Extra NutBot agent instances (feat/experiments branch). API keys stay in their 0600 files,
--- never here.
+-- never here. Deleting an agent removes the defaults that name it first, then the agent;
+-- readers treat a default naming an unknown agent as unset.
 CREATE TABLE IF NOT EXISTS nutbot_agents
 (
     id          String,
@@ -131,4 +135,4 @@ CREATE TABLE IF NOT EXISTS nutbot_agent_defaults
     is_deleted  UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(row_version, is_deleted)
-ORDER BY key
+ORDER BY key;

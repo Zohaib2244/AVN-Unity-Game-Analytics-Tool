@@ -23,7 +23,10 @@ PARTITION BY toYYYYMM(at)
 ORDER BY (at, id);
 
 -- Writer: admin app. A whole day's totals, written once from that day's log rows (so the p95
--- is exact and a repeated fold writes the same row again).
+-- is exact and a repeated fold writes the same row again), and only then are that day's log
+-- rows removed: a crash in between folds the same day again to the same totals. Log rows that
+-- arrive for a day already folded (a clock step) are added to its row, p95 = the larger one,
+-- as SQLite does today. Readers take usage_daily for folded days and usage_log for the rest.
 CREATE TABLE IF NOT EXISTS usage_daily
 (
     day         Date,
@@ -41,9 +44,10 @@ CREATE TABLE IF NOT EXISTS usage_daily
 ENGINE = ReplacingMergeTree(row_version)
 ORDER BY (day, game_id, surface, what, source, outcome);
 
--- Writer: worker. The first sample of each UTC day per game: the game's share of the events
--- table (from system.parts) and how many events arrived. Replaces the SQLite file, WAL and
--- free-page sizes.
+-- Writer: worker. The first sample of each UTC day per game (inserted only when FINAL shows
+-- no row for that game and day): the game's share of the events table (from system.parts) and
+-- how many events arrived. Replaces the SQLite file, WAL and free-page sizes, the summary lag
+-- and the checkpoint time (db_health_checkpoint is not carried over).
 CREATE TABLE IF NOT EXISTS db_health
 (
     game_id                 UUID,
@@ -64,7 +68,9 @@ CREATE TABLE IF NOT EXISTS db_health
 ENGINE = ReplacingMergeTree(row_version, is_deleted)
 ORDER BY (game_id, date);
 
--- Writer: admin app. What an admin asked the worker to do. One row (id = 1).
+-- Writer: admin app. What an admin asked the worker to do. One row (id = 1). The admin app
+-- inserts the default row (AVN_ANALYTICS_WORKER_DEFAULT_ENABLED) when FINAL shows none; until
+-- then the worker reads a missing row as that default.
 CREATE TABLE IF NOT EXISTS analytics_worker_control
 (
     id          UInt8,
@@ -98,7 +104,8 @@ ENGINE = ReplacingMergeTree(row_version)
 ORDER BY id;
 
 -- Writer: admin app (costs are fetched while a page is read). Rows a newer fetch no longer
--- returns get a tombstone in the same INSERT as the new rows.
+-- returns get a tombstone in the same INSERT as the new rows. Order of one fetch:
+-- campaign_costs, campaign_cost_versions, then campaign_cost_fetches.
 CREATE TABLE IF NOT EXISTS campaign_costs
 (
     app_id      String,
@@ -114,7 +121,8 @@ ENGINE = ReplacingMergeTree(row_version, is_deleted)
 ORDER BY (app_id, day, network, campaign);
 
 -- Writer: admin app. Installs per app version (column version in SQLite, renamed so it can't
--- be mistaken for row_version).
+-- be mistaken for row_version). One fetch can return a key more than once: the writer adds
+-- them up before inserting (SQLite did it with ON CONFLICT ... installs+excluded.installs).
 CREATE TABLE IF NOT EXISTS campaign_cost_versions
 (
     app_id      String,
@@ -129,7 +137,8 @@ CREATE TABLE IF NOT EXISTS campaign_cost_versions
 ENGINE = ReplacingMergeTree(row_version, is_deleted)
 ORDER BY (app_id, day, network, campaign, app_version);
 
--- Writer: admin app. Written after the cost rows: it is what says they are fresh.
+-- Writer: admin app. Written after the cost rows: it is what says they are fresh. A crash
+-- before it leaves fresh rows marked as old, so the next page read fetches again.
 CREATE TABLE IF NOT EXISTS campaign_cost_fetches
 (
     app_id      String,
@@ -154,4 +163,4 @@ CREATE TABLE IF NOT EXISTS game_cost_settings
     is_deleted        UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(row_version, is_deleted)
-ORDER BY game_id
+ORDER BY game_id;

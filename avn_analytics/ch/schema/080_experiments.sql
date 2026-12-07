@@ -7,6 +7,9 @@
 
 -- Writer: admin app (plus the experiments pass for safety stops, time limits and self-adjusting
 -- weights: open question 1). id looks like e1a2b3c4d5. is_deleted removes a draft.
+-- Starting, pausing, ending or deciding writes this row, then the rc_audit row, then the new
+-- rc_versions snapshot (which is what players get, so it goes last). Open question 5 covers a
+-- crash between this row and the snapshot.
 CREATE TABLE IF NOT EXISTS experiments
 (
     game_id     UUID,
@@ -51,6 +54,9 @@ ORDER BY (game_id, layer);
 -- Writer: the experiments pass, from REMOTE_CONFIG_ANALYSIS Applied / Exposed events. Every
 -- column is duplicate-safe (min / any), so reading a window of events twice changes nothing
 -- and the cursor can be written after the rows. Readers GROUP BY the key (or use FINAL).
+-- A player keeps the first variant recorded for a test (as SQLite's ON CONFLICT does): before
+-- inserting, the writer looks up the batch's players that are already enrolled and writes
+-- their recorded variant again, so any() only ever sees one value per key.
 -- Keyed by player first: the config endpoint asks for one player's enrolments.
 CREATE TABLE IF NOT EXISTS experiment_enrolments
 (
@@ -65,7 +71,11 @@ ENGINE = AggregatingMergeTree
 ORDER BY (game_id, player, experiment_id);
 
 -- Writer: the experiments pass. How far enrolments have read, by server time (the facts id
--- it used today goes away with the facts). Written after the enrolment rows it covers.
+-- it used today goes away with the facts). Written after the enrolment rows it covers. An
+-- insert becomes visible a little after its server time (async insert flush), so the pass
+-- reads only up to now minus a safety lag and starts each window a lag before the cursor;
+-- the overlap is read twice, which the enrolment columns make harmless.
+-- A test's start inserts the cursor only when FINAL shows none (INSERT OR IGNORE today).
 CREATE TABLE IF NOT EXISTS experiment_cursor
 (
     game_id             UUID,
@@ -115,7 +125,8 @@ CREATE TABLE IF NOT EXISTS experiment_alerts_seen
 ENGINE = ReplacingMergeTree(row_version)
 ORDER BY game_id;
 
--- Writer: admin app (the weekly review stamps reviewed_at: open question 1). deleted_at is a
+-- Writer: admin app (the weekly review in the experiments pass stamps reviewed_at: open
+-- question 1; a second writer here could put back a goal's old definition). deleted_at is a
 -- soft delete.
 CREATE TABLE IF NOT EXISTS experiment_goals
 (
@@ -211,4 +222,4 @@ CREATE TABLE IF NOT EXISTS experiment_agent_tasks
     row_version   UInt64
 )
 ENGINE = ReplacingMergeTree(row_version)
-ORDER BY (game_id, id)
+ORDER BY (game_id, id);

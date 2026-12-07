@@ -6,7 +6,8 @@
 -- (RECORDS.md, open question 1, decides whether that pass runs in the worker or the admin app).
 -- Conventions as in 020_accounts.sql.
 
--- Writer: admin app.
+-- Writer: admin app. Turning Remote Config on or off writes this row, then the game's
+-- rc_audit row.
 CREATE TABLE IF NOT EXISTS game_features
 (
     game_id     UUID,
@@ -41,7 +42,8 @@ CREATE TABLE IF NOT EXISTS rc_variables
 ENGINE = ReplacingMergeTree(row_version)
 ORDER BY (game_id, key);
 
--- Writer: admin app. Reordering writes every override again in one INSERT.
+-- Writer: admin app. Reordering, and shipping a test's values to an audience (which puts the
+-- new override first), write every override again in one INSERT.
 CREATE TABLE IF NOT EXISTS rc_overrides
 (
     game_id     UUID,
@@ -75,9 +77,11 @@ CREATE TABLE IF NOT EXISTS rc_builds
 ENGINE = AggregatingMergeTree
 ORDER BY (game_id, manifest_hash);
 
--- Writer: admin app. Published snapshots, never edited. A version number is taken by the one
--- writer under its per-game lock. Writing the version row is what publishes, so it is always
--- the last write of a publish (its audit row is written before it).
+-- Writer: admin app. Published snapshots, append-only, never edited. A version number is
+-- max(version) + 1, taken by the one writer under its per-game lock: two writers would take
+-- the same number, which is why this table must never get a second writer (open question 1).
+-- Writing the version row is what publishes, so it is always the last write of a publish,
+-- rollback, ship or refresh (its audit row and the rows it was compiled from come before it).
 CREATE TABLE IF NOT EXISTS rc_versions
 (
     game_id      UUID,
@@ -87,7 +91,7 @@ CREATE TABLE IF NOT EXISTS rc_versions
     actor        String,
     note         String DEFAULT ''
 )
-ENGINE = ReplacingMergeTree
+ENGINE = MergeTree
 ORDER BY (game_id, version);
 
 -- Writer: admin app.
@@ -119,6 +123,8 @@ ENGINE = MergeTree
 ORDER BY (game_id, at, id);
 
 -- Writer: admin app (open question 1: the experiments pass marks accepted requests live).
+-- One open request per key, and none for a key that is already a variable: checked by the
+-- writer. Accepting writes the request row first, then the variable (as today).
 CREATE TABLE IF NOT EXISTS rc_requests
 (
     game_id      UUID,
@@ -190,4 +196,4 @@ CREATE TABLE IF NOT EXISTS audience_state
     is_deleted    UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(row_version, is_deleted)
-ORDER BY (game_id, audience_id)
+ORDER BY (game_id, audience_id);

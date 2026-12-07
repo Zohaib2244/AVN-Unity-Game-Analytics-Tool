@@ -6,7 +6,13 @@
 --   is_deleted   1 = a hard delete (a tombstone row), only on tables that delete rows
 --   no PARTITION BY on record tables, so one INSERT is one part and lands all or nothing
 --   readers use FINAL
+--   every write is a synchronous INSERT (never async_insert), so the next read sees it
+--   unique names and other check-then-write rules are checked by the one writer while it holds
+--   its in-process lock for that key (the admin app runs one process: uvicorn --workers 1)
 
+-- (bundle_id, platform) is unique among live games, and a workspace holds one game per
+-- (lower(name), platform): both checked by the writer (Storage.register_game / update_game,
+-- Accounts.move_game). Read by the ingest app on every request (key check, archived games).
 CREATE TABLE IF NOT EXISTS games
 (
     id                  UUID,
@@ -46,6 +52,7 @@ CREATE TABLE IF NOT EXISTS api_keys
 ENGINE = ReplacingMergeTree(row_version, is_deleted)
 ORDER BY (game_id, id);
 
+-- Names are unique case-insensitively: checked by the writer.
 CREATE TABLE IF NOT EXISTS workspaces
 (
     id                  UUID,
@@ -128,4 +135,4 @@ CREATE TABLE IF NOT EXISTS workspace_standard
     is_deleted   UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(row_version, is_deleted)
-ORDER BY workspace_id
+ORDER BY workspace_id;
