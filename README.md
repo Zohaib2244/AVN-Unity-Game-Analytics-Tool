@@ -12,11 +12,11 @@ You own the data, there is no per-event cost, and there is no vendor lock-in. Th
 
 - **Drop-in Unity SDK** shaped like Firebase's `LogEvent(name, params)`, so migrating is a find-and-replace.
 - **Reliable by design**: events are written to disk first, sent in batches, retried with backoff, and deduplicated by the server. Offline play, app kills and server downtime lose nothing.
-- **One isolated SQLite database per game**, with API keys you can issue and delete at any time.
+- **ClickHouse storage shared across games with game-scoped queries**, with API keys you can issue and delete at any time.
 - **Agent-friendly exports** for any range of up to 366 days: Parquet and gzipped JSONL, a data dictionary (`events.md`), an AI guide (`ANALYSIS.md`) and a manifest, in one ZIP. Exports can be filtered like the dashboards.
 - **Private management website**, organized game-first: pick a game (Android and iOS versions together), then see its overview (with DAU), funnels, levels, players, exports, events, mappings, keys and settings. See [Dashboards](#dashboards).
 - **Rich context on every event**: device, user, session, app version, build, platform, environment, client and server time, ordering sequence and country.
-- **Small footprint**: FastAPI plus SQLite, runs happily on a home server or Raspberry Pi class machine.
+- **Self-hosted**: FastAPI and the bundled ClickHouse server, with a pinned version and no database ports published.
 
 ## How it works
 
@@ -26,7 +26,7 @@ Unity game (AVN SDK)
    v
 Reverse proxy / tunnel (e.g. Cloudflare Tunnel)   <- only POST /v1/events is public
    v
-Ingest API  ->  one SQLite database per game
+Ingest API  ->  ClickHouse events and app records
                       |
 Admin API + website (private)  ->  export ZIP: events.jsonl.gz + events.md + manifest.json
 ```
@@ -138,7 +138,7 @@ The website is organized around games. The home page lists your games; Android a
 | --- | --- |
 | **Overview** | Players, new players, sessions and events; daily active users (DAU on the last day, average and peak DAU, WAU, MAU, stickiness); activity per day (players per day is the DAU); a tabbed breakdown by environment, app version, build, country and platform (click a row to filter by it); top events. |
 | **Funnels** | Steps you define, in order (up to 100): how many players reach each one, who stops where, and how long it takes. Below it, **Journeys** shows what players did between two steps in plain words, grouped into the most common journeys, plus where players stop. |
-| **Levels** | The main metric follows the same players from this level’s start to the next numbered level’s start. Only levels someone started are rows. **Everyone / New players · first session** switches between everyone active in the dates and new players counted within their first session (a drop is then a first session that ended on the level). Click a level to open its own page (`?level=N`) to see who **quit during the level**, who **quit after finishing** it, who **came back later** and who **reached the next level** in the same session, with **how it ended** (pick one to list only those players). A tag is read from the end of the session backwards, past what the game sends by itself, so an ad still open behind a level start is the reason, and an ad's Show and Closed are matched by `AD_ID`. **Left …** means the end of the session reached the server: the player returned, or the app reported leaving. **Last seen …** means it didn't, so it is the last thing heard, not a reason, and the page says how many players that covers. **Came back later** lists players who left the session they started the level in and returned in a later one: why they left, how long they were away, and whether they then passed the level. By default, a player who quit and returned stays in the quit tab too; players who later reach the next level are excluded from Drop in Everyone scope. **Exclude players who came back** is off by default. Turn it on to count only players with no observed later session between their first matching activity in the date range and the selected end date. In New players mode this means new players seen only in their first session. Started, Finished, Drop, percentages and player lists all use this group. This option works in both scopes, follows version updates, and applies to level details, CSVs, occurrence/drop analysis and release comparisons. It is remembered per game in this browser and in saved level views. On new app versions the launch after a session also says how the app stopped (swiped away or closed by Android). Hovering or clicking a tag opens the last event the game logged in that session (session start and end aside), how long after the event before it and after their last event on the level, and what they did right after the level. The player list shows the length of the whole session they were last on the level in (the reported session-end duration, or the first-to-last observed event span) and whether they opened the game again in any later session. Net gains/losses compare starter totals separately and have distinct arrows and labels. Players open in a centred viewer at every screen size. The viewer keeps the Levels filters, sorting and level, and starts at their last event on the level. Levels are quick to come back to: the server keeps one scan of the events per game, days, filters and scope for a minute (the level table and every level’s players share it, so only the first load is slow), and the browser shows what you saw a few minutes ago at once while it updates, returning to the same page of levels. Resting the pointer on the Levels link starts that first load early. A first load that takes more than a couple of seconds says what is happening, counts the seconds and mentions how long it took last time (never a percentage). |
+| **Levels** | The main metric follows the same players from this level’s start to the next numbered level’s start. Only levels someone started are rows. **Everyone / New players · first session** switches between everyone active in the dates and new players counted within their first session (a drop is then a first session that ended on the level). Click a level to open its own page (`?level=N`) to see who **quit during the level**, who **quit after finishing** it, who **came back later** and who **reached the next level** in the same session, with **how it ended** (pick one to list only those players). A tag is read from the end of the session backwards, past what the game sends by itself, so an ad still open behind a level start is the reason, and an ad's Show and Closed are matched by `AD_ID`. **Left …** means the end of the session reached the server: the player returned, or the app reported leaving. **Last seen …** means it didn't, so it is the last thing heard, not a reason, and the page says how many players that covers. **Came back later** lists players who left the session they started the level in and returned in a later one: why they left, how long they were away, and whether they then passed the level. By default, a player who quit and returned stays in the quit tab too; players who later reach the next level are excluded from Drop in Everyone scope. **Exclude players who came back** is off by default. Turn it on to count only players with no observed later session between their first matching activity in the date range and the selected end date. In New players mode this means new players seen only in their first session. Started, Finished, Drop, percentages and player lists all use this group. This option works in both scopes, follows version updates, and applies to level details, CSVs, occurrence/drop analysis and release comparisons. It is remembered per game in this browser and in saved level views. On new app versions the launch after a session also says how the app stopped (swiped away or closed by Android). Hovering or clicking a tag opens the last event the game logged in that session (session start and end aside), how long after the event before it and after their last event on the level, and what they did right after the level. The player list shows the length of the whole session they were last on the level in (the reported session-end duration, or the first-to-last observed event span) and whether they opened the game again in any later session. Net gains/losses compare starter totals separately and have distinct arrows and labels. Players open in a centred viewer at every screen size. The viewer keeps the Levels filters, sorting and level, and starts at their last event on the level. The browser shows recently viewed levels while refreshing their answer. Resting the pointer on the Levels link starts that first load early. A first load that takes more than a couple of seconds says what is happening, counts the seconds and mentions how long it took last time (never a percentage). |
 | **Players** | Everyone active in the chosen days, searchable and sortable (last active, first seen, events, sessions, average session length, total playtime, app version). **Add column** (beside *Columns*) adds your own columns from events in three steps: pick the event, optionally narrow it by parameters (`SCREEN` = `rate_us`), then choose what to show: times they did it, highest/lowest/total of a parameter, first/last time, or **its value** (the latest, first or most common value of another parameter, such as the `ITEM` they picked on the rating screen). Each column is a chip you can edit, rename or remove, and sorts like the others (numbers as numbers, text as text, players without a value last). **Players who + Add** keeps only players who did, or never did, an event. Total playtime sums session durations in the selected days and filters. Countries show their full name on hover. Average session length uses finished sessions only. Open a player to see them as a page of their own (**← Players** goes back to the list, **Previous / Next** walk it; from a level the same player opens in a centred viewer instead) with their **raw events** (the default view), grouped by session: hide noise parameters (click a name to hide it everywhere, or pick them in *Choose parameters*), group repeated events, collapse `session_start` into one line, and use **Highlights** (ready-made ones to switch on, grouped as *Levels* (started, completed, failed), *Ads* (interstitial, rewarded, app open) and *Other* (screens, economy, tutorial), shown only when the player has them, each narrowed with **Values** to the states, formats, placements or other parameter values you pick, or your own rules) to see how many events match, in how many sessions, and where they fall in the timeline; `J` / `K` step through matches. With two or more sessions, a **session list** beside the timeline shows one session at a time (date, length and levels played on each), or all of them. **Event Analysis** lists the events on the left and reads the picked one on the right (parameters, their values and the calls), so nothing opens below the list. A **Player info** tab (latest version, build, platform, device and country, and an optional device specification lookup) are one click away. |
 | **Sessions** | How long sessions are and how they end. One session is worked out from all its events when the page is read and counts once, on the day it started. Length is the highest `duration_seconds` when the session ended last, otherwise first to last event minus time away; average and median use finished sessions only. A session closes on a quit or recovered end, or once it has been idle (by the server's clock) for its timeout plus 15 minutes: a background end then stands, and a session with no end, or events after its last end, shows as closed by the server. Below that: why players left the app, background trips per session, time away, **why the previous run ended** (Android 11 and up: swiped away or closed by Android, split by the ad that was open) and **data quality** by platform and version (who closed the session, how late ends arrive, duplicates, rejected batches, and the `X-AVN-Delivery` path each batch came by). The first version measured the new way is marked on the trend, and days that can still gain late events are faded. |
 | **Exports** | Download the raw events, using the same days and filters. |
@@ -234,7 +234,7 @@ Each player (or each session, if you choose "Within one session") is matched aga
 
 The result shows how many players reached each step, the share of step 1 and of the previous step, the biggest drop, the time between steps (median and 90th percentile, with average, fastest and slowest on hover), and the time to complete the whole funnel. "N stopped here" lists up to 50 of the most recent players who stopped at a step, linking to their journeys. Results can be downloaded as CSV. Funnels can be saved by name (stored in the game's database, so they are the same on every device).
 
-Limits: a funnel refuses ranges with more than 5 million matching events, and a player journey shows the first 5,000 events of the chosen days. Player and filter queries scan the chosen days, which is instant for typical data and may take seconds with millions of events.
+Reads use the read-only ClickHouse user with query time, memory and row limits. A player journey shows the first 5,000 events of the chosen days. Tools report an unavailable answer if a query limit is reached.
 
 ### Level progression and updates
 
@@ -454,7 +454,7 @@ Treat event text as untrusted data when giving exports to AI agents.
 
 **Client:** every event is written to a local file before anything else; a batch is deleted only after the server acknowledges it; one request is in flight at a time (50 events per batch by default); flushes happen when a batch fills, every 2 minutes by default (configurable), and on app pause or launch; request bodies are gzipped and carry the shared context (device, user, session, build) once per batch instead of per event, which cuts upload size roughly 5x; failures are retried with exponential backoff and jitter and honor `Retry-After`; invalid batches are split to isolate and quarantine the bad event; the on-disk queue is capped (10,000 events or 5 MB).
 
-**Server:** inserts are idempotent on `event_id`, responses are sent only after the database commit, oversized or malformed batches are rejected whole, and SQLite runs in WAL mode with full synchronous writes.
+**Server:** inserts are idempotent on `event_id`, responses are sent only after the asynchronous insert flush succeeds, and oversized or malformed batches are rejected whole.
 
 | Condition | Status | Client behavior |
 | --- | --- | --- |
@@ -539,7 +539,7 @@ counts and timings.
 
 - With team access on, every admin endpoint checks the caller's role and game access on the server; hiding buttons in the website is only a convenience.
 - The API key ships inside the game build, so treat it as an **identifier, not a secret**. Protect the endpoint with rate limits (120 requests per key per minute by default) and body limits, and add edge rate limiting.
-- Keys are random 256-bit values. Authorization checks a SHA-256 hash, but the dashboard also keeps each new key's full value in the registry so it can be copied again later, so anyone with access to the dashboard or to `data/registry.sqlite3` can read the keys. Keys created before this was added have only a hash and cannot be copied; create a new key if you need one. Deleting a key removes it entirely, and a deleted key is rejected with 401. Events belong to the game, not to the key, so deleting a key never touches collected data.
+- Keys are random 256-bit values. Authorization checks a SHA-256 hash, but the dashboard also keeps each new key's full value in the registry so it can be copied again later, so anyone with access to the dashboard or to the ClickHouse app-record tables can read the keys. Keys created before this was added have only a hash and cannot be copied; create a new key if you need one. Deleting a key removes it entirely, and a deleted key is rejected with 401. Events belong to the game, not to the key, so deleting a key never touches collected data.
 - Only `POST /v1/events` should be reachable publicly. The management website and admin API stay on a private port, protected by an admin token or by whatever sits in front of it (a VPN, SSH forwarding, or an access gateway such as Cloudflare Access).
 - Use random installation IDs, not hardware identifiers, and update your store privacy disclosures if you collect device, user or country data.
 
@@ -577,45 +577,15 @@ kept so the page still has costs when it is down. A game is known to it by its b
 Android; an iOS game needs its store ID (such as `id123456789`), set on the Acquisition page. An
 endpoint that refuses a game makes the page say cost isn't available for that game.
 
-## Backfill SQLite events to ClickHouse
-
-With the ClickHouse connection settings exported and `AVN_DATA_DIR` pointing to the server's
-SQLite data, run the backfill using the same Python environment as the app:
-
-```bash
-python -m avn_analytics.ch.backfill --game GAME_ID --pause-ms 100
-python -m avn_analytics.ch.backfill --all --verify-only
-```
-
-Use `--all` to copy and verify every registered game, smallest SQLite database first. Each game
-copies through the last row present at the start of its pass. Re-running resumes from the last
-acknowledged block and picks up later arrivals. Avoid SQLite compaction and game-data deletes
-during the migration so the source row IDs and events stay stable.
-
-Verification reports game totals and UTC-day totals in both stores and exits with status 1 on
-any mismatch. It compares event, player and distinct event-ID counts, the first and last client
-times, and the sum of numeric `LEVEL_NUMBER` values. It also reports SQLite database and ClickHouse
-event-part sizes. Live ingest can briefly put one store ahead of the other, so use a quiet window
-for the final comparison. Unparseable or out-of-range client times use the original receipt
-time in ClickHouse and verification, and the original text is retained with the ClickHouse event.
-
 ## Configuration
 
-To try the ClickHouse foundation with Compose, set both ClickHouse passwords in `.env` and
-enable the `clickhouse` profile. Start the service and wait for its health check before
-setting `AVN_CLICKHOUSE_URL` for the apps. The bundled service uses the default user names.
-Analytics reads still use SQLite. Set `AVN_EVENTS_STORE=both` on ingest to collect the same
-events in both databases during the migration. Local tests start their own ClickHouse using
-the binary cached by
-`scripts/setup.sh`.
+ClickHouse is required for events, application records, every page, NutBot, MCP and exports.
+Compose starts the pinned database automatically. Set both ClickHouse passwords in `.env`;
+there are no store switches or dual writes. The local setup caches a checksum-verified binary;
+tests and `scripts/dev.sh` run isolated local servers without Docker.
 
-To switch the app records, stop the writers and run
-`python -m avn_analytics.ch.copy_records` with the SQLite source in `AVN_DATA_DIR` and the
-ClickHouse destination configured. The command copies and verifies the records. Run it with
-`--verify-only` to compare without writing. Once verification passes, set
-`AVN_RECORDS_STORE=clickhouse` for the admin, ingest and worker processes. The setting is
-independent of `AVN_EVENTS_STORE`. See [the records plan](docs/clickhouse/RECORDS.md) for
-coverage and the write order.
+Upgrades from 0.1.x must follow [the cutover procedure](DEPLOYMENT.md#upgrading-from-01x)
+before starting 0.2.0. Events are kept indefinitely, without retention or an archive service.
 
 Environment variables (see `.env.example`):
 
@@ -624,11 +594,8 @@ Environment variables (see `.env.example`):
 | `AVN_DEPLOY_SSH` | unset | SSH destination for owner deploy commands. Defaults to this checkout’s `avn.deploySSH` Git setting when present |
 | `AVN_DEPLOY_REMOTE_ROOT` | `/opt/docker/avns_apps` | Parent of the remote deployment’s `avn-analytics` directory |
 | `AVN_ADMIN_TOKEN` | none | Admin API bearer token (32+ characters, required for the admin service) |
-| `AVN_DATA_DIR` | `./data` | Where databases are stored |
-| `AVN_CLICKHOUSE_URL` | Empty | Enables ClickHouse and its schema migrations. Use an HTTP(S) origin. The bundled service is available at `http://clickhouse:8123` on its internal Compose network |
-| `AVN_EVENTS_STORE` | `sqlite` | Ingest event destination. `both` keeps SQLite authoritative and logs ClickHouse failures. `clickhouse` writes events and ingest tallies to ClickHouse and returns 503 on storage failure. Set `AVN_CLICKHOUSE_URL` for either ClickHouse mode |
-| `AVN_READS` | `sqlite` | Where page and tool reads go. `clickhouse` answers every page already moved to ClickHouse from it (needs `AVN_CLICKHOUSE_URL` and events copied there); pages not moved yet keep reading SQLite |
-| `AVN_RECORDS_STORE` | `sqlite` | Store app records in SQLite or `clickhouse`. ClickHouse mode requires `AVN_CLICKHOUSE_URL` |
+| `AVN_DATA_DIR` | `./data` | Icons, temporary exports and NutBot working files |
+| `AVN_CLICKHOUSE_URL` | Empty | Required ClickHouse connection and schema migrations. Use an HTTP(S) origin. The bundled service is available at `http://clickhouse:8123` on its internal Compose network |
 | `AVN_CLICKHOUSE_USER` | `avn_app` | ClickHouse writer and migration user |
 | `AVN_CLICKHOUSE_PASSWORD` | Empty | Password for the ClickHouse writer. Required by the bundled service |
 | `AVN_CLICKHOUSE_READ_USER` | `avn_read` | ClickHouse read-only user |
@@ -638,36 +605,11 @@ Environment variables (see `.env.example`):
 | `AVN_QUERY_SECONDS` | `120` | Positive per-query time limit for ClickHouse reads, in seconds |
 | `AVN_QUERY_MEMORY` | `1073741824` | Positive per-query memory limit for ClickHouse reads, in bytes |
 | `AVN_REQUESTS_PER_MINUTE` | `120` | Per-key rate limit |
-| `AVN_READ_CACHE_SECONDS` | `60` | How long a slow dashboard answer (Overview, Players, Levels, Funnels and the filter menus) is reused, so coming back to a page is instant. New events appear once it has passed; a change to the event dictionary, an environment fix or the analysis thresholds shows at once. `0` turns it off |
 | `AVN_USAGE_DAYS` | `45` | UTC days of detailed usage for admins. Older days keep daily totals only |
-| `AVN_RAW_RETENTION_DAYS` | `0` (off) | Days to keep raw events in SQLite by server receive time. Global admins can override per game. Example `45` |
-| `AVN_ARCHIVE_DIR` | Empty | Directory containing the owner-created `.avn-archive` marker, writable by the worker and readable by admin. Required for retention |
-| `AVN_READ_DEADLINE_SECONDS` | `120` | Time limit for dashboard reads (including mapping status), external MCP reads and each NutBot tool call. Dashboard and external MCP reads stop on HTTP disconnect. NutBot tools stop when the answer ends. `0` disables the per-read deadline |
-| `AVN_FREEFORM_MAX_DAYS` | `90` | Most days a NutBot / MCP question that needs ordered raw events across many players (funnel, journeys, behaviour, free-form player conditions, cohort comparisons) reads. A longer range is cut to its last this many days and the answer says so; `1`-`366` |
-| `AVN_WAL_CHECKPOINT_SECONDS` | `300` | How often the worker attempts to checkpoint and truncate each game's write-ahead log (`-wal`) and the registry's log |
-| `AVN_WAL_CHECKPOINT_MB` | `256` | The worker attempts a checkpoint sooner when a `-wal` file exceeds this size in MiB. It logs SQLite's busy flag and page counts when a reader or writer blocks the checkpoint, then retries |
-| `AVN_WORKER_REST_MS` | `100` | A short rest after each piece of worker work so readers can drain and the checkpoint can get through. `0` turns it off |
-| `AVN_WORKER_SNAPSHOT_SECONDS` | `30` | Maximum age of a worker read snapshot |
-| `AVN_LONG_READ_SECONDS` | `60` | Warn once for each database connection open longer than this, with its route, tool name or opening stack. It measures how long the connection is open, not how long a read transaction lasts, so an idle open connection is reported too. `0` turns it off |
-| `AVN_ANALYTICS_READ_MODE` | `facts` | `facts` reads checked analytics facts and falls back to raw events for incomplete games. `legacy` always reads raw events. Set `AVN_ANALYTICS_READ_MODE=facts` in `.env` before deploying this release if you used `prepared`. A leftover `prepared` setting uses `facts` and logs one warning per process. |
-| `AVN_WARN_WAL_MB` | `1024` | Show a database warning when a game's current WAL exceeds this many MiB |
 | `AVN_WARN_DISK_PERCENT` | `15` | Show a server warning when disk space available on the data volume falls below this percentage |
-| `AVN_WARN_LAG_MINUTES` | `30` | Show a database warning when an enabled summary's estimated backlog exceeds this many minutes at the daily check |
-| `AVN_ANALYTICS_WORKER_DEFAULT_ENABLED` | `true` | Initial processing choice only; the stored administrator Start/Stop choice wins on all later starts. Pass the same setting to all services |
-| `AVN_ANALYTICS_BATCH_ROWS` | `5000` | Historical events copied per worker transaction (100–100000) |
-| `AVN_SCAN_PROCESSES` | `1` | Processes a big Levels or Players read is spread over. Each player is worked out separately, so with 4 cores `4` makes a big game's pages several times faster with the same answers. `1` uses no extra processes. Give the admin container the CPU and memory for it (about 300 MB per process) |
-| `AVN_SQLITE_CACHE_MB` | `32` | SQLite page cache per connection, in MiB, for the game file and again for a page's temporary tables (beyond it they spill to `SQLITE_TMPDIR`). Allocated only as used. Raise it on a slow disk when there is memory to spare |
-| `AVN_SQLITE_MMAP_MB` | `256` | How much of a game's database is read memory-mapped, in MiB: reads share the operating system's file cache instead of copying pages into each connection. `0` turns it off |
-| `AVN_ACTIVITY_ROLLUP` | `true` | Overview, the filter menus, Events, the Games list and Players count from per-hour activity rows (one per session, hour and event name, kept beside the facts) instead of every event, when that gives the same answer: whole-hour ranges and time zones, no player segment. Players also takes each whole session's length and status from a per-session row (sessions crossing the range edges, only partly kept by the filters or with newer events are worked out from their events); searches, player conditions and metrics read every event. About 4-9x faster on a 250k-event game. `false` counts every event as before |
-| `AVN_LEVEL_ROLLUP` | `true` | Levels and its player groups read kept attempt blocks with newly arrived events in the same snapshot. Dictionary mappings and test-environment rules apply when reading (after a dictionary edit the page reads the original events until the worker has re-interpreted them). Over 60 days of a 1M-event synthetic game the Levels table and features were about 7-15x faster, a level's player list about 2-3x. Kept reads have no event cap, so the "too many events in this range" warning only appears on the original path (also used while the kept rows are far behind). `false` only switches off these reads: the worker still builds and keeps the rows |
-| `AVN_EVENT_STATS_ROLLUP` | `true` | Use kept all-time event and parameter totals for Events, Event setup, Discovery and dictionary import. `false` counts from the events live |
-| `AVN_EVENT_DAY_ROLLUP` | `true` | Ads, Economy, Store, Onboarding, Performance, Stability and `count_events` read kept per-player-day event rows (one per event name, UTC day, player, version, build, platform, country, reported environment and the few parameters those pages group by, with the sums they add up) instead of every event of the range, when that gives the same answer: a range with at least one whole UTC day. The partial days at the ends and newer events are read live. `false` reads every event |
-| `AVN_PLAYER_ROLLUP` | `true` | Retention, churn risk, Acquisition and LTV, Who stays, Ad impact, the install-source segments and the Players chips read kept per-player and per-player-day rows (`player_summary`, `player_days`, `player_values`, built by the analytics worker beside the facts) plus the newer facts live, instead of every player's whole history. `false` reads the events as before |
-| `AVN_MAX_SCAN_EVENTS` | `5000000` | Most events one Levels or funnel read may go through. Levels reads each active player's whole history, so a game with millions of events refuses Levels ("Too much player history") until this is raised |
 | `AVN_MAX_BODY_BYTES` | `1048576` | Largest accepted request body |
 | `AVN_HOST_DATA_DIR` | `./data` | Host folder holding all data |
 | `AVN_UID` / `AVN_GID` | `1000` | User that owns the data folder |
-| `SQLITE_TMPDIR` | `/data/sqlite-tmp` in Compose; otherwise `<AVN_DATA_DIR>/sqlite-tmp` through the container entrypoint | Disk-backed SQLite query scratch directory inside the container; created and write-checked before startup. A custom location needs a writable disk mount. Outside Docker, create the directory and set this standard SQLite variable before launching Python. |
 | `AVN_BIND_HOST` | `127.0.0.1` | Address the ports bind to (`0.0.0.0` = all interfaces) |
 | `AVN_INGEST_PORT` / `AVN_ADMIN_PORT` | `8100` / `8101` | Host ports |
 | `AVN_MAX_EXPORT_BYTES` | `268435456` | Largest raw export |
@@ -687,23 +629,16 @@ Environment variables (see `.env.example`):
 
 ```text
 data/
-  registry.sqlite3       games, API keys, rate-limit counters, workspaces, team, game access, activity log, NutBot chats and usage
-  games/<uuid>.sqlite3   raw events, dictionary (with unconfirmed AI drafts and import history), session environments, environment fixes and saved funnels for one game
-                         plus derived analytics tables (analytics_*: per-event facts and their progress), rebuilt from the raw events, never the other way round
-  icons/<uuid>.png       game icons
-  exports/               temporary downloads
-  sqlite-tmp/            SQLite query scratch files (container startup creates this directory)
-  deleted/               games and icons you deleted (not erased)
-  nutbot/                NutBot's agent sign-ins and the agents' own transcripts (only if NutBot is used)
+  clickhouse/           all events and app records
+  icons/<uuid>.png      game icons
+  exports/              temporary downloads
+  nutbot/               agent sign-ins and transcripts
 ```
 
-Raw events are kept indefinitely; there is no retention job or deletion endpoint yet, so watch your disk space. The analytics facts add about half again to a game's database (54% on the synthetic benchmark games, see `docs/analytics-pipeline.md`). To move or back up the data, stop both services and copy the **whole** directory (SQLite may hold committed data in `-wal` sidecar files). Keep the data on a local filesystem, not SMB or NFS. Clients simply queue events during the downtime.
-
-SQLite sorting, grouping and distinct counts can spill to temporary files. The container entrypoint
-sets `SQLITE_TMPDIR` on the writable data mount, so these queries use disk capacity instead of the
-small `/tmp` RAM disk. Both services use this startup path, including after container recreation.
-SQLite manages its query scratch files automatically; no scheduled cleanup or dashboard clean
-button is needed. Keep free space on the data disk. Do not delete live SQLite files or WAL sidecars.
+Every raw event is kept indefinitely. Monitor ClickHouse disk capacity. To move or back up
+state, stop all services including ClickHouse and copy the whole directory. Clients queue events
+while ingest is down. The owner removes obsolete database files only after the verified 0.1.x
+migration in [DEPLOYMENT.md](DEPLOYMENT.md#upgrading-from-01x).
 
 ## Public exposure (Cloudflare Tunnel example)
 
@@ -711,7 +646,7 @@ Any reverse proxy or tunnel works if it forwards only `POST /v1/events` to the i
 
 ## Development
 
-Python 3.12+, Node 20+ (for the website) and a SQLite build with the WAL-reset fix (3.51.3+, or the 3.44.6 / 3.50.7 backports); the Docker image compiles a pinned version.
+Python 3.12+, Node 20+ (for the website) and ClickHouse. Setup caches the pinned, checksum-verified ClickHouse binary; development and tests start isolated local servers without Docker.
 
 ```bash
 scripts/setup.sh      # .venv + Python deps, npm ci in web/

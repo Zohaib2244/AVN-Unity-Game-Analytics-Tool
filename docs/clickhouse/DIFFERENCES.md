@@ -1,10 +1,10 @@
 # Where the ClickHouse read layer answers differently, and why
 
-Status: **phase 4 deliverable** (PLAN.md §3, phase 4). The shared read layer
-(`avn_analytics/ch/filters.py`, `sessions.py`, `players.py`, `levels.py`) is checked against
-today's SQLite code by the parity tests `tests/test_ch_*.py`, which ask both the same questions
-over the same events (the synthetic games of `tests/parity.py` and `tests/player_data.py`, copied
-into ClickHouse by `tests/ch_load.py`). Everything not listed here gives identical answers there.
+Status: **v0.2.0 frozen-answer contract**. SQLite readers and migration switches are removed.
+`tests/test_ch_*.py` compares ClickHouse answers with frozen SQLite outputs in ten
+`tests/golden/*.json` files, using the deterministic input in `games.jsonl.gz`, the `differences`
+helper and the same settled normalisers. These fixtures preserve all intentional differences
+below without executing the removed implementation.
 
 Each entry says what differs, which answer is affected, and why it is left that way. The tests pin
 every entry (a change in either direction fails them), so a new difference can't appear unnoticed.
@@ -110,7 +110,7 @@ numbers, Python's underscore spelling (`1_000`) is not read as a number either.
 ## Pages (`ch/pages/`, phase 5)
 
 Each ported page is asked the same questions as its SQLite function, directly and through its
-route with `AVN_READS` set either way (`tests/test_ch_pages_wave_a.py`), and answers identically
+ClickHouse-only route (`tests/test_ch_pages_wave_a.py`), and answers identically
 on the test games except:
 
 ### Order of rows that tie (Overview)
@@ -214,7 +214,7 @@ most `MAX_PLAYER_EVENTS` per player), so it answers. Both refusals are pinned by
 Filter menus, the mappings verdict, Events and one event's detail, Content / catalog, one
 player's summary, the Players list, its chip options, saved-group counts and listed players'
 values, and Level difficulty are asked the same questions as their SQLite functions, directly and
-through their routes with `AVN_READS` set either way (`tests/test_ch_pages_wave_b.py`), and
+through their ClickHouse-only routes (`tests/test_ch_pages_wave_b.py`), and
 answer identically on the test games except:
 
 ### Envelope values that were numbers, shown (filter menus, event detail, Players)
@@ -270,23 +270,16 @@ its whitespace/Unicode escapes can likewise differ from SQLite's serialization. 
   the typed Parquet `client_ts` is the effective client time (receipt time), like every typed
   ClickHouse time read. This follows the event-time rule in PLAN.md §2.1.
 
-### Worker and storage report without SQLite event files
+### Worker upkeep
 
-With ClickHouse as the event store, worker status has no per-game facts progress rows and no
-facts backlog: ClickHouse has neither facts backfills nor derived-summary workers. Control,
-heartbeat and the daily database-health samples still run. The read-only `storage_report` CLI
-reports `bytes_on_disk`, `compressed_bytes`, `uncompressed_bytes` and `active_parts` from active
-ClickHouse event parts, alongside the exact event count and bytes per event. SQLite file/WAL/free
-page and per-index sizes have no ClickHouse equivalent; SQLite maintenance flags return an
-error before opening any event files. The SQLite command remains available for SQLite stores
-until cutover.
-
-- Pinned by: `tests/test_ch_worker_report.py`, with every SQLite connection forbidden.
+Worker control, heartbeat and daily health sampling remain; facts progress and summary backlogs
+are empty. `storage_report` and SQLite maintenance flags are removed. Status reads ClickHouse
+system tables. Tests cover worker acknowledgements and daily samples directly.
 
 ## NutBot and MCP tools (phase 6)
 
 Every NutBot tool, and so every MCP read-only tool (`mcp_server.READ_ONLY_TOOLS`), reads events
-through `ch/tool_reads.py` when `AVN_READS=clickhouse` and ClickHouse is configured: the same
+through `ch/tool_reads.py`: the same
 functions as the pages, with the same answers and the same "this game doesn't send X"
 (`available: false`) replies. `tests/test_ch_tools.py` asks both stores the same tool questions
 on the test games, checks that no tool opens a SQLite event table, facts table or summary while

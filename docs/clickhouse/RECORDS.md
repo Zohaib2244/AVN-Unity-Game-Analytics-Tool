@@ -1,9 +1,8 @@
 # App records in ClickHouse: inventory and write rules
 
-Status: the records present on `ch/main` can use ClickHouse through `AVN_RECORDS_STORE`. The
-remaining entries describe the future Remote Config, experiment and NutBot agent-instance work.
-The DDL is in `avn_analytics/ch/schema/010_*.sql` through `080_*.sql`, with follow-up record
-columns in `100_record_progress.sql`.
+Status: **ClickHouse only in v0.2.0**. This inventory preserves the migration rationale.
+Rows marked *fx* describe future Remote Config/experiments work, outside the cutover base.
+DDL lives in `avn_analytics/ch/schema/`; all active app-record services use it unconditionally.
 
 Scope: every SQLite table the app creates on `ch/main` (registry `registry.sqlite3` and the
 per-game `games/<id>.sqlite3` files), plus the tables of the unmerged `feat/experiments` branch
@@ -356,32 +355,12 @@ game detaches its event partitions and keeps its record rows; the experiments pa
 published snapshot that disagrees with what is running (fix-up version + audit row).
 
 
-## Copy and mixed-store operation
+## Cutover operation
 
-With the services stopped, run `python -m avn_analytics.ch.copy_records` against the SQLite
-source in `AVN_DATA_DIR` and the new ClickHouse database. It reads SQLite in read-only mode,
-fills missing record keys, and compares values and row counts. Repeating it against the same
-snapshot leaves already copied rows alone. `--verify-only` does the comparison without inserting
-or applying schema migrations. An unexpected or different row exits non-zero without printing
-record contents. After verification, set `AVN_RECORDS_STORE=clickhouse` on admin, ingest and the
-worker before starting them. The event backfill and event-store switch are independent.
+Use the **0.1.x** `python -m avn_analytics.ch.copy_records` and then `--verify-only` with all
+app writers stopped, before deploying 0.2.0. The copier and every mixed-store path are removed
+from 0.2.0. See [the deployment procedure](../../DEPLOYMENT.md#upgrading-from-01x).
 
-- Bundle and platform are unique for registration and edits. The workspace name/platform check
-  runs on moves, matching the existing API, which permits duplicate game names at registration.
-  A registry-wide lock also serializes operations sharing grants, game keys or the last-admin
-  check. The writer uses per-game locks for settings.
-- The SQLite event readers project the ClickHouse dictionary, drafts and environment fixes into
-  connection-local temporary tables. SQLite event ingestion never writes those settings in this
-  mode. While SQLite events remain active, raw retention remains part of the SQLite event store.
-  Its records are outside the app-record copy and its references are checked through the game API.
-- Usage folds complete UTC days. If a fold stops after its insert, its watermark lets readers
-  combine folded totals with any newer detail. A retry removes the covered detail. Migration
-  preserves SQLite's stored daily percentile. Remaining late detail contributes its own percentile
-  through the maximum rule. A day already split by the old SQLite folder can therefore retain
-  that conservative percentile rather than an exact percentile across the two representations.
-- Historical database health samples retain the total SQLite file and WAL bytes, arrival counts,
-  and time range. ClickHouse compression and parts have no historical SQLite equivalent, so
-  those fields start at zero for copied samples. Checkpoints and summary-lag history stay in SQLite.
-- Game deletion removes grants and keys before hiding the game. ClickHouse event partitions are
-  detached after that, and settings rows remain available to a manual restoration. With SQLite
-  events still active, local event files and icons are moved to `data/deleted/`.
+Usage folding preserves a watermark so a crash and retry cannot double-count detail alongside
+daily rows. Historical copied health rows retain their original sizes; current sizes come from
+ClickHouse parts. Game deletion removes grants/keys, hides the game, then detaches event partitions.

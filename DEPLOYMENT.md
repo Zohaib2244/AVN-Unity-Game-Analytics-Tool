@@ -37,16 +37,16 @@ Edit `.env`:
 | `AVN_ADMIN_TOKEN` | The random token you just generated (32+ characters). The admin service refuses to start without it. |
 | `AVN_UID` / `AVN_GID` | The numbers from `id -u` / `id -g`, so the containers can write `data/`. |
 | `AVN_HOST_DATA_DIR` | Where data lives. `./data` is fine; an absolute path also works if you create it first and the UID can write to it. |
-| `SQLITE_TMPDIR` | SQLite query scratch directory **inside** the containers. Defaults to `/data/sqlite-tmp` on the disk-backed data mount; startup creates and write-checks it. If changed, mount a writable local disk at that location too. |
 | `AVN_REQUESTS_PER_MINUTE` | Per-API-key rate limit. Default 120; raise it if many players share one key. |
 | `AVN_READ_CACHE_SECONDS` | How long the dashboard reuses a slow answer. Default 60; `0` turns it off. New events appear once it has passed. |
 | `AVN_READ_DEADLINE_SECONDS` | Time limit for dashboard reads and MCP/NutBot tool calls. Default 120 seconds. Set `0` to disable the per-read deadline. NutBot tools also stop when the answer ends. |
 | `AVN_WAL_CHECKPOINT_SECONDS` / `AVN_WAL_CHECKPOINT_MB` / `AVN_WORKER_REST_MS` | The worker attempts a checkpoint every 300 seconds or when a write-ahead log (`-wal`) exceeds 256 MiB. It rests 100 ms after each piece of work so readers have time to finish. |
 | `AVN_WORKER_SNAPSHOT_SECONDS` | Caps individual worker read snapshots. Default 30 seconds. |
 | `AVN_LONG_READ_SECONDS` | Logs each database connection open longer than this once, with its route, tool name or opening stack. It measures how long the connection has been open, not how long a read transaction lasted. Default 60 seconds. `0` turns it off. |
-| `AVN_ANALYTICS_READ_MODE` | `facts` (default) reads checked facts and falls back to raw events for incomplete games. `legacy` always uses raw events. Set `AVN_ANALYTICS_READ_MODE=facts` in `.env` before deploying this release if you used `prepared`. A leftover `prepared` setting uses `facts` and logs one warning per process. |
 | `AVN_BIND_HOST` | Address the ports bind to. Default `127.0.0.1` (this machine only); use `0.0.0.0` to listen on all interfaces, for example when a proxy on another host forwards to it. |
 | `AVN_INGEST_PORT` / `AVN_ADMIN_PORT` | Host ports. Defaults 8100 and 8101. |
+| `AVN_CLICKHOUSE_PASSWORD` / `AVN_CLICKHOUSE_READ_PASSWORD` | Required, distinct strong passwords for the bundled writer and read-only users. |
+| `AVN_CLICKHOUSE_URL` | Required outside Compose; Compose uses `http://clickhouse:8123`. |
 | `AVN_MAX_EXPORT_BYTES` | Largest raw export. Default 256 MiB. |
 
 Keep the token out of game builds and source control, then start:
@@ -58,7 +58,7 @@ docker compose ps
 curl --fail http://127.0.0.1:8100/healthz        # {"status":"ok",...}
 ```
 
-The first build compiles a pinned SQLite (the server refuses SQLite versions with a known WAL-reset corruption bug), so it takes a few minutes. By default both ports bind to `127.0.0.1` only (`AVN_BIND_HOST`), so nothing is exposed yet.
+The first build installs the app and builds the website; Compose starts the pinned ClickHouse service automatically. By default both ports bind to `127.0.0.1` only (`AVN_BIND_HOST`), so nothing is exposed yet.
 
 ## 3. First use
 
@@ -218,11 +218,9 @@ docker compose up -d --wait                # start
 ```
 
 - **Updating:** `git pull`, then `docker compose up -d --build --wait`. The ingest and admin services both use the image, so rebuild both: a brief restart of ingest is safe (games queue events and retry). Keep `.env` and `data/` as they are. Do not overwrite `.env` with `.env.example` or you will lose the admin token.
-- **Updating past November 2026 (slimmer stored events, kept totals):** nothing is rebuilt at startup. The worker fills the new all-time totals in the background (Settings → Analytics processing must be running). Events stored from then on keep their ID, name and times only as columns, so an older version rolled back to cannot export them; roll forward instead. To shrink events stored earlier, run `docker compose exec -T admin python -m avn_analytics.storage_report --game <id> --slim --compact --yes` per game at a quiet time (see [load times and size](docs/load-time-and-size.md)).
 - **Boot:** services use `restart: unless-stopped`; enable the Docker service at boot (`systemctl enable docker`).
 - **Rotating the admin token:** edit `AVN_ADMIN_TOKEN` in `.env`, then `docker compose up -d --force-recreate`.
 - **Disk:** check free space occasionally. There is no automatic retention or deletion, and a full disk makes the server return 503 (clients keep their events and retry), so plan capacity or export and archive.
-- **SQLite temporary space:** both services send query scratch files to `/data/sqlite-tmp`, using the data disk's free space. `/tmp` remains a small RAM disk for other tools. Increasing `/tmp` is only a workaround for older images: tmpfs consumes container memory and can fill again as queries grow. The image entrypoint creates the scratch directory as the runtime UID and refuses startup if it cannot create and write a file there. SQLite removes query scratch files itself; do not clean active files manually.
 - **Failures are safe:** if the server is down, games queue events on the device and catch up later.
 
 ## 8. Backups and moving to another disk
@@ -231,16 +229,13 @@ All state lives in `data/`:
 
 ```text
 data/
-  registry.sqlite3       games, keys, rate limits, workspaces, team, game access, activity log
-  games/<uuid>.sqlite3   one database per game
-  icons/                 game icons
-  deleted/               deleted games and icons (moved here, not erased)
-  nutbot/                NutBot's agent sign-ins and the agents' own transcripts (if used)
-  exports/               temporary download files (safe to delete when stopped)
-  sqlite-tmp/            SQLite query scratch space (normally empty between queries)
+  clickhouse/           ClickHouse database files (all events and app records)
+  icons/                game icons
+  nutbot/               agent sign-ins and transcripts
+  exports/              temporary downloads
 ```
 
-SQLite runs in WAL mode, so a live `.sqlite3` file can be missing committed data that is still in its `-wal` sidecar. **Stop both services** before copying, and copy the whole directory:
+Stop all services, including ClickHouse, before copying the whole directory:
 
 ```bash
 docker compose stop
@@ -266,21 +261,19 @@ To move to a new disk: stop, `rsync -a ./data/ /new/disk/avn-data/`, set `AVN_HO
 | Symptom | Likely cause |
 | --- | --- |
 | `docker compose up` complains about `AVN_ADMIN_TOKEN` | It is empty in `.env`. |
-| Ingest or admin container restarts, log says "Use SQLite 3.51.3+" | You are running outside the Docker image on an older system SQLite. Use the image. |
 | Permission errors writing `data/` | `AVN_UID`/`AVN_GID` don't match the owner of the data directory. |
 | Game gets **401** | Wrong, deleted or missing API key, or the proxy strips the `X-API-Key` header. |
 | Game gets **404/405** | Proxy only allows `POST /v1/events`; check the URL path and method. |
 | Game gets **415** | A `Content-Encoding` other than gzip (for example a proxy re-encoding the body). An SDK talking to a server that predates gzip support falls back to plain JSON by itself. |
 | Game gets **429** | Per-key rate limit; the SDK backs off. Raise `AVN_REQUESTS_PER_MINUTE` if many players share a key. |
-| **503** responses | Database or disk problem; check the SQLite error in container logs. `SQLITE_FULL` can mean a full query-temp filesystem even when the main disk has space. Current images set `SQLITE_TMPDIR=/data/sqlite-tmp`; check the effective container environment and free space on that mount. Older images may still spill to the small `/tmp` tmpfs. |
-| Container exits with "SQLite temporary storage is unavailable" | The configured `SQLITE_TMPDIR` cannot be created or written by the container UID, or its disk is full. Correct the mount, ownership or capacity before restarting. |
+| **503** responses | Check ClickHouse health, connection settings, passwords and free space in container logs. SDK clients retain batches and retry. |
 | Events never show up, SDK says "offline" | Device has no connectivity, or the endpoint URL in the SDK config is wrong (check `AVNGameAnalytics.LastStatus`). |
 | `country` is always `null` | Not behind Cloudflare, or a proxy drops the `CF-IPCountry` header. |
 | Admin hangs: **503** "Exceeded concurrency limit", `unhealthy`, almost no CPU | Requests are stuck waiting on something. **Before restarting**, run `docker compose kill -s USR1 admin`, then `docker compose logs --tail 400 admin`: it prints every thread's stack (what each request is waiting on) and keeps running. Save that output, then restart. |
 
 ## Running without Docker
 
-Needs Python 3.12+, Node 20+ (only to build the website once) and a patched SQLite (3.51.3+, or the 3.44.6 / 3.50.7 backports). Check with `python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'`; if it is too old, use the Docker image.
+Needs Python 3.12+, Node 20+ and the pinned ClickHouse server. `scripts/setup.sh` installs dependencies and caches the local test/dev binary. Configure `AVN_CLICKHOUSE_URL` and both user credentials for a separately managed server.
 
 ```bash
 (cd web && npm ci && npm run build)      # writes the website to avn_analytics/static/
@@ -301,33 +294,32 @@ Settings → Analytics processing to request Start or Stop; the container stays 
 to acknowledge controls. Events continue to be collected while processing is stopped.
 An absent heartbeat is shown as Unavailable, never as an acknowledged Stop.
 
-Set `AVN_ANALYTICS_WORKER_DEFAULT_ENABLED` consistently on all services: it initializes
-the choice once, and cannot override a stored Stop. `AVN_ANALYTICS_BATCH_ROWS` bounds
-backfill transactions.
-See the README Configuration table for defaults and valid ranges.
+The worker records database-health samples only; ClickHouse answers events directly.
+There is no facts backfill, summary rebuild, checkpoint or scan pool.
 
-#### Staged rollout and rollback
+## Upgrading from 0.1.x
 
-1. Stop the application services and use the existing whole-data-directory backup procedure,
-   including SQLite sidecars. Restore that backup to an isolated location and verify it before
-   proceeding. Do not copy individual open `.sqlite3` files or remove WAL files.
-2. Start the new version with `AVN_ANALYTICS_READ_MODE=legacy`. Schema installation is additive;
-   historical facts backfill runs in the worker, never in API startup. Use Settings to Stop
-   processing if catch-up needs to wait; event ingestion remains available.
-3. Check `python -m avn_analytics.analytics status` inside the worker. Facts must be ready and
-   checked before relying on their read path. `prepare --dry-run` reports without backfilling.
-4. Select `facts` reads and restart admin.
-5. Exercise Stop while work is active, ingest synthetic events, restart with Off still stored,
-   Start, and check that it catches up. Observe errors, pending work and the last successful update.
+Complete event backfill and verification with the migration tools shipped in **0.1.x** first.
+The 0.2.0 package removes these tools and cannot read the old databases.
 
-The worker invalidates prepared answers and removes their tables in short transactions
-when a game has caught up. The session-change log and its triggers remain for rollback.
-SQLite can reuse the freed pages. Raw events and facts are retained.
+1. Stop the ingest, admin and worker services. Keep ClickHouse running; no app writer may run
+   while records are copied.
+2. Using the **0.1.x code and Python environment**, configure `AVN_DATA_DIR` to the old source
+   and the ClickHouse connection/credentials to the destination. Run:
 
-On a problem, request Stop and switch admin to `legacy`. Retain the raw data,
-additive schema and sidecars; do not run a destructive down migration or restore an old backup over
-newly accepted events. The additive triggers continue to populate facts when a compatible older
-binary inserts raw events. Release and live deployment commands remain owner operations.
+   ```bash
+   python -m avn_analytics.ch.copy_records
+   python -m avn_analytics.ch.copy_records --verify-only
+   ```
+
+   Both commands must succeed. Do not start 0.2.0 against incomplete events or records.
+3. Deploy **0.2.0**, remove the old store switches and SQLite/summary/archive settings from the
+   deployment environment, and start ClickHouse, ingest, admin and worker. Check collection,
+   games, pages, exports, NutBot/MCP and worker health. There is one storage path and no rollback
+   to 0.1.x; problems are fixed forward.
+4. The owner removes the old SQLite files **by hand**: `registry.sqlite3`, per-game `.sqlite3`
+   files and their `-wal`/`-shm` sidecars, `sqlite-tmp/` and `deleted/`, plus any old archive gateway.
+   No old SQLite copy is retained. Agents never remove real data directories.
 
 ## Deploy from a development checkout over SSH
 

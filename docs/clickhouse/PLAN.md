@@ -1,6 +1,6 @@
 # Moving AVN Analytics to ClickHouse
 
-Status: **plan, approved direction (owner, 2026-12-07)**. Nothing here is built yet.
+Status: **v0.2.0 cutover implemented (2026-12-07)**. Phases 5–7 are complete in code; the owner performs the production copy, verification and file removal described in DEPLOYMENT.md. Earlier phases below retain the migration history; the released app has no store switches or migration commands. Remote Config and experiments are outside this base.
 
 Owner decisions this plan follows:
 
@@ -235,7 +235,7 @@ item off it.
   - listen on the compose network only;
   - users: `avn_app` (read/write, used by ingest/admin/worker) and `avn_read` (`readonly=1`,
     used for every page/tool query), passwords from `.env`;
-  - system log tables (`query_log`, `trace_log`, `metric_log`, `part_log`, ...) given a 7-day TTL
+  - system log tables (`query_log`, `trace_log`, `metric_log`, `part_log`, ...) given a 3-day TTL
     and `trace_log` off, so ClickHouse's own logging does not wear the slow disk. This is
     housekeeping, not a resource cap.
 - `avn_analytics/ch/`: client wrapper (connection pool, settings per read, `query_id`, kill on
@@ -306,7 +306,7 @@ item off it.
 - Each module gets tests that compare its answers with the current SQLite implementation on the
   deterministic synthetic games (`tests/synthetic.py`), using the existing parity questions.
 
-### Phase 5 — Pages, worst first (≈ 15–20 days, in waves)
+### Phase 5 — Pages, worst first — DONE
 
 Every page keeps its route and JSON shape; only the function behind it changes. For each one:
 port, parity test on synthetic games, then a **read-only comparison script on the server** that
@@ -323,7 +323,7 @@ Target for every page: **under 2 s on first load** for the biggest game over 30 
 production box. A page that misses it gets a measured fix (a typed parameter column, a
 projection, or as a last resort a duplicate-safe view), never a new summary subsystem.
 
-### Phase 6 — NutBot, MCP, exports, experiments (≈ 8–10 days)
+### Phase 6 — NutBot, MCP and exports — DONE (experiments outside this base)
 
 - All NutBot tools (about 55) and the 48 MCP read-only tools re-pointed at the read layer (most only
   change through the functions they already call; `counting.py`, `compare.py`, `bounded.py`,
@@ -335,20 +335,18 @@ projection, or as a last resort a duplicate-safe view), never a new summary subs
   (`experiment_stats` from player-day aggregates computed on the fly), the planner, campaign
   costs, usage log, db health: storage moved per `RECORDS.md`.
 
-### Phase 7 — Cutover and removal (≈ 3–4 days + 2 days watching)
+### Phase 7 — Cutover and removal — DONE (code; owner operates production)
 
-1. Owner deploys the release that reads only ClickHouse and still dual-writes for one day.
-2. Final check on the server: phase 3 verification again for every game, every page timed.
-3. Next release: ingest stops writing SQLite; all code, settings, tests and docs in §2.6 are
-   deleted; `AGENTS.md`, `README.md`, `DEPLOYMENT.md`, `.env.example`,
-   `docs/analytics-pipeline.md`, `docs/database-health.md` rewritten for ClickHouse.
-4. Owner removes the old SQLite files and the archive NFS gateway by hand (agents never delete data
-   directories). No copy is kept (owner decision).
+The v0.2.0 release removes every obsolete path in §2.6 at once. All pages/tools/exports use
+ClickHouse, with frozen expected answers and no executable SQLite oracle. The owner stops the
+apps, runs the 0.1.x record-copy and verification commands, deploys 0.2.0 and removes the old
+files by hand; see DEPLOYMENT.md "Upgrading from 0.1.x". There is no intermediate dual-write
+cutover release or store switch. ClickHouse is always started by Compose and the dev script.
 
 Problems found after cutover are fixed forward; there is no switch back.
 
 Versioning: every release before cutover stays 0.1.x (additive, off by default). The cutover-and-
-removal release is **v0.2.0** (`scripts/deploy.sh --release minor`): ClickHouse becomes required and
+removal release is **v0.2.0**: ClickHouse becomes required and
 a 0.1.x release can no longer run on the same data.
 
 ### Phase 8 — Measure, then cap (≈ 2 weeks of normal running, then ½ day)
