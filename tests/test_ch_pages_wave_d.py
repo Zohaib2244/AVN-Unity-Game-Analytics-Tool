@@ -4,6 +4,7 @@ import pytest
 from ch_pages import both_apps, differences, same_answer
 from test_ch_pages_wave_a import MONTH
 from test_ch_pages_wave_b import _texted
+from test_ch_pages_wave_c import with_costs  # noqa: F401 (a fixture)
 
 from avn_analytics import dictionary_import, events, insights, live_tail, player_chips, player_tools
 from avn_analytics.ch.pages import dictionary as ch_dictionary
@@ -339,3 +340,60 @@ def test_delete_versions_from_clickhouse(ch_games, monkeypatch):
         cleanup.delete(s, gid, ["5.2"])
     with pytest.raises(HTTPException):
         cleanup.start(s, gid, ["5.2"], "wrong bundle", clickhouse=ch)
+
+
+@pytest.fixture(scope="module")
+def sourced(ch_games):
+    """test_costs_acquisition's game (two campaigns of one media source, organic, no record)."""
+    from test_ch_pages_wave_c import _made_game
+    from test_costs_acquisition import events_of_the_game
+
+    return _made_game(ch_games, "SourcedD", [events_of_the_game()], country="DE")
+
+
+@pytest.mark.parametrize("costed", [False, True], ids=["no-costs", "costs"])
+def test_acquisition_cohorts_by_source(ch_games, sourced, request, apps, costed):
+    """Cohorts of one media source, or of one campaign under it, as on SQLite."""
+    from test_ch_pages_wave_c import _days
+
+    from avn_analytics import acquisition_report
+    from avn_analytics.ch.pages import acquisition as ch_acquisition
+
+    if costed:
+        request.getfixturevalue("with_costs")
+    s, ch = ch_games.storage, ch_games.clickhouse
+    start, end = "2026-10-01T00:00:00+00:00", "2026-10-11T00:00:00+00:00"
+    days = _days(start, end)
+    for group_by in ("media_source", "campaign"):
+        report = acquisition_report.report(s, sourced, start, end, {}, *days, group_by)
+        _same(report, ch_acquisition.report(ch, s, sourced, start, end, {}, *days, group_by))
+        if group_by == "media_source":
+            paid = [row for row in report["rows"] if row["campaigns"]]
+            assert paid and {c["source"] for c in paid[0]["campaigns"]} == {paid[0]["value"]}
+        else:
+            assert {row["source"] for row in report["rows"] if row["paid"]} == {"unityads_int"}
+    for source, campaign in (
+        ("unityads_int", None),
+        ("unityads_int", "C1"),
+        ("unityads_int", acquisition_report.ALL_PAID),
+        ("other_network", "C1"),
+    ):
+        expected = acquisition_report.cohorts(
+            s, sourced, start, end, {}, *_days(start, end), campaign, source
+        )
+        _same(
+            expected,
+            ch_acquisition.cohorts(
+                ch, s, sourced, start, end, {}, *_days(start, end), campaign, source
+            ),
+        )
+    sqlite, reads = same_answer(
+        apps,
+        f"/v1/games/{sourced}/insights/acquisition/cohorts",
+        start="2026-10-01",
+        end="2026-10-10",
+        cohort="C1",
+        cohort_source="unityads_int",
+    )
+    _same(sqlite, reads)
+    assert sqlite["days"]
