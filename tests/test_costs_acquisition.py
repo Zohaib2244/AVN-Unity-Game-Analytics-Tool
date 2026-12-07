@@ -249,11 +249,71 @@ def test_cohorts_give_each_install_day_and_revenue_by_calendar_day(game):
     calendar = {row["day"]: row for row in data["by_calendar_day"]}
     assert calendar["2026-10-01"] == {"day": "2026-10-01", "revenue": 0.045, "cost": 10.0}
     assert calendar["2026-10-02"]["revenue"] == 0.02
-    assert set(data["campaigns"]) == {"C1", "C2"}
+    assert data["campaigns"] == [
+        {"source": "unityads_int", "campaign": "C1"},
+        {"source": "unityads_int", "campaign": "C2"},
+    ]
+    assert data["sources"] == ["unityads_int"]
     newest = acquisition_report.cohorts(
         storage, game["id"], START, END, Filters().model_dump(), FIRST, LAST, "C2"
     )
     assert newest["days"][0]["final"] is False  # the service's newest days may still grow
+
+
+def test_media_sources_carry_their_campaigns_and_organic_stands_apart(game):
+    _, game, storage, _ = game
+    data = acquisition_report.report(
+        storage, game["id"], START, END, Filters().model_dump(), FIRST, LAST, "media_source"
+    )
+    rows = by(data["rows"])
+    assert set(rows) == {"unityads_int", "Organic", "No install record"}
+    unity = rows["unityads_int"]
+    assert unity["installs"] == 3 and unity["cost"] == 16.0 and unity["service_installs"] == 6
+    children = by(unity["campaigns"])
+    assert set(children) == {"C1", "C2"}
+    assert all(child["source"] == "unityads_int" for child in unity["campaigns"])
+    assert children["C1"]["cost"] == 10.0 and children["C1"]["installs"] == 2
+    assert children["C2"]["cost"] == 6.0 and children["C2"]["installs"] == 1
+    assert rows["Organic"]["campaigns"] == [] and rows["No install record"]["campaigns"] == []
+    flat = acquisition_report.report(
+        storage, game["id"], START, END, Filters().model_dump(), FIRST, LAST, "campaign"
+    )
+    assert by(flat["rows"])["C1"]["source"] == "unityads_int"
+
+
+def test_one_campaign_name_on_two_media_sources_stays_two_campaigns():
+    def player(pid, source, campaign, earned):
+        return {"pid": pid, "cday": "2026-10-01", "attributed": True, "media_source": source,
+                "campaign": campaign, "days": {"2026-10-01": earned}}  # fmt: skip
+
+    players = [player("a", "unityads_int", "WW", 0.1), player("b", "applovin_int", "WW", 0.3)]
+    cost_rows = [
+        {"day": "2026-10-01", "network": "unityads_int", "campaign": "WW", "cost": 2.0,
+         "installs": 1},
+        {"day": "2026-10-01", "network": "applovin_int", "campaign": "WW", "cost": 6.0,
+         "installs": 1},
+    ]  # fmt: skip
+    rows = acquisition_report._rows(players, "campaign", {"state": "ok"}, cost_rows, "2026-10-05")
+    pairs = {(row["source"], row["value"]): row for row in rows}
+    assert set(pairs) == {("unityads_int", "WW"), ("applovin_int", "WW")}
+    assert pairs[("unityads_int", "WW")]["cost"] == 2.0
+    assert pairs[("applovin_int", "WW")]["cost_per_install"] == 6.0
+    assert pairs[("applovin_int", "WW")]["value_per_install"]["day_0"]["per_player"] == 0.3
+
+
+def test_cohorts_of_one_media_source_or_one_of_its_campaigns(game):
+    _, game, storage, _ = game
+    args = (storage, game["id"], START, END, Filters().model_dump(), FIRST, LAST)
+    whole = acquisition_report.cohorts(*args, "All paid", "unityads_int")
+    assert whole["source"] == "unityads_int"
+    assert sum(row["installs"] for row in whole["days"]) == 3
+    assert sum(row["cost"] for row in whole["days"]) == 16.0
+    one = acquisition_report.cohorts(*args, "C1", "unityads_int")
+    assert sum(row["installs"] for row in one["days"]) == 2
+    assert sum(row["cost"] for row in one["days"]) == 10.0
+    elsewhere = acquisition_report.cohorts(*args, "C1", "applovin_int")
+    assert sum(row["installs"] for row in elsewhere["days"]) == 0
+    assert all(not row["cost"] for row in elsewhere["days"])
 
 
 def test_goals_keep_one_list_per_campaign_that_replaces_the_games(game):
@@ -457,10 +517,17 @@ def test_a_chip_group_keeps_players_who_meet_every_condition(game):
     assert bad.status_code == 400 and "lowest or a highest" in bad.json()["detail"]
 
 
+def test_chip_options_say_each_campaigns_media_source(game):
+    admin, game, _, _ = game
+    options = admin.get(f"/v1/games/{game['id']}/insights/player-chip-options", headers=AUTH).json()
+    assert options["campaign_sources"] == {"C1": "unityads_int", "C2": "unityads_int"}
+
+
 def test_listed_players_carry_their_campaign_revenue_and_cost(game):
     admin, game, _, _ = game
     rows = {row["player"]: row for row in listed(admin, game, [])["players"]}
     assert rows["u1"]["value"] == {
+        "source": "unityads_int",
         "campaign": "C1",
         "install_day": "2026-10-01",
         "earned": 0.035,

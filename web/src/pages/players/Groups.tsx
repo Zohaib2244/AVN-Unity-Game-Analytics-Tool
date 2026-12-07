@@ -7,13 +7,14 @@ import { useNotify } from '@/components/feedback';
 import { Ico } from '@/components/icons';
 import { RuleFields } from '@/components/EventRule';
 import { OptionList } from '@/components/OptionList';
+import { campaignChoices, sourceChoices } from '@/lib/sources';
 import { number } from '@/lib/format';
 import { gameURL } from '@/lib/games';
 import type { Catalog, Game } from '@/lib/types';
 import { MENU, RANGE_KINDS, VALUE_KINDS, blankChip, chipReady, chipWords, groupSummary, chipRule, withChipRule, type Chip, type ChipKind, type SavedChipGroup, type GroupCounts } from './chips';
 
 export type { SavedChipGroup } from './chips';
-type ChipOptions = Record<'campaign' | 'media_source' | 'ad_format' | 'ad_network' | 'ad_creative', Array<{ value: string; players: number }>>;
+type ChipOptions = Record<'campaign' | 'media_source' | 'ad_format' | 'ad_network' | 'ad_creative', Array<{ value: string; players: number }>> & { campaign_sources?: Record<string, string> };
 
 export const libraryPath = (game: Pick<Game, 'id'>): string => `${gameURL(game)}/insights/group-library`;
 
@@ -167,7 +168,7 @@ function ChipEditor({ chip, options, catalog, onChange, onDone }: { chip: Chip; 
       <div className="pop-scroll chip-editor">
         <h3>{chip.kind === 'event' && chip.never ? 'Never did an event' : TITLES[chip.kind]}</h3>
         {source ? (
-          options ? <OptionList options={(options[source] ?? []).map((item) => ({ value: item.value, label: item.value, count: number(item.players) }))} selected={chip.values ?? []} searchLabel="Search" rows={7} empty="None sent yet" onChange={(values) => onChange({ ...chip, values })} /> : <p className="small muted">Reading what this game sends…</p>
+          options ? <OptionList options={source === 'campaign' ? campaignChoices(options.campaign ?? [], options.campaign_sources, number) : source === 'media_source' ? sourceChoices(options.media_source ?? [], number) : (options[source] ?? []).map((item) => ({ value: item.value, label: item.value, count: number(item.players) }))} groupBy={source === 'campaign' ? (item) => item.hint || 'Other' : undefined} selected={chip.values ?? []} searchLabel="Search" rows={7} empty="None sent yet" onChange={(values) => onChange({ ...chip, values })} /> : <p className="small muted">Reading what this game sends…</p>
         ) : null}
         {chip.kind === 'churn_risk' ? <Segmented<'any' | 'slipping' | 'gone'> label="At risk" value={(chip.value as 'any' | 'slipping' | 'gone') ?? 'any'} onChange={(value) => onChange({ ...chip, value })} options={[{ value: 'slipping', label: 'Slipping' }, { value: 'gone', label: 'Gone' }, { value: 'any', label: 'Both' }]} /> : null}
         {chip.kind === 'install_type' ? <Segmented<'paid' | 'organic' | 'none'> label="Install type" value={(chip.value as 'paid' | 'organic' | 'none') ?? 'paid'} onChange={(value) => onChange({ ...chip, value })} options={[{ value: 'paid', label: 'Paid' }, { value: 'organic', label: 'Organic' }, { value: 'none', label: 'No record' }]} /> : null}

@@ -156,12 +156,23 @@ def _over(player, offset, last_day):
     return _day_after(player["cday"], offset) < last_day
 
 
+UNDER_SOURCE = ("campaign", "channel", "creative", "site")  # only mean something under a source
+
+
 def _groups(players, group_by, limit):
+    """[(value, members, media source or None)]: a campaign, channel, creative or site is one
+    value under one media source, since the same name can run on two networks."""
     grouped = defaultdict(list)
     for player in players:
-        grouped[player[group_by]].append(player)
+        under = player["media_source"] if group_by in UNDER_SOURCE else None
+        grouped[(player[group_by], under)].append(player)
     ranked = sorted(grouped.items(), key=lambda item: (-len(item[1]), str(item[0])))
-    return ranked[: max(1, min(int(limit), 40))]
+    cut = ranked[: max(1, min(int(limit), 40))]
+    return [(value, members, under) for (value, under), members in cut]
+
+
+def _named(row, under):
+    return {**row, "media_source": under} if under is not None else row
 
 
 def _choice(value, allowed, default, what):
@@ -219,8 +230,8 @@ def acquisition(storage, game_id, start, end, filters, group_by=None, limit=15):
         "installs": len(players),
         "all": _row("all", players, len(players), last_day),
         "groups": [
-            _row(value, members, len(players), last_day)
-            for value, members in _groups(players, group_by, limit)
+            _named(_row(value, members, len(players), last_day), under)
+            for value, members, under in _groups(players, group_by, limit)
         ],
     }
     if len(players) >= MAX_PLAYERS:
@@ -265,5 +276,8 @@ def ltv(storage, game_id, start, end, filters, group_by=None, days=None, limit=1
         ),
         "group_by": group_by,
         "all": row("all", players),
-        "groups": [row(value, members) for value, members in _groups(players, group_by, limit)],
+        "groups": [
+            _named(row(value, members), under)
+            for value, members, under in _groups(players, group_by, limit)
+        ],
     }

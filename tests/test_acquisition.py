@@ -114,13 +114,15 @@ def test_installs_by_source_with_what_they_did_next(game):
     # no attribution record is not the same as organic
     assert sources["Unattributed"]["installs"] == 1
     assert sources["Unattributed"]["retention"]["day_1"]["rate"] == 0.0
-    campaigns = by(
-        acquisition.acquisition(
-            storage, game["id"], START, END, Filters().model_dump(), "campaign"
-        )["groups"]
-    )
-    assert campaigns["C1"]["installs"] == 2 and campaigns["C2"]["installs"] == 1
-    assert campaigns["Unattributed"]["installs"] == 2  # organic has no campaign either
+    groups = acquisition.acquisition(
+        storage, game["id"], START, END, Filters().model_dump(), "campaign"
+    )["groups"]
+    campaigns = {(row["media_source"], row["value"]): row for row in groups}
+    assert campaigns[("unityads_int", "C1")]["installs"] == 2
+    assert campaigns[("unityads_int", "C2")]["installs"] == 1
+    # organic has no campaign either, but stays apart from players with no install record
+    assert campaigns[("organic", "Unattributed")]["installs"] == 1
+    assert campaigns[("Unattributed", "Unattributed")]["installs"] == 1
 
 
 def test_cohort_is_the_first_opens_in_the_range(game):
@@ -253,6 +255,9 @@ def test_agents_can_ask_for_a_segment_through_the_key(game):
     assert not error and data["installs"] == 5
     error, data = call("get_ltv", group_by="campaign", days=[0])
     assert not error and by(data["groups"])["C1"]["ltv"]["day_0"]["eligible_players"] == 2
+    assert by(data["groups"])["C1"]["media_source"] == "unityads_int"
+    error, data = call("get_acquisition", group_by="media_source")
+    assert not error and all("media_source" not in row for row in data["groups"])
     error, data = call("get_ad_revenue", segment={"media_source": ["unityads_int"]})
     assert not error and data["full_screen"]["revenue"] == 0.06
     error, text = call("get_acquisition", segment={"bogus": ["x"]})

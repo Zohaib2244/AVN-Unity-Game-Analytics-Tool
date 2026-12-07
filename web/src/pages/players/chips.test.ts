@@ -24,6 +24,8 @@ describe('player group chips', () => {
   it('summarises a group and turns "See these players" links into chips', () => {
     expect(groupSummary([{ kind: 'campaign', values: ['C1'] }, { kind: 'earned', min: 1, max: null }])).toBe('came from C1 · earned at least $1.00');
     expect(chipsFromSearch({ campaign: 'D7 WW' })).toEqual([{ kind: 'campaign', values: ['D7 WW'] }]);
+    expect(chipsFromSearch({ source: 'unityads_int', campaign: 'D7 WW' })).toEqual([{ kind: 'media_source', values: ['unityads_int'] }, { kind: 'campaign', values: ['D7 WW'] }]);
+    expect(chipWords({ kind: 'media_source', values: ['unityads_int', 'odd_int'] })).toEqual(['came through', 'Unity Ads or odd_int']);
     expect(chipsFromSearch({ install: 'paid' })).toEqual([{ kind: 'install_type', value: 'paid' }]);
     const finding = { kind: 'event', event: 'LEVEL_ANALYSIS', param: 'STATE', values: ['Completed'] };
     expect(chipsFromSearch({ chip: JSON.stringify(finding) })).toEqual([finding]);

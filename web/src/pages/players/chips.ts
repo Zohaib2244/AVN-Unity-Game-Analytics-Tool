@@ -2,6 +2,7 @@
 // sentence a chip reads as, and which ones the "Add" menu offers under which heading. Every chip in a
 // group must hold; a chip with several values means "any of them".
 
+import { sourceName } from '@/lib/sources';
 import { OP_WORDS, valuelessOp } from '@/lib/conditions';
 import type { EventRule } from '@/lib/types';
 
@@ -86,7 +87,7 @@ function rangeText(chip: Chip, show: (value: number) => string): string {
 export function chipWords(chip: Chip): [string, string] {
   switch (chip.kind) {
     case 'campaign': return ['came from', orList(chip.values) || '…'];
-    case 'media_source': return ['came through', orList(chip.values) || '…'];
+    case 'media_source': return ['came through', orList(chip.values, sourceName) || '…'];
     case 'install_type': return ['installed', chip.value === 'organic' ? 'organically' : chip.value === 'none' ? 'with no install record' : 'from a paid campaign'];
     case 'installed': return ['installed', chip.from && chip.to ? `${chip.from} to ${chip.to}` : chip.from ? `on or after ${chip.from}` : chip.to ? `on or before ${chip.to}` : '…'];
     case 'ad_format': return ['saw', chip.values?.length ? `a ${orList(chip.values, (value) => FORMAT_WORDS[value] ?? value)} ad` : '…'];
@@ -145,6 +146,7 @@ function chipFromJSON(text: string): Chip[] {
 /** "See these players" from Ads, Acquisition or Who stays arrives as campaign= / source= / install= / chip=: turn it into chips. */
 export function chipsFromSearch(search: Record<string, string | undefined>): Chip[] {
   if (search.chip) return chipFromJSON(search.chip);
+  if (search.campaign && search.source) return [{ kind: 'media_source', values: [search.source] }, { kind: 'campaign', values: [search.campaign] }];
   if (search.campaign) return [{ kind: 'campaign', values: [search.campaign] }];
   if (search.source) return [{ kind: 'media_source', values: [search.source] }];
   if (search.install === 'paid' || search.install === 'organic' || search.install === 'none') return [{ kind: 'install_type', value: search.install }];
