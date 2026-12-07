@@ -12,12 +12,13 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from avn_analytics import device_specs, session_state
+from avn_analytics import device_specs, insights, session_state
 from avn_analytics import events as events_module
 from avn_analytics.api import BodyLimit, create_app, dump_on_signal
 from avn_analytics.config import Settings
 from avn_analytics.exports import period_bounds
 from avn_analytics.models import Batch
+from avn_analytics.storage import Storage
 
 TOKEN = "test-admin-token-" + "x" * 40
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -956,6 +957,36 @@ def test_overview_counts_players_active_today_and_yesterday(backend):
     (row,) = [item for item in data["games"] if item["id"] == game["id"]]
     assert row["dau_today"] == 2 and row["dau_yesterday"] == 1
     assert data["dau_today"] == 2
+
+
+def test_overview_counts_anonymous_events_today_through_the_player_index(backend):
+    admin, ingest, settings = backend
+    game = register(admin)
+    now = datetime.now(UTC).isoformat()
+    assert send(ingest, game, [event(device_id="a", client_ts=now)]).status_code == 200
+    storage = Storage(settings)
+    path = storage.game_path(game["id"])
+    with storage.connect(path) as connection:
+        # An event stored without user_id or device_id (older SDKs) has no player.
+        connection.execute(
+            "INSERT INTO events(event_id, name, client_ts, server_ts, payload) VALUES(?,?,?,?,?)",
+            (str(uuid4()), "level_complete", now, now, json.dumps({"params": {}})),
+        )
+    data = admin.get("/v1/overview", headers=AUTH).json()
+    (row,) = [item for item in data["games"] if item["id"] == game["id"]]
+    assert row["anonymous_today"] == 1 and data["anonymous_today"] == 1
+
+    with storage.connect(path) as connection:
+        source = insights.read_source(storage, connection)
+        plan = " ".join(
+            step[-1]
+            for step in connection.execute(
+                f"EXPLAIN QUERY PLAN SELECT count(*) FROM {source.table} "
+                f"WHERE {source.anonymous} AND {source.between()}",
+                (source.bound(now), source.bound(now)),
+            )
+        )
+    assert source.facts and "analytics_facts_v2_player" in plan
 
 
 def _send_as(ingest, game, environment, events):

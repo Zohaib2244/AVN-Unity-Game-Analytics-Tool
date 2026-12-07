@@ -66,8 +66,8 @@ def overview(storage, allowed=None, timezone_offset_minutes=0, *, totals=True):
             ).fetchone()
             game["dau_today"], game["dau_yesterday"] = daily
             game["anonymous_today"] = connection.execute(
-                f"SELECT count(*) FROM {source.table} WHERE {source.between()} "
-                f"AND NOT ({source.identified})",
+                f"SELECT count(*) FROM {source.table} WHERE {source.anonymous} "
+                f"AND {source.between()}",
                 (source.bound(today), source.bound(tomorrow)),
             ).fetchone()[0]
     return {

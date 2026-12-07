@@ -121,6 +121,12 @@ class Source:
     def identified(self):
         return f"{self.player} IS NOT NULL"
 
+    @property
+    def anonymous(self):
+        """Events without a player. Put it before a time range so the facts' player index
+        (player, client_us, ...) is used instead of reading every event in the range."""
+        return f"{self.player} IS NULL"
+
     def column(self, name):
         """The column to range or order on for a time column's name (client_ts, server_ts)."""
         return {"client_ts": self.time, "server_ts": self.server_time}.get(name, name)
