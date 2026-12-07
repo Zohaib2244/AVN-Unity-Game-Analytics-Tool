@@ -194,3 +194,9 @@ and always answers (within the query limits, which give the usual 503 when hit).
 Acquisition reads at most `acquisition.MAX_PLAYERS` (200,000) players whose first open is in the
 range. SQLite kept whichever 200,000 its query met first; ClickHouse keeps the earliest first
 opens (then by player). No game is near the limit.
+
+### No size refusal (Funnels)
+
+Like Retention: SQLite answered 400 "Too many events in this range for a funnel" past
+`MAX_FUNNEL_EVENTS` step events; ClickHouse folds each player's steps in SQL and always answers
+within the query limits. Every number is otherwise the same (`test_funnel_matches`).

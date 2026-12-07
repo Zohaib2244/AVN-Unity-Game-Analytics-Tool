@@ -14,8 +14,18 @@ Registered in the script with `PAGES += [Page(**entry) for entry in compare_wave
 from datetime import date, timedelta
 
 from ... import acquisition_report, ad_report, ads, cleanup, insights
-from . import acquisition, retention, versions
+from . import acquisition, funnel, retention, versions
 from . import ads as ch_ads
+
+# A funnel every game can answer: opens, then any session start, then any level result.
+FUNNEL = {
+    "steps": [{"event": "first_open"}, {"event": "session_start"}, {"event": "LEVEL_ANALYSIS"}],
+    "breakdown": "app_version",
+}
+
+
+def _funnel(case):
+    return {**FUNNEL, "filters": case.filters}
 
 
 def _days(case):
@@ -92,5 +102,15 @@ ENTRIES = [
             clickhouse, storage, case.game
         ),
         "ranged": False,
+    },
+    {
+        "name": "funnel",
+        "label": "Funnel (first open, session, level)",
+        "sqlite": lambda storage, case: insights.funnel(
+            storage, case.game, case.start, case.end, _funnel(case)
+        ),
+        "clickhouse": lambda clickhouse, storage, case: funnel.funnel(
+            clickhouse, storage, case.game, case.start, case.end, _funnel(case)
+        ),
     },
 ]

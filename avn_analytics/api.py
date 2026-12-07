@@ -71,6 +71,7 @@ from .ch.pages import acquisition as ch_acquisition
 from .ch.pages import ads as ch_ads
 from .ch.pages import churn as ch_churn
 from .ch.pages import device_specs as ch_device_specs
+from .ch.pages import funnel as ch_funnel
 from .ch.pages import performance as ch_performance
 from .ch.pages import retention as ch_retention
 from .ch.pages import sessions as ch_sessions
@@ -1634,7 +1635,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "funnel",
             (days, body),
-            lambda: insights.funnel(storage, str(game_id), *days, body),
+            ch_or_sqlite(ch_funnel.funnel, insights.funnel, str(game_id), *days, body),
         )
 
     @admin_api.post("/v1/games/{game_id}/insights/journeys")

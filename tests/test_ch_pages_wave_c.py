@@ -30,6 +30,7 @@ from avn_analytics import (
 from avn_analytics.ch.pages import acquisition as ch_acquisition
 from avn_analytics.ch.pages import ads as ch_ads
 from avn_analytics.ch.pages import device_specs as ch_device_specs
+from avn_analytics.ch.pages import funnel as ch_funnel
 from avn_analytics.ch.pages import retention as ch_retention
 from avn_analytics.ch.pages import versions as ch_versions
 from avn_analytics.models import Batch, EventDefinition, GameCreate, timestamp
@@ -567,3 +568,96 @@ def test_version_data_and_device_specs_routes(ch_games, ad_game, apps, monkeypat
     assert reads == sqlite
     for client in apps:
         assert client.get(path, params={"player": "nobody"}, headers=AUTH).status_code == 404
+
+
+# --- Funnels ----------------------------------------------------------------------------------
+
+FUNNELS = {
+    "opens": {"steps": [{"event": "first_open"}, {"event": "level_start"}]},
+    "levels": {
+        "steps": [
+            {"event": "session_start"},
+            {"event": "level_start", "param": "level", "op": "gte", "value": "2"},
+            {"event": "level_complete"},
+            {"event": "session_end"},
+        ],
+    },
+    "session-window": {
+        "steps": [
+            {"event": "session_start"},
+            {"event": "level_start"},
+            {"event": "ad_show", "param": "format", "op": "ne", "value": "banner"},
+        ],
+        "scope": "session",
+        "window_hours": 0.25,
+    },
+    "sdk-levels": {
+        "steps": [
+            {"event": "LEVEL_ANALYSIS", "param": "STATE", "op": "eq", "value": "Started"},
+            {"event": "LEVEL_ANALYSIS", "param": "STATE", "op": "eq", "value": "Completed"},
+            {"event": "AD_ANALYSIS", "param": "STATE", "op": "contains", "value": "show"},
+            {"event": "LEVEL_ANALYSIS", "param": "LEVEL_NUMBER", "op": "gt", "value": "3"},
+        ],
+        "window_hours": 2,
+    },
+    "sdk-sessions": {
+        "steps": [
+            {"event": "session_start"},
+            {"event": "AD_ANALYSIS", "param": "FORMAT", "op": "exists"},
+            {"event": "session_end"},
+        ],
+        "scope": "session",
+    },
+}
+BREAKDOWNS = [None, "app_version", "country", "environment", "build", "platform"]
+
+
+def _funnel_cases():
+    for game in ("parity", "sdk", "ads"):
+        for name in FUNNELS:
+            if game != "parity" and name in ("levels", "session-window"):
+                continue
+            for window in ("month", "odd"):
+                yield game, name, window
+
+
+@pytest.mark.parametrize("label", ["none", "hide_test", "country"])
+@pytest.mark.parametrize(("game", "name", "window"), list(_funnel_cases()), ids=str)
+def test_funnel_matches(ch_games, ad_game, game, name, window, label):
+    storage, game_id = ch_games.storage, _ad_game_id(ch_games, ad_game, game)
+    start, end = AD_WINDOWS[window]
+    for breakdown in BREAKDOWNS:
+        query = {**FUNNELS[name], "breakdown": breakdown, "filters": AD_FILTERS[label]}
+        expected = insights.funnel(storage, game_id, start, end, query)
+        actual = ch_funnel.funnel(ch_games.clickhouse, storage, game_id, start, end, query)
+        assert not differences(expected, actual), breakdown
+    meant_for = (game == "parity") == (not name.startswith("sdk"))
+    if label == "none" and window == "month" and meant_for and name != "sdk-levels":
+        assert expected["steps"][1]["players"]
+
+
+@pytest.mark.parametrize(("kind", "key"), SEGMENTED)
+def test_funnel_with_segments_matches(ch_games, kind, key):
+    storage, chosen = ch_games.storage, _segment_filters(kind, key)
+    query = {**FUNNELS["sdk-sessions"], "breakdown": "country", "filters": chosen}
+    expected = insights.funnel(storage, ch_games.sdk, *MONTH, query)
+    actual = ch_funnel.funnel(ch_games.clickhouse, storage, ch_games.sdk, *MONTH, query)
+    assert not differences(expected, actual)
+
+
+def test_funnel_route(ch_games, apps):
+    body = {
+        "start": "2026-09-01",
+        "end": "2026-09-29",
+        "steps": FUNNELS["opens"]["steps"],
+        "breakdown": "app_version",
+        "filters": {"exclude_environments": ["editor"]},
+    }
+    answers = []
+    for client in apps:
+        response = client.post(
+            f"/v1/games/{ch_games.parity}/insights/funnel", json=body, headers=AUTH
+        )
+        assert response.status_code == 200, response.text
+        answers.append(response.json())
+    assert not differences(*answers) and answers[0]["steps"][0]["players"]
