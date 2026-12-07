@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactElement, type ReactNode } from '
 import { Tag } from '@avn/ui';
 import { Empty, QueryRegion, Skeleton } from '@/components/feedback';
 import { Sparkline } from '@/components/Sparkline';
-import { displayDate, duration, number, platformLabel, shortDay } from '@/lib/format';
+import { displayDate, duration, platformLabel, shortDay } from '@/lib/format';
 import {
   checkedDay, databaseBytes, dataDays, decimal, gameName, growthText, untilFull,
   useDatabaseHealth, warningLines, type Database, type DatabaseHealth,
@@ -26,9 +26,6 @@ function ServerReadings({ data, names }: { data: DatabaseHealth; names: Map<stri
       <div><dt>Disk free</dt><dd><b>{databaseBytes(disk.free_bytes)}</b> of {databaseBytes(disk.total_bytes)}</dd>
         <dd className="muted">{untilFull(days)}</dd>
       </div>
-      {data.games.some(({ retention }) => retention && (retention.days || retention.rows_deleted)) ? (
-        <div><dt>Archive directory</dt><dd>{data.archive_directory_reason ?? (data.archive_directory_missing ? 'Missing' : 'Configured')}</dd></div>
-      ) : null}
       <div><dt>Memory available</dt><dd>{memory ? <><b>{databaseBytes(memory.available_bytes)}</b> of {databaseBytes(memory.total_bytes)}</> : 'Unavailable'}</dd></div>
       <div><dt>Load (1 / 5 / 15 min)</dt><dd>{load ? <b>{load.map(decimal).join(' / ')}</b> : 'Unavailable'}</dd></div>
       <div><dt>Analytics worker</dt><dd>{WORKER_STATE[worker.state]}</dd>
@@ -49,13 +46,11 @@ type Column = {
 };
 
 const COLUMNS: Column[] = [
-  { label: 'File', definition: 'Current size of the main SQLite file', show: () => true, value: (game) => databaseBytes(game.file_bytes) },
-  { label: 'WAL', definition: 'Current size of the SQLite write-ahead log', show: (game) => game.wal_bytes !== null && game.wal_bytes > 0, value: (game) => databaseBytes(game.wal_bytes) },
-  { label: 'Free inside', definition: 'Space SQLite can reuse inside the database at the last daily check', show: (game) => (game.snapshot?.free_bytes ?? 0) > 0, value: (game) => databaseBytes(game.snapshot?.free_bytes ?? null) },
+  { label: 'Size', definition: 'Compressed size of the game’s events in ClickHouse', show: () => true, value: (game) => databaseBytes(game.file_bytes) },
   { label: 'Events/day', definition: 'Average accepted arrivals on the previous seven complete UTC days', show: (game) => game.snapshot?.events_per_day != null, value: (game) => game.snapshot?.events_per_day != null ? decimal(game.snapshot.events_per_day) : '—' },
   { label: 'Days of data', definition: 'Calendar days from the earliest to the latest event received, inclusive (UTC)', show: (game) => dataDays(game.snapshot) !== null, value: (game) => dataDays(game.snapshot) ?? '—' },
-  { label: 'Growth/day', definition: 'Change in file and WAL bytes per day between daily checks within the last week', show: (game) => game.growth_bytes_per_day !== null, value: (game) => growthText(game.growth_bytes_per_day) },
-  { label: 'Disk trend', definition: 'File plus WAL bytes at daily checks in the last week', show: (game) => game.history.length > 1,
+  { label: 'Growth/day', definition: 'Change in size per day between daily checks within the last week', show: (game) => game.growth_bytes_per_day !== null, value: (game) => growthText(game.growth_bytes_per_day) },
+  { label: 'Disk trend', definition: 'Size at daily checks in the last week', show: (game) => game.history.length > 1,
     value: (game) => {
       const first = game.history[0];
       const last = game.history.at(-1);
@@ -64,11 +59,6 @@ const COLUMNS: Column[] = [
       return <span title={label}><Sparkline values={game.history.map((point) => point.bytes)} label={label} /></span>;
     },
   },
-  { label: 'Retention', definition: 'Days of raw events kept in SQLite, by receive time', show: (game) => Boolean(game.retention?.days),
-    value: (game) => game.retention?.reason ? <span title={game.retention.reason} aria-label={`Paused. ${game.retention.reason}`}>Paused</span> : game.retention?.days ? `${number(game.retention.days)} days` : 'Off',
-  },
-  { label: 'Archive month', definition: 'Latest UTC receive month archived', show: (game) => Boolean(game.retention?.last_month), value: (game) => game.retention?.last_month ?? '—' },
-  { label: 'Rows deleted', definition: 'Events removed from SQLite after archive verification', show: (game) => Boolean(game.retention?.rows_deleted), value: (game) => number(game.retention?.rows_deleted ?? 0) },
 ];
 
 function DatabasesTable({ data, checked }: { data: DatabaseHealth; checked: string | null }): ReactElement {
@@ -77,13 +67,7 @@ function DatabasesTable({ data, checked }: { data: DatabaseHealth; checked: stri
   const page = Math.min(requestedPage, lastPage);
   const start = page * PAGE_SIZE;
   const games = data.games.slice(start, start + PAGE_SIZE);
-  // A column hidden because it is empty everywhere is said once, in the File column's definition.
-  const hidden = [
-    ...(data.games.every((game) => !game.wal_bytes) ? ['No WAL space in use.'] : []),
-    ...(data.games.every((game) => game.snapshot?.free_bytes === 0) ? ['No reusable space inside the files.'] : []),
-  ];
-  const columns = COLUMNS.filter((column) => data.games.some(column.show))
-    .map((column) => column.label === 'File' && hidden.length ? { ...column, definition: [column.definition + '.', ...hidden].join(' ') } : column);
+  const columns = COLUMNS.filter((column) => data.games.some(column.show));
   return (
     <>
       <table className="database-table" role="table" aria-label="Game databases by total size">
@@ -134,11 +118,6 @@ export function Databases({ highlight = [] }: { highlight?: string[] }): ReactEl
         {(data) => {
           const names = new Map(data.games.map((game) => [game.id, gameName(game)]));
           const lines = warningLines(data.warnings, names);
-          for (const game of data.games) {
-            for (const [kind, reason] of Object.entries(game.retention?.problems ?? {})) {
-              lines.push({ key: `${game.id}-${kind}`, gameId: game.id, text: `${gameName(game)} · ${reason}` });
-            }
-          }
           return (
             <>
               {query.isError ? <p className="database-stale muted" role="status">Last checked {displayDate(data.now)}</p> : null}

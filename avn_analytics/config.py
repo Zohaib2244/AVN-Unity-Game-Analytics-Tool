@@ -21,10 +21,6 @@ class Settings:
     max_body_bytes: int = 1_048_576
     requests_per_minute: int = 120
     max_export_bytes: int = 268_435_456
-    # The most days a NutBot / MCP question that needs ordered events across many players (a
-    # funnel, journeys, behaviour, free-form player conditions) reads; a longer range is cut to
-    # its last this many days and the answer says so (see bounded.py).
-    freeform_max_days: int = 90
     # Days of detailed usage rows (who read what, how fast); older days keep only totals.
     usage_days: int = 45
     warn_disk_percent: int = 15
@@ -82,13 +78,10 @@ class Settings:
     def __post_init__(self):
         if self.query_seconds < 1 or self.query_memory < 1:
             raise ValueError("AVN_QUERY_SECONDS and AVN_QUERY_MEMORY must be positive")
-
         if self.max_body_bytes < 1 or self.requests_per_minute < 1 or self.max_export_bytes < 1:
             raise ValueError("Invalid storage or request limits")
         if not 1 <= self.usage_days <= 3650:
             raise ValueError("AVN_USAGE_DAYS must be between 1 and 3650")
-        if not 1 <= self.freeform_max_days <= 366:
-            raise ValueError("AVN_FREEFORM_MAX_DAYS must be between 1 and 366")
         if not 0 <= self.warn_disk_percent <= 100:
             raise ValueError("AVN_WARN_DISK_PERCENT must be between 0 and 100")
         if not 1 <= self.mcp_calls_per_minute <= 6000:
@@ -121,7 +114,6 @@ class Settings:
             max_body_bytes=int(os.environ.get("AVN_MAX_BODY_BYTES", "1048576")),
             requests_per_minute=int(os.environ.get("AVN_REQUESTS_PER_MINUTE", "120")),
             max_export_bytes=int(os.environ.get("AVN_MAX_EXPORT_BYTES", "268435456")),
-            freeform_max_days=int(_text("AVN_FREEFORM_MAX_DAYS", "90")),
             usage_days=int(_text("AVN_USAGE_DAYS", "45")),
             warn_disk_percent=int(_text("AVN_WARN_DISK_PERCENT", "15")),
             public_ingest_url=os.environ.get("AVN_PUBLIC_INGEST_URL", "").rstrip("/"),

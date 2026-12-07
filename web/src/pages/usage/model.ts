@@ -46,7 +46,6 @@ export const routeNames: Record<string, string> = {
   '/v1/audit': 'Team · Audit log',
   '/v1/mcp-keys': 'Agent access · Keys',
   '/v1/db-health': 'Server status · Databases',
-  '/v1/games/{game_id}/raw-retention': 'Game settings · Raw event retention',
   '/v1/admin/analytics-worker': 'Settings · Analytics worker',
   '/v1/sdk': 'Settings · SDK',
   '/v1/sdk/download': 'Settings · SDK download',

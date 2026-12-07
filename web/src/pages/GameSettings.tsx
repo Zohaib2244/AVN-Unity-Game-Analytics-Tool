@@ -276,7 +276,6 @@ export function GameSettingsPage({ game }: { game: Game }): ReactElement {
                 </Fold>
               ) : null}
               <Fold name="versions" title="Data by version" disclosures={folds} summary="Delete events from old builds"><VersionDataPanel game={game} bundleId={detail.bundle_id} /></Fold>
-              {me.is_admin ? <Fold name="raw-retention" title="Raw event retention" disclosures={folds} summary="Set how long events stay in SQLite"><RawRetentionPanel game={game} /></Fold> : null}
             </section>
           ) : null}
           {manage ? (
@@ -301,28 +300,6 @@ export function GameSettingsPage({ game }: { game: Game }): ReactElement {
         </>
       );
     }}</QueryRegion>
-  );
-}
-
-function RawRetentionPanel({ game }: { game: Game }): ReactElement {
-  const path = `${gameURL(game)}/raw-retention`;
-  const query = useRead<{ days: number | null; default_days: number }>(path);
-  const { toast } = useNotify();
-  const { onSubmit, busy, error } = useSubmit(async ({ days }) => {
-    await write(path, { method: 'PUT', body: JSON.stringify({ days: days === '' ? null : Number(days) }) });
-    toast('Raw event retention saved.');
-  });
-  return (
-    <QueryRegion query={query} path={path} skeleton={<Skeleton rows={2} />} note={false}>{(data) => (
-      <form className="panel-body" onSubmit={onSubmit}>
-        <Field label="Days in SQLite" htmlFor="raw-retention-days"
-          help={`Blank uses the server default (${data.default_days || 'off'}). 0 turns retention off.`}>
-          <input key={data.days ?? 'default'} id="raw-retention-days" name="days" type="number" min={0} max={36500} step={1} defaultValue={data.days ?? ''} />
-        </Field>
-        {error ? <FormError error={error} /> : null}
-        <button className="button primary" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save retention'}</button>
-      </form>
-    )}</QueryRegion>
   );
 }
 

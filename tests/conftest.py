@@ -78,6 +78,14 @@ def clickhouse_server(tmp_path_factory):
         encoding="utf-8",
     )
     shutil.copytree(_CONFIG / "users.d", root / "users.d")
+    # Tests ingest one small batch at a time: flush asynchronous inserts at once instead of
+    # waiting the deployed 1.5 s for more batches to join them.
+    (root / "users.d" / "90-test.xml").write_text(
+        """<clickhouse><profiles><avn_app>
+            <async_insert_busy_timeout_max_ms>10</async_insert_busy_timeout_max_ms>
+        </avn_app></profiles></clickhouse>""",
+        encoding="utf-8",
+    )
 
     url = f"http://127.0.0.1:{port}"
     log = root / "server.log"

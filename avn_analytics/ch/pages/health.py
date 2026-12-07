@@ -98,7 +98,6 @@ def describe(clickhouse, storage, now=None):
                 "growth_bytes_per_day": None,
                 "table_sizes": {"events": size, "merging": merging.get(game["id"], 0)},
                 "last_full_checkpoint_at": None,
-                "retention": {"days": 0, "last_month": None, "rows_deleted": 0, "reason": None},
             }
         )
     games.sort(key=lambda g: (-g["file_bytes"], g["name"].casefold(), g["id"]))
@@ -112,8 +111,6 @@ def describe(clickhouse, storage, now=None):
         "memory": db_health._memory(),
         "load": db_health._load(),
         "worker": db_health._worker(control, status, now),
-        "archive_directory_missing": False,
-        "archive_directory_reason": None,
         "games": games,
         "warnings": warnings,
     }

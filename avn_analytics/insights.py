@@ -6,7 +6,6 @@ Filters narrow every query to an environment, app version, build, country or pla
 """
 
 import json
-import os
 import re
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -44,9 +43,8 @@ HIDDEN_PARAMS = {"seq"}  # SDK bookkeeping, not something to analyze
 SDK_EVENTS = {"first_open", "session_start", "session_end"}
 PARAM_TYPES = {"text": "string", "integer": "number", "real": "number"}  # as json_each reports
 STALE_DAYS = 30
-# Most events one funnel or Levels read may go through (AVN_MAX_SCAN_EVENTS). Levels reads each
-# active player's whole history, so a game with millions of events needs this raised.
-MAX_FUNNEL_EVENTS = int(os.environ.get("AVN_MAX_SCAN_EVENTS") or 5_000_000)
+# Most events one Levels read folds in Python (each active player's whole history).
+MAX_FUNNEL_EVENTS = 5_000_000
 MAX_JOURNEY_EVENTS = 5_000
 DROPPED_SAMPLE = 50
 BREAKDOWN_SEGMENTS = 12

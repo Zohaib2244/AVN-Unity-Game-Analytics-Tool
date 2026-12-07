@@ -10,7 +10,7 @@ x-service: &service
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
   tmpfs:
-    # Small general-purpose temp space. SQLite query spills use the data disk instead.
+    # Small general-purpose temp space.
     - /tmp:size=32m,mode=1777
   volumes:
     - type: bind
@@ -25,9 +25,7 @@ x-service: &service
       max-file: "3"
 
 x-clickhouse-env: &clickhouse-env
-  AVN_RECORDS_STORE: ${AVN_RECORDS_STORE:-sqlite}
-  AVN_EVENTS_STORE: ${AVN_EVENTS_STORE:-sqlite}
-  AVN_CLICKHOUSE_URL: ${AVN_CLICKHOUSE_URL:-}
+  AVN_CLICKHOUSE_URL: ${AVN_CLICKHOUSE_URL:-http://clickhouse:8123}
   AVN_CLICKHOUSE_USER: ${AVN_CLICKHOUSE_USER:-avn_app}
   AVN_CLICKHOUSE_PASSWORD: ${AVN_CLICKHOUSE_PASSWORD:-}
   AVN_CLICKHOUSE_READ_USER: ${AVN_CLICKHOUSE_READ_USER:-avn_read}
@@ -35,13 +33,11 @@ x-clickhouse-env: &clickhouse-env
   AVN_CLICKHOUSE_DATABASE: ${AVN_CLICKHOUSE_DATABASE:-avn_analytics}
   AVN_QUERY_SECONDS: ${AVN_QUERY_SECONDS:-120}
   AVN_QUERY_MEMORY: ${AVN_QUERY_MEMORY:-1073741824}
-  AVN_READS: ${AVN_READS:-sqlite}
 
 services:
   clickhouse:
     # ClickHouse 26.9.19.9
     image: clickhouse/clickhouse-server@sha256:bdb5c911a23d92fd364e246ab20b5a0a485f00112f3663fa626b083fb46c146b
-    profiles: [clickhouse]
     restart: unless-stopped
     networks: [clickhouse]
     environment:
@@ -71,13 +67,13 @@ services:
 
   ingest:
     <<: *service
+    depends_on:
+      clickhouse:
+        condition: service_healthy
     environment:
       <<: *clickhouse-env
       AVN_DATA_DIR: /data
-      AVN_ANALYTICS_WORKER_DEFAULT_ENABLED: ${AVN_ANALYTICS_WORKER_DEFAULT_ENABLED:-true}
-      SQLITE_TMPDIR: ${SQLITE_TMPDIR:-/data/sqlite-tmp}
       AVN_REQUESTS_PER_MINUTE: ${AVN_REQUESTS_PER_MINUTE:-120}
-      AVN_LONG_READ_SECONDS: ${AVN_LONG_READ_SECONDS:-60}
     ports:
       - "${AVN_BIND_HOST:-127.0.0.1}:${AVN_INGEST_PORT:-8100}:8000"
     healthcheck:
@@ -90,33 +86,16 @@ services:
 
   admin:
     <<: *service
+    depends_on:
+      clickhouse:
+        condition: service_healthy
     environment:
       <<: *clickhouse-env
       AVN_DATA_DIR: /data
-      AVN_ANALYTICS_WORKER_DEFAULT_ENABLED: ${AVN_ANALYTICS_WORKER_DEFAULT_ENABLED:-true}
-      SQLITE_TMPDIR: ${SQLITE_TMPDIR:-/data/sqlite-tmp}
       AVN_ADMIN_TOKEN: ${AVN_ADMIN_TOKEN:?Set AVN_ADMIN_TOKEN in .env}
       AVN_MAX_EXPORT_BYTES: ${AVN_MAX_EXPORT_BYTES:-268435456}
-      AVN_READ_CACHE_SECONDS: ${AVN_READ_CACHE_SECONDS:-60}
-      AVN_READ_DEADLINE_SECONDS: ${AVN_READ_DEADLINE_SECONDS:-120}
-      AVN_FREEFORM_MAX_DAYS: ${AVN_FREEFORM_MAX_DAYS:-90}
       AVN_USAGE_DAYS: ${AVN_USAGE_DAYS:-45}
-      AVN_RAW_RETENTION_DAYS: ${AVN_RAW_RETENTION_DAYS:-0}
-      AVN_ARCHIVE_DIR: ${AVN_ARCHIVE_DIR:-}
-      AVN_LONG_READ_SECONDS: ${AVN_LONG_READ_SECONDS:-60}
-      AVN_ANALYTICS_READ_MODE: ${AVN_ANALYTICS_READ_MODE:-facts}
-      AVN_WARN_WAL_MB: ${AVN_WARN_WAL_MB:-1024}
       AVN_WARN_DISK_PERCENT: ${AVN_WARN_DISK_PERCENT:-15}
-      AVN_WARN_LAG_MINUTES: ${AVN_WARN_LAG_MINUTES:-30}
-      AVN_SCAN_PROCESSES: ${AVN_SCAN_PROCESSES:-1}
-      AVN_SQLITE_CACHE_MB: ${AVN_SQLITE_CACHE_MB:-32}
-      AVN_SQLITE_MMAP_MB: ${AVN_SQLITE_MMAP_MB:-256}
-      AVN_ACTIVITY_ROLLUP: ${AVN_ACTIVITY_ROLLUP:-true}
-      AVN_LEVEL_ROLLUP: ${AVN_LEVEL_ROLLUP:-true}
-      AVN_EVENT_STATS_ROLLUP: ${AVN_EVENT_STATS_ROLLUP:-true}
-      AVN_EVENT_DAY_ROLLUP: ${AVN_EVENT_DAY_ROLLUP:-true}
-      AVN_PLAYER_ROLLUP: ${AVN_PLAYER_ROLLUP:-true}
-      AVN_MAX_SCAN_EVENTS: ${AVN_MAX_SCAN_EVENTS:-5000000}
       AVN_PUBLIC_INGEST_URL: ${AVN_PUBLIC_INGEST_URL:-}
       # Campaign cost for the Acquisition page (see README, Ads and Acquisition).
       AVN_COST_API_URL: ${AVN_COST_API_URL:-}
@@ -158,30 +137,17 @@ services:
     mem_limit: 1g  # an agent adapter runs beside the app while NutBot answers
     cpus: 1.0
 
-  # The analytics worker (see docs/analytics-pipeline.md): copies and checks analytics facts and
-  # keeps derived summaries current. Admins start and stop it on the Settings page; while it is
-  # stopped (or this container is down) events are still collected and dashboards still work.
+  # The background worker (see docs/analytics-pipeline.md): samples each game's database health.
+  # Admins start and stop it on the Settings page; while it is stopped (or this container is down)
+  # events are still collected and dashboards still work.
   worker:
     <<: *service
+    depends_on:
+      clickhouse:
+        condition: service_healthy
     environment:
       <<: *clickhouse-env
       AVN_DATA_DIR: /data
-      AVN_RAW_RETENTION_DAYS: ${AVN_RAW_RETENTION_DAYS:-0}
-      AVN_ARCHIVE_DIR: ${AVN_ARCHIVE_DIR:-}
-      SQLITE_TMPDIR: ${SQLITE_TMPDIR:-/data/sqlite-tmp}
-      AVN_ANALYTICS_WORKER_DEFAULT_ENABLED: ${AVN_ANALYTICS_WORKER_DEFAULT_ENABLED:-true}
-      AVN_ANALYTICS_BATCH_ROWS: ${AVN_ANALYTICS_BATCH_ROWS:-5000}
-      AVN_WAL_CHECKPOINT_SECONDS: ${AVN_WAL_CHECKPOINT_SECONDS:-300}
-      AVN_WAL_CHECKPOINT_MB: ${AVN_WAL_CHECKPOINT_MB:-256}
-      AVN_WORKER_REST_MS: ${AVN_WORKER_REST_MS:-100}
-      AVN_WORKER_SNAPSHOT_SECONDS: ${AVN_WORKER_SNAPSHOT_SECONDS:-30}
-      AVN_LONG_READ_SECONDS: ${AVN_LONG_READ_SECONDS:-60}
-      AVN_SQLITE_CACHE_MB: ${AVN_SQLITE_CACHE_MB:-32}
-      AVN_SQLITE_MMAP_MB: ${AVN_SQLITE_MMAP_MB:-256}
-      AVN_ACTIVITY_ROLLUP: ${AVN_ACTIVITY_ROLLUP:-true}
-      AVN_EVENT_DAY_ROLLUP: ${AVN_EVENT_DAY_ROLLUP:-true}
-      AVN_PLAYER_ROLLUP: ${AVN_PLAYER_ROLLUP:-true}
-      AVN_LEVEL_ROLLUP: ${AVN_LEVEL_ROLLUP:-true}
     command: [python, -m, avn_analytics.materialize]
     stop_grace_period: 20s
     healthcheck:
