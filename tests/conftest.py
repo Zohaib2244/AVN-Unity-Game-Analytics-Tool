@@ -50,7 +50,7 @@ def clickhouse_server(tmp_path_factory):
             <access_control_improvements>
                 <settings_constraints_replace_previous>true</settings_constraints_replace_previous>
             </access_control_improvements>
-            <max_thread_pool_size>128</max_thread_pool_size>
+            <max_thread_pool_size>1000</max_thread_pool_size>
             <background_schedule_pool_size>8</background_schedule_pool_size>
             <background_buffer_flush_schedule_pool_size>2</background_buffer_flush_schedule_pool_size>
             <background_message_broker_schedule_pool_size>2</background_message_broker_schedule_pool_size>
