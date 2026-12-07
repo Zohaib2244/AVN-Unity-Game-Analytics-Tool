@@ -86,8 +86,6 @@ def _simple(name):
 def overview(storage, game_id, start, end, filters, timezone_offset_minutes=0):
     """Every event the game has sent or defined, with how often, by whom, and what it means."""
     storage.get_game(game_id)
-    definitions = storage.get_dictionary(game_id)
-    drafts = storage.get_drafts(game_id)
     day = day_expression(timezone_offset_minutes)
     event_stats.refreshed(storage, game_id)
     activity_totals.refreshed(storage, game_id)
@@ -143,6 +141,18 @@ def overview(storage, game_id, start, end, filters, timezone_offset_minutes=0):
         ):
             series[row["name"]][row["day"]] = row["events"]
         params = _observed_params(connection, source=source, use_totals=use_totals)
+    return overview_answer(
+        storage, game_id, start, end, timezone_offset_minutes, ever, ranged, series, params
+    )
+
+
+def overview_answer(
+    storage, game_id, start, end, timezone_offset_minutes, ever, ranged, series, params
+):
+    """The Events page from its counts (shared with ch/pages/events_page.py): `ever` and `ranged`
+    {name: counts}, `series` {name: {day: events}}, `params` _observed_params()."""
+    definitions = storage.get_dictionary(game_id)
+    drafts = storage.get_drafts(game_id)
     days = _days(start, end, timezone_offset_minutes)
     now = datetime.now(UTC)
     similar = defaultdict(list)
@@ -275,7 +285,6 @@ def detail(storage, game_id, name, start, end, filters, timezone_offset_minutes=
     parameters with their values, and the latest raw examples."""
     storage.get_game(game_id)
     definition = storage.get_dictionary(game_id).get(name) or {}
-    drafts = storage.get_drafts(game_id).get(name, {})
     day = day_expression(timezone_offset_minutes)
     with storage.connect(storage.game_path(game_id)) as connection:
         source = read_source(storage, connection)
@@ -392,6 +401,41 @@ def detail(storage, game_id, name, start, end, filters, timezone_offset_minutes=
                 (*base, SAMPLES),
             )
         ]
+    return detail_answer(
+        storage,
+        game_id,
+        name,
+        start,
+        end,
+        timezone_offset_minutes,
+        versions=versions,
+        every_version=every_version,
+        series=series,
+        environments=environments,
+        countries=countries,
+        params=params,
+        samples=samples,
+    )
+
+
+def detail_answer(
+    storage,
+    game_id,
+    name,
+    start,
+    end,
+    timezone_offset_minutes,
+    *,
+    versions,
+    every_version,
+    series,
+    environments,
+    countries,
+    params,
+    samples,
+):
+    """One event's detail from its counts (shared with ch/pages/events_page.py)."""
+    drafts = storage.get_drafts(game_id).get(name, {})
     newest = max(every_version, key=version_key, default=None)
     sent_by = {item["version"] for item in versions}
     days = _days(start, end, timezone_offset_minutes)

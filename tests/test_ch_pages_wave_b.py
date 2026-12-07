@@ -56,7 +56,17 @@ def _same(expected, actual):
 LEGACY_VERSION = 7
 
 
-def _texted(answer, keys=("value", "app_version", "latest_app_version", "previous_app_version")):
+def _texted(
+    answer,
+    keys=(
+        "value",
+        "app_version",
+        "latest_app_version",
+        "previous_app_version",
+        "version",
+        "newest_version",
+    ),
+):
     """The SQLite answer with the legacy number shown as text, as ClickHouse shows it."""
     if isinstance(answer, dict):
         return {
@@ -172,3 +182,75 @@ def test_mapping_status_route(ch_games, apps):
     for game in (ch_games.parity, ch_games.sdk):
         sqlite, reads = same_answer(apps, f"/v1/games/{game}/mappings/status")
         _same(sqlite, reads)
+
+
+# --- Events -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("game, window, start, end, label", list(_cases()))
+def test_events_overview_matches(ch_games, game, window, start, end, label):
+    from avn_analytics import events
+    from avn_analytics.ch.pages import events_page as ch_events
+
+    storage, game_id = ch_games.storage, getattr(ch_games, game)
+    for zone in (0, 330, -480) if window == "odd" else (0,):
+        expected = events.overview(storage, game_id, start, end, FILTERS[label], zone)
+        actual = ch_events.overview(
+            ch_games.clickhouse, storage, game_id, start, end, FILTERS[label], zone
+        )
+        _same(expected, actual)
+        assert any(item["range"]["events"] for item in expected["events"]) or label != "none"
+
+
+def _event_names(storage, game_id):
+    with storage.connect(storage.game_path(game_id)) as connection:
+        return [row[0] for row in connection.execute("SELECT DISTINCT name FROM events")]
+
+
+@pytest.mark.parametrize("game, window, start, end, label", list(_cases(("none",))))
+def test_event_detail_matches(ch_games, game, window, start, end, label):
+    from avn_analytics import events
+    from avn_analytics.ch.pages import events_page as ch_events
+
+    storage, game_id = ch_games.storage, getattr(ch_games, game)
+    names = sorted(_event_names(storage, game_id))
+    if window not in ("all", "month"):
+        names = names[:2]
+    for name in names:
+        for zone in (0, 330) if window == "odd" else (0,):
+            expected = events.detail(storage, game_id, name, start, end, FILTERS[label], zone)
+            actual = ch_events.detail(
+                ch_games.clickhouse, storage, game_id, name, start, end, FILTERS[label], zone
+            )
+            _same(_texted(expected), actual)
+
+
+def test_event_detail_unknown_name(ch_games):
+    from fastapi import HTTPException
+
+    from avn_analytics.ch.pages import events_page as ch_events
+
+    _, start, end = ranges()[0]
+    with pytest.raises(HTTPException) as raised:
+        ch_events.detail(
+            ch_games.clickhouse, ch_games.storage, ch_games.sdk, "never_sent", start, end, {}
+        )
+    assert raised.value.status_code == 404
+
+
+def test_events_routes(ch_games, apps):
+    start, end = ANCHOR.date() - timedelta(days=30), ANCHOR.date()
+    for game in (ch_games.parity, ch_games.sdk):
+        sqlite, reads = same_answer(
+            apps, f"/v1/games/{game}/insights/events", start=start, end=end, tz_offset=60
+        )
+        _same(_texted(sqlite), reads)
+        sqlite, reads = same_answer(
+            apps,
+            f"/v1/games/{game}/insights/events/detail",
+            name=sorted(_event_names(ch_games.storage, game))[0],
+            start=start,
+            end=end,
+            exclude_environments="editor",
+        )
+        _same(_texted(sqlite), reads)

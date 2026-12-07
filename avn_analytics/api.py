@@ -67,6 +67,7 @@ from . import (
 from .auth import AccessVerifier, Accounts, Principal
 from .ch import pages as ch_pages
 from .ch.ingest import EventIngest
+from .ch.pages import events_page as ch_events
 from .ch.pages import facets as ch_facets
 from .ch.pages import mappings_status as ch_mappings_status
 from .config import Settings
@@ -1659,7 +1660,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "events",
             (days, chosen, tz_offset),
-            lambda: events.overview(storage, str(game_id), *days, chosen, tz_offset),
+            ch_or_sqlite(
+                ch_events.overview, events.overview, str(game_id), *days, chosen, tz_offset
+            ),
         )
 
     @admin_api.post("/v1/games/{game_id}/insights/events/activity")
@@ -1688,7 +1691,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "event_detail",
             (name, days, chosen, tz_offset),
-            lambda: events.detail(storage, str(game_id), name, *days, chosen, tz_offset),
+            ch_or_sqlite(
+                ch_events.detail, events.detail, str(game_id), name, *days, chosen, tz_offset
+            ),
         )
 
     @admin_api.post("/v1/games/{game_id}/insights/player-groups")
