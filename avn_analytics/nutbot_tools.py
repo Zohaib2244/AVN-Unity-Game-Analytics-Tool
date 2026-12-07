@@ -520,33 +520,8 @@ class AnalysisTools:
                     GROUP BY name""",
                 (recent, recent, earlier, *values, earlier),
             ).fetchall()
-        usable = [row for row in usage if row["name"] not in SDK_NOISE]
-        features = sorted(usable, key=lambda row: -row["players"])
-        data = {
-            "players": players,
-            "events": {
-                "most_used": [
-                    {
-                        "event": row["name"],
-                        "players_percent": round(100 * row["players"] / players, 1),
-                        "times_per_player": round(row["times"] / row["players"], 1),
-                    }
-                    for row in sorted(usable, key=lambda r: -r["times"] / r["players"])[:limit]
-                ],
-                "rare_but_present": [
-                    {
-                        "event": row["name"],
-                        "players_percent": round(100 * row["players"] / players, 1),
-                        "times": row["times"],
-                    }
-                    for row in features[::-1]
-                    if row["players"] / players < 0.1 and row["times"] >= 5
-                ][:limit],
-            },
-            **_sequences(rows, limit),
-            "last_7_days_vs_the_7_before": _movers(weekly, limit),
-        }
-        data["dominant_parameters"] = self._dominant_params(game_id, start, end, filters, limit)
+        dominant = self._dominant_params(game_id, start, end, filters, limit)
+        data = behaviour_answer(usage, players, _sequences(rows, limit), weekly, limit, dominant)
         if below:
             data["sequences_sample"] = {
                 **bounded.sample_note(below, len({row["player"] for row in rows}), players),
