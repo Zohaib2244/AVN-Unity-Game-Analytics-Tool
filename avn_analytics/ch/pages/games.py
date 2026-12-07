@@ -33,8 +33,7 @@ def totals(clickhouse, game_ids, today, yesterday, tomorrow):
     for game_id in game_ids:
         scope = Scope(b, game_id, yesterday, tomorrow, environment=True)
         real = (
-            f"{IDENTIFIED} AND {scope.dimension('environment')}"
-            f" NOT IN {b.texts(TEST_ENVIRONMENTS)}"
+            f"{IDENTIFIED} AND {scope.dimension('environment')} NOT IN {b.texts(TEST_ENVIRONMENTS)}"
         )
         branches.append(
             f"""SELECT events.game_id, toUInt64(0),

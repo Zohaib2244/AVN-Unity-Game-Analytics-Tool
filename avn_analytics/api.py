@@ -66,6 +66,7 @@ from . import (
 from .auth import AccessVerifier, Accounts, Principal
 from .ch import pages as ch_pages
 from .ch.ingest import EventIngest
+from .ch.pages import summary as ch_summary
 from .config import Settings
 from .exports import build_export, period_bounds
 from .mcp_keys import McpKeys
@@ -203,6 +204,14 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     def ch_reads():
         """ClickHouse for the pages already moved there (AVN_READS=clickhouse), else None."""
         return ch_pages.reader(settings, getattr(app.state, "clickhouse", None))
+
+    def ch_or_sqlite(on_clickhouse, on_sqlite, *args, **kwargs):
+        """A ported page's computation: its ClickHouse function when reads go there (called with
+        the connection and storage first), else the SQLite one (called with storage first)."""
+        clickhouse = ch_reads()
+        if clickhouse is not None:
+            return lambda: on_clickhouse(clickhouse, storage, *args, **kwargs)
+        return lambda: on_sqlite(storage, *args, **kwargs)
 
     def cached(game_id, kind, parts, compute):
         """The slow dashboard reads, kept for AVN_READ_CACHE_SECONDS (see readcache.py)."""
@@ -1210,7 +1219,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "summary",
             (days, chosen, tz_offset),
-            lambda: insights.summary(storage, str(game_id), *days, chosen, tz_offset),
+            ch_or_sqlite(
+                ch_summary.summary, insights.summary, str(game_id), *days, chosen, tz_offset
+            ),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/sessions")

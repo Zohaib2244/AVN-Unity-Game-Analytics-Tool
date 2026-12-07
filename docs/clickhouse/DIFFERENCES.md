@@ -106,3 +106,37 @@ place); ClickHouse orders them by LEVEL_ID.
 A level number that does not fit a 64-bit integer (`1e20`) is not a level number in SQL; Python
 read it as one (pinned by `_Labeler` in `tests/test_ch_levels.py`). Like the funnel step
 numbers, Python's underscore spelling (`1_000`) is not read as a number either.
+
+## Pages (`ch/pages/`, phase 5)
+
+Each ported page is asked the same questions as its SQLite function, directly and through its
+route with `AVN_READS` set either way (`tests/test_ch_pages_wave_a.py`), and answers identically
+on the test games except:
+
+### Order of rows that tie (Overview)
+
+The Overview's breakdowns (environment, version, build, country, platform: the 15 groups with the
+most players, then the most events) and its busiest events (the 15 with the most events) order
+groups that tie on those numbers by value, last first. SQLite left their order to its sorter,
+which usually gave that same order but not always.
+
+- Affected: only the order of tied rows, and so which of them is 15th when a tie straddles it.
+- Pinned by: `_settled` in `tests/test_ch_pages_wave_a.py` (both answers with ties ordered by
+  value must be equal).
+
+### Envelope values that were numbers, shown
+
+The parity fixture's old row with `"app_version": 7` (see "Envelope values that were numbers"
+above) appears in the Overview's version breakdown as the text `"7"`; SQLite showed the number
+`7` (and sorted it before every text value). Pinned by the same test.
+
+### Totals read without FINAL (Games list, live meter)
+
+The Games list totals and the live ingest meter count every event of a game (or every event by
+receipt time), on every visit or poll. They read without `FINAL`, so a duplicate that two racing
+identical SDK retries slipped past the ingest ID check (PLAN.md §2.2) is counted until the
+background merge removes it. The range pages (Overview, Sessions, Performance) read with `FINAL`.
+Churn risk counts distinct days and players only, which a duplicate cannot change.
+
+- Affected: only the seconds to minutes between such a race and the next merge; SQLite never
+  stored the duplicate.

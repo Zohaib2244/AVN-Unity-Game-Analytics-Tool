@@ -6,13 +6,18 @@ and the routes are asked through two admin apps, one per AVN_READS value (tests/
 Where the answers differ on purpose, docs/clickhouse/DIFFERENCES.md says why and a test pins it.
 """
 
+import json
 from datetime import datetime, timedelta
 
 import pytest
-from ch_pages import both_apps, same_answer
+from ch_pages import both_apps, differences, same_answer
+from parity import FILTERS, ranges
 from synthetic import ANCHOR
+from test_ch_filters import _segment_filters
 
-from avn_analytics import ingest_meter, website
+from avn_analytics import ingest_meter, insights, website
+from avn_analytics.ch.pages import summary as ch_summary
+from avn_analytics.models import timestamp
 
 
 @pytest.fixture(scope="module")
@@ -100,3 +105,88 @@ def test_live_meter_routes(ch_games, apps):
         for answer in answers.values():
             answer.pop("now")
     assert reads == sqlite and set(reads) == {game, ch_games.parity}
+
+
+# --- Game overview ----------------------------------------------------------------------------
+
+
+def _windows(game):
+    if game == "parity":
+        return ranges()
+    return [
+        ("month", timestamp(ANCHOR - timedelta(days=30)), timestamp(ANCHOR + timedelta(days=1))),
+        ("week", timestamp(ANCHOR - timedelta(days=9)), timestamp(ANCHOR - timedelta(days=2))),
+    ]
+
+
+def _cases(labels_for_sdk=("none", "hide_test")):
+    for game in ("parity", "sdk"):
+        labels = sorted(FILTERS) if game == "parity" else list(labels_for_sdk)
+        for window, start, end in _windows(game):
+            for label in labels:
+                yield game, window, start, end, label
+
+
+CASES = list(_cases())
+CASE_IDS = [f"{game}-{window}-{label}" for game, window, _, _, label in CASES]
+
+
+def _settled(answer):
+    """The overview with DIFFERENCES.md's two overview entries applied: rows that tie in a
+    breakdown or in the busiest events ordered by value (last first), and an envelope value an
+    old row stored as a number (`"app_version": 7`) shown as its text."""
+    answer = json.loads(json.dumps(answer))
+    legacy = []
+    for rows in answer["breakdowns"].values():
+        for row in rows:
+            if not isinstance(row["value"], str):
+                legacy.append(row["value"])
+                row["value"] = json.dumps(row["value"])
+        rows.sort(key=lambda row: row["value"], reverse=True)
+        rows.sort(key=lambda row: (-row["players"], -row["events"]))
+    answer["top_events"].sort(key=lambda row: row["name"], reverse=True)
+    answer["top_events"].sort(key=lambda row: -row["events"])
+    return answer, legacy
+
+
+@pytest.mark.parametrize("offset", [0, 330])
+@pytest.mark.parametrize(("game", "window", "start", "end", "label"), CASES, ids=CASE_IDS)
+def test_overview_matches(ch_games, game, window, start, end, label, offset):
+    storage, game_id = ch_games.storage, getattr(ch_games, game)
+    chosen = FILTERS[label]
+    expected = insights.summary(storage, game_id, start, end, chosen, offset)
+    actual = ch_summary.summary(ch_games.clickhouse, storage, game_id, start, end, chosen, offset)
+    (expected, legacy), (actual, unchanged) = _settled(expected), _settled(actual)
+    assert not differences(expected, actual)
+    assert not unchanged
+    # Only the parity game's old row sends a version as a number (DIFFERENCES.md).
+    assert set(legacy) <= {7} and (not legacy or game == "parity")
+    assert expected["events"] or label == "builds"
+
+
+def test_overview_route(ch_games, apps):
+    path = f"/v1/games/{ch_games.parity}/insights/summary"
+    params = {"start": "2026-09-01", "end": "2026-09-29", "tz_offset": -300}
+    sqlite, reads = same_answer(apps, path, **params, exclude_environments="editor")
+    assert not differences(_settled(sqlite)[0], _settled(reads)[0])
+    assert sqlite["events"]
+
+
+# Segments and Players-page chips (tests/test_ch_filters.py) on the SDK game's month.
+SEGMENTED = [
+    ("segment", "media source"),
+    ("segment", "never"),
+    ("chip", "earned"),
+    ("chip", "event param"),
+    ("chip", "two chips"),
+]
+MONTH = (timestamp(ANCHOR - timedelta(days=30)), timestamp(ANCHOR + timedelta(days=1)))
+
+
+@pytest.mark.parametrize(("kind", "key"), SEGMENTED)
+def test_overview_with_segments_matches(ch_games, kind, key):
+    storage, chosen = ch_games.storage, _segment_filters(kind, key)
+    expected = insights.summary(storage, ch_games.sdk, *MONTH, chosen, 60)
+    actual = ch_summary.summary(ch_games.clickhouse, storage, ch_games.sdk, *MONTH, chosen, 60)
+    assert not differences(_settled(expected)[0], _settled(actual)[0])
+    assert expected["events"]

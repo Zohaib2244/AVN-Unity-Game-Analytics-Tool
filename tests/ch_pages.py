@@ -40,3 +40,25 @@ def same_answer(clients, path, **params):
         assert response.status_code == 200, response.text
         answers.append(response.json())
     return answers
+
+
+def differences(expected, actual, path=""):
+    """Where two JSON answers differ, as short lines (for failure messages). Numbers compare by
+    value and type (an int where the other side has a float is a difference)."""
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        lines = []
+        for key in sorted(expected.keys() | actual.keys(), key=str):
+            if key not in actual or key not in expected:
+                lines.append(f"{path}.{key}: only on one side")
+            else:
+                lines += differences(expected[key], actual[key], f"{path}.{key}")
+        return lines
+    if isinstance(expected, list) and isinstance(actual, list):
+        if len(expected) != len(actual):
+            sizes = f"{len(expected)} != {len(actual)} items"
+            return [f"{path}: {sizes}: {expected!r:.300} / {actual!r:.300}"]
+        pairs = enumerate(zip(expected, actual, strict=True))
+        return [line for i, (a, b) in pairs for line in differences(a, b, f"{path}[{i}]")]
+    if expected != actual or type(expected) is not type(actual):
+        return [f"{path}: {expected!r} != {actual!r}"]
+    return []

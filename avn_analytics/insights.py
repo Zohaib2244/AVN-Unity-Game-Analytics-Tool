@@ -590,8 +590,7 @@ def active_users(connection, scoped, end, timezone_offset_minutes=0):
 
     scoped is scope_events' table, covering at least the 30 days before `end`.
     """
-    end_moment = datetime.fromisoformat(end)
-    month, week = (_day_start(end_moment - timedelta(days=days)) for days in (30, 7))
+    month, week = active_bounds(end)
     day_sql = day_expression(timezone_offset_minutes)
     daily = {
         row["day"]: row["players"]
@@ -609,6 +608,18 @@ def active_users(connection, scoped, end, timezone_offset_minutes=0):
         ).fetchone()[0]
         for since in (month, week)
     )
+    return active_numbers(daily, wau, mau, end, timezone_offset_minutes)
+
+
+def active_bounds(end):
+    """(month, week): the first moments (UTC midnights) the MAU and WAU count from."""
+    end_moment = datetime.fromisoformat(end)
+    return tuple(_day_start(end_moment - timedelta(days=days)) for days in (30, 7))
+
+
+def active_numbers(daily, wau, mau, end, timezone_offset_minutes=0):
+    """active_users' answer from players per viewer's day ({"YYYY-MM-DD": players}), WAU, MAU."""
+    end_moment = datetime.fromisoformat(end)
     local_end = end_moment + timedelta(minutes=timezone_offset_minutes)
     days = [(local_end - timedelta(days=n + 1)).date().isoformat() for n in range(30)]
     average = sum(daily.get(day, 0) for day in days) / 30
@@ -647,11 +658,9 @@ def summary(storage, game_id, start, end, filters, timezone_offset_minutes=0):
     from .session_report import playtime
 
     storage.get_game(game_id)
-    start_moment, end_moment = datetime.fromisoformat(start), datetime.fromisoformat(end)
-    previous_start = timestamp(start_moment - (end_moment - start_moment))
     # One copy of the events from the earliest day anything below reads (the period before this one
     # or the 30 days active users look back over) to the end.
-    earliest = min(previous_start, _day_start(end_moment - timedelta(days=30)))
+    previous_start, earliest = summary_periods(start, end)
     inside = "client_ts>=? AND client_ts<?"
     rollup = storage.settings.activity_rollup
     if rollup:
@@ -742,6 +751,51 @@ def summary(storage, game_id, start, end, filters, timezone_offset_minutes=0):
         ]
         active = active_users(connection, scoped, end, timezone_offset_minutes)
         session_totals = playtime(connection, source, start, end, filters, storage.settings)
+    return summary_answer(
+        storage,
+        game_id,
+        start,
+        end,
+        timezone_offset_minutes,
+        totals=totals,
+        previous=previous,
+        new_players=new_players,
+        raw_events=raw_events,
+        days=days,
+        breakdowns=breakdowns,
+        top_events=top_events,
+        active=active,
+        playtime=session_totals,
+    )
+
+
+def summary_periods(start, end):
+    """(previous_start, earliest): where the period before this one starts, and the earliest
+    moment the overview reads (that period, or the 30 days active users look back over)."""
+    start_moment, end_moment = datetime.fromisoformat(start), datetime.fromisoformat(end)
+    previous_start = timestamp(start_moment - (end_moment - start_moment))
+    return previous_start, min(previous_start, _day_start(end_moment - timedelta(days=30)))
+
+
+def summary_answer(
+    storage,
+    game_id,
+    start,
+    end,
+    timezone_offset_minutes,
+    *,
+    totals,
+    previous,
+    new_players,
+    raw_events,
+    days,
+    breakdowns,
+    top_events,
+    active,
+    playtime,
+):
+    """The overview's answer from its counts (shared by the SQLite and ClickHouse readers)."""
+    session_totals = playtime
     thresholds = storage.analytics_thresholds(game_id)
     span = max(1, (datetime.fromisoformat(end) - datetime.fromisoformat(start)).days)
     peak = max(days, key=lambda day: day["players"], default=None)
