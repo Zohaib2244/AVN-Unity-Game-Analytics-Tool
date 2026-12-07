@@ -38,6 +38,19 @@ class ClickHouse:
     def read(self, sql: str, parameters=None, *, query_id: UUID | None = None, final=False):
         """Run a bounded read. Pass a unique ID from the caller when it needs to cancel."""
         query_id = query_id or uuid4()
+        limits = self._read_limits(query_id, final)
+        try:
+            result = self.reader.query(sql, parameters=parameters, settings=limits)
+            # Consume the bounded result while server exceptions can still be classified.
+            _ = result.result_rows
+            return result
+        except DatabaseError as error:
+            reason = _STOP_REASONS.get(error.code)
+            if reason is None:
+                raise
+            raise QueryStopped(query_id, reason) from error
+
+    def _read_limits(self, query_id, final):
         limits = {
             "max_execution_time": self._settings.query_seconds,
             "max_memory_usage": self._settings.query_memory,
@@ -47,11 +60,20 @@ class ClickHouse:
         }
         if final:
             limits["final"] = 1
+        return limits
+
+    @contextmanager
+    def stream(self, sql, parameters=None, *, fmt, query_id=None, final=False):
+        """Native export bytes, bounded like reads, with the HTTP response always closed."""
+        query_id = query_id or uuid4()
         try:
-            result = self.reader.query(sql, parameters=parameters, settings=limits)
-            # Consume the bounded result while server exceptions can still be classified.
-            _ = result.result_rows
-            return result
+            with self.reader.raw_stream(
+                sql,
+                parameters=parameters,
+                fmt=fmt,
+                settings=self._read_limits(query_id, final),
+            ) as response:
+                yield response
         except DatabaseError as error:
             reason = _STOP_REASONS.get(error.code)
             if reason is None:
