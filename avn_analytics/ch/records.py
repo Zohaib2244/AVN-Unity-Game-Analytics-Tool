@@ -47,6 +47,14 @@ VERSIONED = TOMBSTONES | {
 }
 
 
+# SQLite's NOCASE collation only folds ASCII letters.
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def nocase(value):
+    return value.translate(_ASCII_LOWER)
+
+
 def game_lock(game_id):
     return _game_locks[hash(game_id) % len(_game_locks)]
 
@@ -108,41 +116,30 @@ class Records:
     def one(self, table, **where):
         return next(iter(self.rows(table, **where)), None)
 
-    def write(self, table, rows, *, deleted=False):
+    def write(self, table, rows, *, deleted=False, tombstones=()):
         """Insert a batch with one version. Tombstones contain the entire logical key."""
-        rows = list(rows)
-        if not rows:
+        changes = [(row, int(deleted)) for row in rows]
+        changes.extend((row, 1) for row in tombstones)
+        if not changes:
             return
-        columns = list(rows[0])
-        data = [tuple(_pack(column, row[column]) for column in columns) for row in rows]
+        columns = list(changes[0][0])
+        data = [tuple(_pack(column, row[column]) for column in columns) for row, _ in changes]
         if table in VERSIONED:
             columns.append("row_version")
             version = stamp()
             data = [(*row, version) for row in data]
         if table in TOMBSTONES:
             columns.append("is_deleted")
-            data = [(*row, int(deleted)) for row in data]
+            data = [(*row, delete) for row, (_, delete) in zip(data, changes, strict=True)]
         self.clickhouse.writer.insert(
             table, data, column_names=columns, settings={"async_insert": 0}
         )
 
     def replace_keys(self, table, rows, previous, keys):
-        """Apply new grants and remove unwanted grants in one table insert."""
+        """Replace a set of logical keys in one table insert."""
         keep = {tuple(row[key] for key in keys) for row in rows}
         removed = [row for row in previous if tuple(row[key] for key in keys) not in keep]
-        if not rows and not removed:
-            return
-        version = stamp()
-        self.clickhouse.writer.insert(
-            table,
-            [
-                (*(row[key] for key in keys), version, deleted)
-                for group, deleted in ((rows, 0), (removed, 1))
-                for row in group
-            ],
-            column_names=[*keys, "row_version", "is_deleted"],
-            settings={"async_insert": 0},
-        )
+        self.write(table, rows, tombstones=removed)
 
     def delete(self, table, predicate, parameters):
         self.clickhouse.writer.command(

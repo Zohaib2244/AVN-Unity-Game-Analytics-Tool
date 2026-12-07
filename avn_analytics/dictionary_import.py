@@ -10,12 +10,15 @@ touches fields it was not asked to (labels, hidden, mappings) and can be undone.
 
 import hashlib
 import json
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from fastapi import HTTPException
 
 from . import analytics, event_stats
+from .ch.per_game_records import dictionary_row
+from .ch.records import game_lock
 from .events import _observed_params, _simple
 from .insights import FACTS, LEGACY, SDK_EVENTS
 from .models import EventDefinition, ImportFile, ImportOptions, timestamp
@@ -492,8 +495,13 @@ def run(storage, game_id, request, actor):
     """Dry run when the request has no `preview`; otherwise apply what that preview showed."""
     storage.get_game(game_id)
     options = request.options or request.file.options
-    with storage.connect(storage.game_path(game_id)) as connection:
-        connection.execute("BEGIN IMMEDIATE")
+    records = storage.records
+    with (
+        game_lock(game_id) if records else nullcontext(),
+        storage.connect(storage.game_path(game_id)) as connection,
+    ):
+        if not records:
+            connection.execute("BEGIN IMMEDIATE")
         state = _read(connection, use_totals=event_stats.enabled(storage.settings))
         result = plan(state, game_id, request.file, options, request.exclude)
         if request.preview is None:
@@ -505,62 +513,97 @@ def run(storage, game_id, request, actor):
         if not result["changes"]:
             raise HTTPException(409, "Nothing to import")
         batch_id = str(uuid4())
-        by_event = {}
-        for change in result["changes"]:
-            by_event.setdefault(change["name"], []).append(change)
+        by_event = _by_event(result["changes"])
+        batch = {
+            "id": batch_id,
+            "created_at": timestamp(),
+            "actor": getattr(actor, "email", str(actor)),
+            "options": json.dumps(result["options"]),
+            "summary": json.dumps(result["summary"]),
+            "changes": json.dumps(result["changes"]),
+            "undone_at": None,
+        }
+        changed_rows = []
         for name, items in by_event.items():
-            data = dict(state["definitions"].get(name) or {})
+            previous = state["definitions"].get(name) or {}
+            data = dict(previous)
             params = dict(data.get("params", {}))
             for change in items:
                 if change["field"] == "description":
                     data["description"] = change["after"]
                 else:
                     params[change["field"].removeprefix("param:")] = change["after"]
-            data["params"] = params
-            storage.write_definition(connection, name, EventDefinition.model_validate(data))
-            for change in items:
-                if options.status == "draft":
-                    connection.execute(
-                        "INSERT OR REPLACE INTO dictionary_drafts VALUES (?, ?, ?, ?, ?)",
-                        (
-                            name,
-                            change["field"],
-                            batch_id,
-                            change["confidence"],
-                            change["source"],
-                        ),
-                    )
-        summary = result["summary"]
-        connection.execute(
-            "INSERT INTO dictionary_imports VALUES (?, ?, ?, ?, ?, ?, NULL)",
-            (
-                batch_id,
-                timestamp(),
-                getattr(actor, "email", str(actor)),
-                json.dumps(result["options"]),
-                json.dumps(summary),
-                json.dumps(result["changes"]),
-            ),
-        )
+            definition = EventDefinition.model_validate({**data, "params": params})
+            drafted = {
+                change["field"]: {
+                    "batch_id": batch_id,
+                    "confidence": change["confidence"],
+                    "source": change["source"],
+                }
+                for change in items
+                if options.status == "draft"
+            }
+            if records:
+                row = dictionary_row(
+                    game_id, name, definition, previous, state["drafts"].get(name, {})
+                )
+                row["drafts"] = json.dumps(json.loads(row["drafts"]) | drafted)
+                changed_rows.append(row)
+            else:
+                storage.write_definition(connection, name, definition)
+                _sqlite_draft(connection, name, drafted)
+        if records:
+            records.write("dictionary_imports", [{"game_id": game_id, **batch}])
+            records.write("dictionary", changed_rows)
+        else:
+            connection.execute(
+                "INSERT INTO dictionary_imports VALUES (?, ?, ?, ?, ?, ?, ?)", tuple(batch.values())
+            )
     return result | {"applied": True, "batch_id": batch_id}
+
+
+def _by_event(changes):
+    grouped = {}
+    for change in changes:
+        grouped.setdefault(change["name"], []).append(change)
+    return grouped
+
+
+def _sqlite_draft(connection, name, fields):
+    connection.executemany(
+        "INSERT OR REPLACE INTO dictionary_drafts VALUES (?, ?, ?, ?, ?)",
+        [
+            (name, field, item["batch_id"], item["confidence"], item["source"])
+            for field, item in fields.items()
+        ],
+    )
 
 
 def history(storage, game_id):
     storage.get_game(game_id)
-    with storage.connect(storage.game_path(game_id)) as connection:
-        return [
-            {
-                "id": row["id"],
-                "created_at": row["created_at"],
-                "actor": row["actor"],
-                "summary": json.loads(row["summary"]),
-                "options": json.loads(row["options"]),
-                "undone_at": row["undone_at"],
-            }
-            for row in connection.execute(
+    if storage.records:
+        rows = storage.records.query(
+            """SELECT id, created_at, actor, summary, options, undone_at
+               FROM dictionary_imports FINAL WHERE game_id = %s
+               ORDER BY created_at DESC, id LIMIT 100""",
+            [game_id],
+        )
+    else:
+        with storage.connect(storage.game_path(game_id)) as connection:
+            rows = connection.execute(
                 "SELECT * FROM dictionary_imports ORDER BY created_at DESC, id LIMIT 100"
-            )
-        ]
+            ).fetchall()
+    return [
+        {
+            "id": row["id"],
+            "created_at": row["created_at"],
+            "actor": row["actor"],
+            "summary": json.loads(row["summary"]),
+            "options": json.loads(row["options"]),
+            "undone_at": row["undone_at"],
+        }
+        for row in rows
+    ]
 
 
 def _is_empty(definition):
@@ -573,74 +616,96 @@ def _is_empty(definition):
     )
 
 
+def _undo_fields(data, items, name, kept):
+    data = dict(data)
+    params = dict(data.get("params", {}))
+    restored = []
+    for change in items:
+        field = change["field"]
+        key = field.removeprefix("param:")
+        now = data.get("description", "") if field == "description" else params.get(key)
+        if now != change["after"]:
+            kept.append({"name": name, "field": field, "reason": "edited_since"})
+            continue
+        before = change["before"]
+        if field == "description":
+            data["description"] = before or ""
+        elif before is None:
+            params.pop(key, None)
+        else:
+            params[key] = before
+        restored.append(change)
+    return {**data, "params": params}, restored
+
+
 def undo(storage, game_id, batch_id):
     """Put back what an import wrote, except where someone has edited the text since."""
     storage.get_game(game_id)
-    with storage.connect(storage.game_path(game_id)) as connection:
-        connection.execute("BEGIN IMMEDIATE")
-        row = connection.execute(
-            "SELECT * FROM dictionary_imports WHERE id=?", (batch_id,)
-        ).fetchone()
+    records = storage.records
+    with (
+        game_lock(game_id) if records else nullcontext(),
+        storage.connect(storage.game_path(game_id)) as connection,
+    ):
+        if records:
+            row = records.one("dictionary_imports", game_id=game_id, id=batch_id)
+            definitions = {
+                item["name"]: item for item in records.rows("dictionary", game_id=game_id)
+            }
+        else:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM dictionary_imports WHERE id=?", (batch_id,)
+            ).fetchone()
+            definitions = {
+                item["name"]: dict(item) for item in connection.execute("SELECT * FROM dictionary")
+            }
         if row is None:
             raise HTTPException(404, "Import not found")
         if row["undone_at"]:
             raise HTTPException(409, "This import was already undone")
-        changes = json.loads(row["changes"])
-        definitions = {
-            item["name"]: json.loads(item["definition"])
-            for item in connection.execute("SELECT * FROM dictionary")
-        }
-        reverted, kept = 0, []
-        by_event = {}
-        for change in changes:
-            by_event.setdefault(change["name"], []).append(change)
-        for name, items in by_event.items():
-            data = definitions.get(name)
-            if data is None:
-                kept += [
-                    {"name": name, "field": c["field"], "reason": "event_removed"} for c in items
-                ]
+        kept, changed_rows, removed_rows = [], [], []
+        reverted = 0
+        for name, items in _by_event(json.loads(row["changes"])).items():
+            current = definitions.get(name)
+            if current is None:
+                kept.extend(
+                    {"name": name, "field": change["field"], "reason": "event_removed"}
+                    for change in items
+                )
                 continue
-            data = dict(data)
-            params = dict(data.get("params", {}))
-            restored = []
-            for change in items:
-                field = change["field"]
-                key = field.removeprefix("param:")
-                now = data.get("description", "") if field == "description" else params.get(key)
-                if now != change["after"]:
-                    kept.append({"name": name, "field": field, "reason": "edited_since"})
-                    continue
-                before = change["before"]
-                if field == "description":
-                    data["description"] = before or ""
-                elif before is None:
-                    params.pop(key, None)
-                else:
-                    params[key] = before
-                restored.append(change)
-            data["params"] = params
+            previous = json.loads(current["definition"])
+            data, restored = _undo_fields(previous, items, name, kept)
             if not restored:
                 continue
             reverted += len(restored)
             if not items[0]["event_existed"] and _is_empty(data):
-                connection.execute("DELETE FROM dictionary WHERE name=?", (name,))
-                connection.execute("DELETE FROM dictionary_drafts WHERE name=?", (name,))
+                if records:
+                    removed_rows.append(current)
+                else:
+                    connection.execute("DELETE FROM dictionary WHERE name=?", (name,))
+                    connection.execute("DELETE FROM dictionary_drafts WHERE name=?", (name,))
                 continue
-            storage.write_definition(connection, name, EventDefinition.model_validate(data))
-            for change in restored:
-                if change["before_draft"]:
-                    connection.execute(
-                        "INSERT OR REPLACE INTO dictionary_drafts VALUES (?, ?, ?, ?, ?)",
-                        (
-                            name,
-                            change["field"],
-                            change["before_draft"]["batch_id"],
-                            change["before_draft"]["confidence"],
-                            change["before_draft"]["source"],
-                        ),
-                    )
-        connection.execute(
-            "UPDATE dictionary_imports SET undone_at=? WHERE id=?", (timestamp(), batch_id)
-        )
+            definition = EventDefinition.model_validate(data)
+            drafted = {
+                change["field"]: change["before_draft"]
+                for change in restored
+                if change["before_draft"]
+            }
+            if records:
+                changed = dictionary_row(
+                    game_id, name, definition, previous, json.loads(current["drafts"])
+                )
+                changed["drafts"] = json.dumps(json.loads(changed["drafts"]) | drafted)
+                changed_rows.append(changed)
+            else:
+                storage.write_definition(connection, name, definition)
+                _sqlite_draft(connection, name, drafted)
+        undone_at = timestamp()
+        if records:
+            records.write("dictionary", changed_rows, tombstones=removed_rows)
+            records.write("dictionary_imports", [{**row, "undone_at": undone_at}])
+        else:
+            connection.execute(
+                "UPDATE dictionary_imports SET undone_at=? WHERE id=?", (undone_at, batch_id)
+            )
     return {"reverted": reverted, "kept": kept}

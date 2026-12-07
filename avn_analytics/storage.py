@@ -22,6 +22,7 @@ from . import (
     retention,
     summaries,
 )
+from .ch import per_game_records
 from .ch.game_records import GameRecords
 from .ch.records import Records
 from .config import Settings
@@ -93,7 +94,7 @@ class Storage:
             self.game_records = GameRecords(self, self.records)
 
     @contextmanager
-    def connect(self, path, *, timeout=5):
+    def connect(self, path, *, timeout=5, record_views=True):
         connection = sqlite3.connect(path, timeout=timeout)
         connection.row_factory = sqlite3.Row
         connection.create_function("avn_unpack_session", 1, retention.unpack, deterministic=True)
@@ -111,6 +112,8 @@ class Storage:
             connection.execute(f"PRAGMA cache_size={cache}")
             connection.execute(f"PRAGMA temp.cache_size={cache}")
             connection.execute(f"PRAGMA mmap_size={self.settings.sqlite_mmap_mb * 1024 * 1024}")
+            if self.records and record_views and path.parent == self.root / "games":
+                per_game_records.install_sqlite_views(self.records, connection, path.stem)
             with connection:
                 yield connection
         except sqlite3.OperationalError as error:
@@ -202,7 +205,7 @@ class Storage:
             )
         for game_id in game_ids:
             if self.game_path(game_id).exists():
-                with self.connect(self.game_path(game_id)) as database:
+                with self.connect(self.game_path(game_id), record_views=False) as database:
                     try:
                         issue = self.upgrade_game_database(database)
                     except analytics.RestoreRequired as error:
@@ -320,7 +323,7 @@ class Storage:
         return self.root / "games" / f"{game_id}.sqlite3"
 
     def create_game_database(self, game_id):
-        with self.connect(self.game_path(game_id)) as database:
+        with self.connect(self.game_path(game_id), record_views=False) as database:
             database.execute("PRAGMA journal_mode=WAL")
             database.executescript("""
                 CREATE TABLE events (
@@ -747,7 +750,7 @@ class Storage:
                 declared = declared or event.params["environment"]
             if declared and event.session_id:
                 environments[event.session_id] = declared.strip().lower()[:64]
-        with self.connect(self.game_path(game_id)) as connection:
+        with self.connect(self.game_path(game_id), record_views=False) as connection:
             accepted = 0
             for (platform, app_version), part in rows.items():
                 # rowcount counts only the events this statement stored: not duplicates, and not
@@ -772,8 +775,10 @@ class Storage:
                 "ON CONFLICT(session_id) DO UPDATE SET environment=excluded.environment",
                 environments.items(),
             )
-            if game_id not in self._levels_mapped and any(
-                avn_events_standard.follows_level_shape(event) for event in batch.resolved
+            if (
+                not self.records
+                and game_id not in self._levels_mapped
+                and any(avn_events_standard.follows_level_shape(event) for event in batch.resolved)
             ):
                 self.map_standard_levels(connection)
                 self._levels_mapped.add(game_id)
@@ -816,7 +821,7 @@ class Storage:
 
     def record_rejected(self, game_id, platform, app_version, delivery=None):
         """Remember a refused batch: nothing else keeps a trace of it."""
-        with self.connect(self.game_path(game_id)) as connection:
+        with self.connect(self.game_path(game_id), record_views=False) as connection:
             self._tally(
                 connection,
                 timestamp(),
@@ -879,11 +884,17 @@ class Storage:
 
     def set_definition(self, game_id, name, definition: EventDefinition):
         self.get_game(game_id)
+        if self.records:
+            return per_game_records.write_definition(self, game_id, name, definition)
         with self.connect(self.game_path(game_id)) as connection:
             self.write_definition(connection, name, definition)
 
     def delete_definition(self, game_id, name):
         self.get_game(game_id)
+        if self.records:
+            return per_game_records.tombstone(
+                self, "dictionary", game_id, name=name, detail="Definition not found"
+            )
         with self.connect(self.game_path(game_id)) as connection:
             if connection.execute("DELETE FROM dictionary WHERE name=?", (name,)).rowcount == 0:
                 raise HTTPException(404, "Definition not found")
@@ -892,6 +903,12 @@ class Storage:
     def get_drafts(self, game_id):
         """name -> field -> where the unconfirmed text came from."""
         self.get_game(game_id)
+        if self.records:
+            return {
+                row["name"]: drafts
+                for row in self.records.rows("dictionary", game_id=game_id)
+                if (drafts := json.loads(row["drafts"]))
+            }
         drafts = {}
         with self.connect(self.game_path(game_id)) as connection:
             for row in connection.execute("SELECT * FROM dictionary_drafts ORDER BY name, field"):
@@ -905,6 +922,8 @@ class Storage:
     def confirm_definition(self, game_id, name):
         """A person has read the event's agent-written text and accepts it as it is."""
         self.get_game(game_id)
+        if self.records:
+            return per_game_records.confirm_definition(self, game_id, name)
         with self.connect(self.game_path(game_id)) as connection:
             return connection.execute(
                 "DELETE FROM dictionary_drafts WHERE name=?", (name,)
@@ -912,6 +931,12 @@ class Storage:
 
     def get_dictionary(self, game_id):
         self.get_game(game_id)
+        if self.records:
+            per_game_records.map_standard_levels(self, game_id)
+            return {
+                row["name"]: json.loads(row["definition"])
+                for row in self.records.rows("dictionary", game_id=game_id)
+            }
         with self.connect(self.game_path(game_id)) as connection:
             return {
                 row["name"]: json.loads(row["definition"])

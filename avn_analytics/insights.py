@@ -32,6 +32,8 @@ from . import (
     summaries,
     usage,
 )
+from .ch.per_game_records import tombstone
+from .ch.records import game_lock, nocase, stamp
 from .models import timestamp
 from .session_state import WATCHED_SQL, SessionState
 
@@ -2127,6 +2129,19 @@ def environment_fixes(storage, game_id):
 def add_environment_fix(storage, game_id, fix):
     """Add (or retarget) a fix; says how many events and players it re-counts."""
     storage.get_game(game_id)
+    if storage.records:
+        with game_lock(game_id):
+            fields = ("from_environment", "app_version", "build")
+            rows = storage.records.rows("environment_fixes", game_id=game_id)
+            old = next((row for row in rows if all(row[key] == fix[key] for key in fields)), None)
+            if old is None and len(rows) >= MAX_ENVIRONMENT_FIXES:
+                raise HTTPException(400, "This game has too many environment fixes; remove some")
+            if old is None:
+                old = {"id": stamp(), "game_id": game_id, "created_at": timestamp()}
+            storage.records.write("environment_fixes", [{**old, **fix}])
+        with storage.connect(storage.game_path(game_id)) as connection:
+            counts = _environment_fix_counts(connection, fix)
+        return {"id": old["id"], **fix, **dict(counts)}
     with storage.connect(storage.game_path(game_id)) as connection:
         same = connection.execute(
             "SELECT id FROM environment_fixes WHERE from_environment=? "
@@ -2155,24 +2170,30 @@ def add_environment_fix(storage, game_id, fix):
                     timestamp(),
                 ),
             ).lastrowid
-        counts = connection.execute(
-            f"""SELECT count(*) AS events, count(DISTINCT {PLAYER}) AS players FROM events
-                WHERE {REPORTED_ENVIRONMENT} = ?
-                  AND (? IS NULL OR json_extract(payload, '$.app_version') = ?)
-                  AND (? IS NULL OR json_extract(payload, '$.build') = ?)""",
-            (
-                fix["from_environment"],
-                fix["app_version"],
-                fix["app_version"],
-                fix["build"],
-                fix["build"],
-            ),
-        ).fetchone()
+        counts = _environment_fix_counts(connection, fix)
     return {"id": fix_id, **fix, **dict(counts)}
+
+
+def _environment_fix_counts(connection, fix):
+    return connection.execute(
+        f"""SELECT count(*) AS events, count(DISTINCT {PLAYER}) AS players FROM events
+            WHERE {REPORTED_ENVIRONMENT} = ?
+              AND (? IS NULL OR json_extract(payload, '$.app_version') = ?)
+              AND (? IS NULL OR json_extract(payload, '$.build') = ?)""",
+        (
+            fix["from_environment"],
+            fix["app_version"],
+            fix["app_version"],
+            fix["build"],
+            fix["build"],
+        ),
+    ).fetchone()
 
 
 def delete_environment_fix(storage, game_id, fix_id):
     storage.get_game(game_id)
+    if storage.records:
+        return tombstone(storage, "environment_fixes", game_id, id=fix_id, detail="Fix not found")
     with storage.connect(storage.game_path(game_id)) as connection:
         if connection.execute("DELETE FROM environment_fixes WHERE id=?", (fix_id,)).rowcount == 0:
             raise HTTPException(404, "Fix not found")
@@ -2180,6 +2201,13 @@ def delete_environment_fix(storage, game_id, fix_id):
 
 def saved_funnels(storage, game_id):
     storage.get_game(game_id)
+    if storage.records:
+        rows = storage.records.rows("funnels", game_id=game_id)
+        return [
+            {"id": row["id"], "name": row["name"], "updated_at": row["updated_at"]}
+            | json.loads(row["definition"])
+            for row in sorted(rows, key=lambda row: nocase(row["name"]))
+        ]
     with storage.connect(storage.game_path(game_id)) as connection:
         return [
             {"id": row["id"], "name": row["name"], "updated_at": row["updated_at"]}
@@ -2192,6 +2220,21 @@ def save_funnel(storage, game_id, funnel_id, saved):
     storage.get_game(game_id)
     funnel_id = funnel_id or str(uuid4())
     definition = {key: value for key, value in saved.items() if key != "name"}
+    if storage.records:
+        with game_lock(game_id):
+            storage.records.write(
+                "funnels",
+                [
+                    {
+                        "game_id": game_id,
+                        "id": funnel_id,
+                        "name": saved["name"],
+                        "definition": json.dumps(definition),
+                        "updated_at": timestamp(),
+                    }
+                ],
+            )
+        return {"id": funnel_id, **saved}
     with storage.connect(storage.game_path(game_id)) as connection:
         connection.execute(
             """INSERT INTO funnels VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
@@ -2204,6 +2247,8 @@ def save_funnel(storage, game_id, funnel_id, saved):
 
 def delete_funnel(storage, game_id, funnel_id):
     storage.get_game(game_id)
+    if storage.records:
+        return tombstone(storage, "funnels", game_id, id=funnel_id, detail="Funnel not found")
     with storage.connect(storage.game_path(game_id)) as connection:
         if connection.execute("DELETE FROM funnels WHERE id=?", (funnel_id,)).rowcount == 0:
             raise HTTPException(404, "Funnel not found")
