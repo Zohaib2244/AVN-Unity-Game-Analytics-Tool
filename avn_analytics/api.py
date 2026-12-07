@@ -35,6 +35,7 @@ from . import (
     ad_report,
     ads,
     avn_events_standard,
+    ch,
     churn_risk,
     cleanup,
     costs,
@@ -229,26 +230,28 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     @asynccontextmanager
     async def lifespan(app):
-        storage.initialize()
-        accounts.initialize()
-        if admin:
-            nutbot.initialize()
-            mcp_keys.initialize()
-            try:
-                storage.usage.initialize()
-            except Exception as error:
-                storage.usage.complain("initialize", error)
-            # Signal the loop and await any in-flight write before the shutdown flush.
-            stop = asyncio.Event()
-            flusher = asyncio.create_task(usage_loop(stop))
-            try:
+        with ch.connect(settings) as clickhouse:
+            app.state.clickhouse = clickhouse
+            storage.initialize()
+            accounts.initialize()
+            if admin:
+                nutbot.initialize()
+                mcp_keys.initialize()
+                try:
+                    storage.usage.initialize()
+                except Exception as error:
+                    storage.usage.complain("initialize", error)
+                # Signal the loop and await any in-flight write before the shutdown flush.
+                stop = asyncio.Event()
+                flusher = asyncio.create_task(usage_loop(stop))
+                try:
+                    yield
+                finally:
+                    stop.set()
+                    await flusher
+                    await asyncio.to_thread(storage.usage.drain)
+            else:
                 yield
-            finally:
-                stop.set()
-                await flusher
-                await asyncio.to_thread(storage.usage.drain)
-        else:
-            yield
 
     def current(request: Request) -> Principal:
         """Who is calling; for game routes, also whether they may see that game."""

@@ -706,12 +706,14 @@ def check_health(storage, now=None):
 
 def main(arguments=None):
     """python -m avn_analytics.materialize [run|health]"""
+    from . import ch
     from .config import Settings
     from .storage import Storage
 
     command = (arguments if arguments is not None else sys.argv[1:]) or ["run"]
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    storage = Storage(Settings.from_env())
+    settings = Settings.from_env()
+    storage = Storage(settings)
     if command[0] == "health":
         return check_health(storage)
     if command[0] != "run":
@@ -720,7 +722,8 @@ def main(arguments=None):
     worker = Worker(storage)
     signal.signal(signal.SIGTERM, lambda *_: worker.stop())
     signal.signal(signal.SIGINT, lambda *_: worker.stop())
-    worker.run()
+    with ch.connect(settings):
+        worker.run()
     return 0
 
 

@@ -1,6 +1,6 @@
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
@@ -117,7 +117,19 @@ class Settings:
     nutbot_opencode_model: str = ""  # e.g. anthropic/claude-sonnet-5-5
     nutbot_opencode_cheap_model: str = ""
 
+    clickhouse_url: str = ""
+    clickhouse_user: str = "avn_app"
+    clickhouse_password: str = field(default="", repr=False)
+    clickhouse_read_user: str = "avn_read"
+    clickhouse_read_password: str = field(default="", repr=False)
+    clickhouse_database: str = "avn_analytics"
+    query_seconds: int = 120
+    query_memory: int = 1_073_741_824
+
     def __post_init__(self):
+        if self.query_seconds < 1 or self.query_memory < 1:
+            raise ValueError("AVN_QUERY_SECONDS and AVN_QUERY_MEMORY must be positive")
+
         if self.max_body_bytes < 1 or self.requests_per_minute < 1 or self.max_export_bytes < 1:
             raise ValueError("Invalid storage or request limits")
         if not 0 <= self.read_cache_seconds <= 3600:
@@ -253,4 +265,12 @@ class Settings:
             nutbot_opencode_bin=_text("AVN_NUTBOT_OPENCODE_BIN"),
             nutbot_opencode_model=_text("AVN_NUTBOT_OPENCODE_MODEL"),
             nutbot_opencode_cheap_model=_text("AVN_NUTBOT_OPENCODE_CHEAP_MODEL"),
+            clickhouse_url=_text("AVN_CLICKHOUSE_URL"),
+            clickhouse_user=_text("AVN_CLICKHOUSE_USER", "avn_app"),
+            clickhouse_password=os.environ.get("AVN_CLICKHOUSE_PASSWORD", ""),
+            clickhouse_read_user=_text("AVN_CLICKHOUSE_READ_USER", "avn_read"),
+            clickhouse_read_password=os.environ.get("AVN_CLICKHOUSE_READ_PASSWORD", ""),
+            clickhouse_database=_text("AVN_CLICKHOUSE_DATABASE", "avn_analytics"),
+            query_seconds=int(_text("AVN_QUERY_SECONDS", "120")),
+            query_memory=int(_text("AVN_QUERY_MEMORY", "1073741824")),
         )
