@@ -59,7 +59,7 @@ def install(connection):
 
 def record_checkpoint(storage, game_id, at=None):
     """Remember a confirmed full checkpoint without writing to the game's WAL again."""
-    if storage.records:
+    if storage.settings.records_store == "clickhouse":
         return False
     try:
         with storage.connect(storage.root / "registry.sqlite3", timeout=BUSY_SECONDS) as connection:

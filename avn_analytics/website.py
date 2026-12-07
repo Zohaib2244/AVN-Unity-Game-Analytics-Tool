@@ -20,10 +20,15 @@ def overview(storage, allowed=None, timezone_offset_minutes=0, *, totals=True):
     yesterday = (today_moment - timedelta(days=1)).isoformat(timespec="microseconds")
     tomorrow = (today_moment + timedelta(days=1)).isoformat(timespec="microseconds")
     real_players = {"exclude_environments": insights.TEST_ENVIRONMENTS}
-    with storage.connect(storage.root / "registry.sqlite3") as registry:
-        active_keys = registry.execute(
-            "SELECT count(*) FROM api_keys WHERE revoked_at IS NULL"
-        ).fetchone()[0]
+    if storage.records:
+        active_keys = storage.records.query(
+            "SELECT count() AS n FROM api_keys FINAL WHERE revoked_at IS NULL"
+        )[0]["n"]
+    else:
+        with storage.connect(storage.root / "registry.sqlite3") as registry:
+            active_keys = registry.execute(
+                "SELECT count(*) FROM api_keys WHERE revoked_at IS NULL"
+            ).fetchone()[0]
     for game in games:
         # What the game's files take on disk: cheap (a stat), so it is there before the totals are.
         game["storage_bytes"] = sum(

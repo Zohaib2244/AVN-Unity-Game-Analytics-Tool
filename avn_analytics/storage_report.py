@@ -170,7 +170,7 @@ def enable_incremental_vacuum(path):
 
 
 def main(arguments=None):
-    from . import db_health, retention
+    from . import ch, db_health, retention
     from .config import Settings
     from .storage import Storage
 
@@ -202,14 +202,23 @@ def main(arguments=None):
     settings = Settings.from_env()
     root = settings.data_dir
     registry = root / "registry.sqlite3"
-    if not registry.is_file():
-        print("Registry not found; this reads an existing installation only", file=sys.stderr)
-        return 1
-    connection = _read_only(registry)
-    try:
-        games = connection.execute("SELECT id, name, platform FROM games ORDER BY name").fetchall()
-    finally:
-        connection.close()
+    if settings.records_store == "clickhouse":
+        with ch.connect(settings, apply_migrations=False) as clickhouse:
+            games = [
+                (row["id"], row["name"], row["platform"])
+                for row in Storage(settings, clickhouse=clickhouse).list_games()
+            ]
+    else:
+        if not registry.is_file():
+            print("Registry not found; this reads an existing installation only", file=sys.stderr)
+            return 1
+        connection = _read_only(registry)
+        try:
+            games = connection.execute(
+                "SELECT id, name, platform FROM games ORDER BY name"
+            ).fetchall()
+        finally:
+            connection.close()
     games = [game for game in games if options.game in (None, game[0])]
     if (
         options.compact

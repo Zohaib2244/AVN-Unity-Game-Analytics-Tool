@@ -17,9 +17,9 @@ import threading
 import time
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 
-from . import readbudget
+from . import ch, readbudget
 
 SLICE_PLAYERS = 250  # players per task: small enough to stop soon, big enough to be worth it
 MIN_PLAYERS = 1000  # below this the pool costs more than it saves
@@ -95,7 +95,15 @@ def _read_connection(settings, path):
 
     # SQLite defers closing a connection with outstanding statements. End the transaction
     # explicitly, even if a reducer failed or a reader was interrupted.
-    with Storage(settings).connect(path) as connection:
+    records = (
+        ch.connect(settings, apply_migrations=False)
+        if settings.records_store == "clickhouse"
+        else nullcontext(None)
+    )
+    with (
+        records as clickhouse,
+        Storage(settings, clickhouse=clickhouse).connect(path) as connection,
+    ):
         connection.execute("BEGIN")
         try:
             yield connection

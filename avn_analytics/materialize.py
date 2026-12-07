@@ -32,7 +32,10 @@ import threading
 import time
 from datetime import UTC, datetime
 
+from clickhouse_connect.driver.exceptions import Error as ClickHouseError
+
 from . import analytics, summaries
+from .ch import QueryStopped
 from .ch.records import registry_lock
 from .models import timestamp
 from .walguard import Guard
@@ -559,7 +562,7 @@ class Worker:
             self._db_health_turn += 1
             try:
                 db_health.step(self.storage, health_game, self.clock())
-            except (OSError, sqlite3.Error) as error:
+            except (OSError, sqlite3.Error, ClickHouseError, QueryStopped) as error:
                 logger.warning("Database health for %s: %s", health_game, type(error).__name__)
         if self.storage.records and self.storage.settings.events_store == "clickhouse":
             return False

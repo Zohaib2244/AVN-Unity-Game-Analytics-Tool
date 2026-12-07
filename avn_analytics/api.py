@@ -11,6 +11,7 @@ from threading import BoundedSemaphore
 from typing import Annotated, Literal
 from uuid import UUID
 
+from clickhouse_connect.driver.exceptions import Error as ClickHouseError
 from fastapi import (
     APIRouter,
     Depends,
@@ -356,6 +357,20 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             type(exception).__name__,
             getattr(exception, "sqlite_errorname", "unknown"),
             exception,
+        )
+        return JSONResponse(
+            {"detail": "Storage temporarily unavailable"},
+            status_code=503,
+            headers={"Retry-After": "5"},
+        )
+
+    @app.exception_handler(ClickHouseError)
+    @app.exception_handler(ch.QueryStopped)
+    async def clickhouse_unavailable(request, exception):
+        logger.error(
+            "ClickHouse operation failed (%s, code %s)",
+            type(exception).__name__,
+            getattr(exception, "code", None),
         )
         return JSONResponse(
             {"detail": "Storage temporarily unavailable"},

@@ -100,9 +100,15 @@ def busy(error):
     return "interrupted" in message or "locked" in message or "busy" in message
 
 
+def _registry(storage):
+    return storage.connect(
+        storage.root / "registry.sqlite3", foreign_keys=storage.settings.records_store == "sqlite"
+    )
+
+
 def record_problem(storage, game_id, kind, reason):
     try:
-        with storage.connect(storage.root / "registry.sqlite3") as connection:
+        with _registry(storage) as connection:
             if reason is None:
                 connection.execute(
                     "DELETE FROM retention_problems WHERE game_id=? AND kind=?", (game_id, kind)
@@ -209,7 +215,7 @@ def days(settings, override):
 
 
 def override(storage, game_id):
-    with storage.connect(storage.root / "registry.sqlite3") as connection:
+    with _registry(storage) as connection:
         row = connection.execute(
             "SELECT days FROM retention_settings WHERE game_id=?", (game_id,)
         ).fetchone()
@@ -217,7 +223,7 @@ def override(storage, game_id):
 
 
 def set_override(storage, game_id, value):
-    with storage.connect(storage.root / "registry.sqlite3") as connection:
+    with _registry(storage) as connection:
         if value is None:
             connection.execute("DELETE FROM retention_settings WHERE game_id=?", (game_id,))
         else:
@@ -249,7 +255,7 @@ def directory_problem(storage):
 
 
 def _record(storage, game_id, reason, stats=None):
-    with storage.connect(storage.root / "registry.sqlite3") as connection:
+    with _registry(storage) as connection:
         old = connection.execute(
             "SELECT last_month, rows_deleted, reason, history_from FROM retention_status"
             " WHERE game_id=?",

@@ -19,7 +19,7 @@ from fastapi import HTTPException
 from . import analytics, event_stats
 from .ch.per_game_records import dictionary_row
 from .ch.records import game_lock
-from .events import _observed_params, _simple
+from .events import HIDDEN_PARAMS, _observed_params, _simple
 from .insights import FACTS, LEGACY, SDK_EVENTS
 from .models import EventDefinition, ImportFile, ImportOptions, timestamp
 
@@ -88,6 +88,60 @@ def _read(connection, *, use_totals):
     }
 
 
+def _read_clickhouse(storage, game_id):
+    records = storage.records
+    dictionary = records.rows("dictionary", game_id=game_id)
+    all_time = records.query(
+        """SELECT name, count() AS events, max(server_time) AS last_seen
+           FROM events FINAL WHERE game_id = %s GROUP BY name""",
+        [game_id],
+    )
+    observations = records.query(
+        """SELECT name, item.1 AS key, toString(JSONType(item.2)) AS type, count() AS count
+           FROM (SELECT name, raw FROM events FINAL WHERE game_id = %s)
+           ARRAY JOIN JSONExtractKeysAndValuesRaw(raw, 'params') AS item
+           GROUP BY name, key, type ORDER BY name, key, type""",
+        [game_id],
+    )
+    kinds = {
+        "String": "string",
+        "Int64": "number",
+        "UInt64": "number",
+        "Float64": "number",
+        "Double": "number",
+    }
+    params = {}
+    for row in observations:
+        kind = kinds.get(row["type"])
+        if row["key"] in HIDDEN_PARAMS or kind is None:
+            continue
+        item = params.setdefault(row["name"], {}).setdefault(row["key"], {"types": [], "count": 0})
+        item["count"] += row["count"]
+        if kind not in item["types"]:
+            item["types"].append(kind)
+    return {
+        "definitions": {row["name"]: json.loads(row["definition"]) for row in dictionary},
+        "drafts": {row["name"]: json.loads(row["drafts"]) for row in dictionary},
+        "ever": {
+            row["name"]: {"events": row["events"], "last_seen": row["last_seen"]}
+            for row in all_time
+        },
+        "params": params,
+    }
+
+
+def _event_inputs(storage, game_id):
+    if storage.records and storage.settings.events_store == "clickhouse":
+        return nullcontext(None)
+    return storage.connect(storage.game_path(game_id))
+
+
+def _state(storage, game_id, connection):
+    if connection is None:
+        return _read_clickhouse(storage, game_id)
+    return _read(connection, use_totals=event_stats.enabled(storage.settings))
+
+
 def _open_fields(definition, seen_params):
     """What a fill-blanks import could still write for one event."""
     open_fields = []
@@ -147,8 +201,8 @@ def _template_events(state, options):
 def prepare(storage, game_id, options: ImportOptions):
     """The template file and the agent prompt for a set of import options."""
     game = storage.get_game(game_id)
-    with storage.connect(storage.game_path(game_id)) as connection:
-        state = _read(connection, use_totals=event_stats.enabled(storage.settings))
+    with _event_inputs(storage, game_id) as connection:
+        state = _state(storage, game_id, connection)
     names = _template_events(state, options)
     truncated = len(names) > MAX_TEMPLATE_EVENTS
     events = {}
@@ -498,11 +552,11 @@ def run(storage, game_id, request, actor):
     records = storage.records
     with (
         game_lock(game_id) if records else nullcontext(),
-        storage.connect(storage.game_path(game_id)) as connection,
+        _event_inputs(storage, game_id) as connection,
     ):
         if not records:
             connection.execute("BEGIN IMMEDIATE")
-        state = _read(connection, use_totals=event_stats.enabled(storage.settings))
+        state = _state(storage, game_id, connection)
         result = plan(state, game_id, request.file, options, request.exclude)
         if request.preview is None:
             return result | {"applied": False, "batch_id": None}
@@ -644,7 +698,7 @@ def undo(storage, game_id, batch_id):
     records = storage.records
     with (
         game_lock(game_id) if records else nullcontext(),
-        storage.connect(storage.game_path(game_id)) as connection,
+        nullcontext(None) if records else storage.connect(storage.game_path(game_id)) as connection,
     ):
         if records:
             row = records.one("dictionary_imports", game_id=game_id, id=batch_id)

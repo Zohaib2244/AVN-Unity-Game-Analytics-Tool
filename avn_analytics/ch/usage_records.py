@@ -55,7 +55,7 @@ def maintain(records, cutoff):
                 f"""SELECT {", ".join("l." + key for key in KEYS)}, l.ms AS ms, count() AS n,
                            sumOrNull(l.rows_read) AS rows_read, max(l.id) AS through
                     FROM usage_log l {_daily_join()} WHERE toDate(l.at) = %s
-                        AND l.id > d.folded_through
+                        AND l.id > ifNull(d.folded_through, 0)
                     GROUP BY l.game_id, l.surface, l.what, l.source, l.outcome, l.ms""",
                 [first],
             )
@@ -101,7 +101,8 @@ def read(records, since, detailed_since, background):
             f"""SELECT {keys}, count() AS count, sum(l.ms) AS total_ms,
                        sumOrNull(l.rows_read) AS rows_read
                 FROM usage_log l {_daily_join()}
-                WHERE l.at >= parseDateTime64BestEffort(%s, 6, 'UTC') AND l.id > d.folded_through
+                WHERE l.at >= parseDateTime64BestEffort(%s, 6, 'UTC')
+                  AND l.id > ifNull(d.folded_through, 0)
                 GROUP BY l.game_id, l.surface, l.what, l.source, l.outcome""",
             [since],
         )
@@ -116,7 +117,8 @@ def read(records, since, detailed_since, background):
                     cume_dist() OVER (PARTITION BY l.game_id, l.surface, l.what
                                       ORDER BY l.ms) AS rank
              FROM usage_log l {_daily_join()}
-             WHERE l.at >= parseDateTime64BestEffort(%s, 6, 'UTC') AND l.id > d.folded_through
+             WHERE l.at >= parseDateTime64BestEffort(%s, 6, 'UTC')
+                  AND l.id > ifNull(d.folded_through, 0)
              ) WHERE rank >= 0.95 GROUP BY game_id, surface, what""",
             [since],
         )
@@ -128,7 +130,7 @@ def read(records, since, detailed_since, background):
                                       ORDER BY count() DESC, l.what) AS rank
              FROM usage_log l {_daily_join()}
              WHERE l.at >= parseDateTime64BestEffort(%s, 6, 'UTC') AND l.surface != %s
-               AND l.id > d.folded_through
+               AND l.id > ifNull(d.folded_through, 0)
              GROUP BY l.actor, l.surface, l.what
              ) WHERE rank = 1 ORDER BY count DESC, actor, surface LIMIT 30""",
             [detailed_since, background],

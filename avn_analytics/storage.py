@@ -94,14 +94,15 @@ class Storage:
             self.game_records = GameRecords(self, self.records)
 
     @contextmanager
-    def connect(self, path, *, timeout=5, record_views=True):
+    def connect(self, path, *, timeout=5, record_views=True, foreign_keys=True):
         connection = sqlite3.connect(path, timeout=timeout)
         connection.row_factory = sqlite3.Row
         connection.create_function("avn_unpack_session", 1, retention.unpack, deterministic=True)
         budget = readbudget.watch(connection)
         watched = longreads.opened(path, self.settings.long_read_seconds)
         try:
-            connection.execute("PRAGMA foreign_keys=ON")
+            if foreign_keys:
+                connection.execute("PRAGMA foreign_keys=ON")
             connection.execute("PRAGMA synchronous=FULL")
             # After a checkpoint, shrink the write-ahead log back to this size instead of keeping
             # it as large as it ever grew (a big import or backfill can leave hundreds of MB).
@@ -142,6 +143,22 @@ class Storage:
         (self.root / "games").mkdir(exist_ok=True, mode=0o700)
         (self.root / "exports").mkdir(exist_ok=True, mode=0o700)
         (self.root / "icons").mkdir(exist_ok=True, mode=0o700)
+        if self.records:
+            with self.connect(self.root / "registry.sqlite3") as connection:
+                retention.install_registry(connection)
+            game_ids = [row["id"] for row in self.list_games()]
+        else:
+            game_ids = self._initialize_sqlite_registry()
+        for game_id in game_ids:
+            if self.game_path(game_id).exists():
+                with self.connect(self.game_path(game_id), record_views=False) as database:
+                    try:
+                        issue = self.upgrade_game_database(database)
+                    except analytics.RestoreRequired as error:
+                        issue = str(error)
+                retention.record_problem(self, game_id, "facts_layout", issue)
+
+    def _initialize_sqlite_registry(self):
         with self.connect(self.root / "registry.sqlite3") as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
             if version > 2:
@@ -198,19 +215,7 @@ class Storage:
             materialize.install_control(connection, self.settings.analytics_worker_default_enabled)
             db_health.install(connection)
             retention.install_registry(connection)
-            game_ids = (
-                [row["id"] for row in self.list_games()]
-                if self.records
-                else [row["id"] for row in connection.execute("SELECT id FROM games")]
-            )
-        for game_id in game_ids:
-            if self.game_path(game_id).exists():
-                with self.connect(self.game_path(game_id), record_views=False) as database:
-                    try:
-                        issue = self.upgrade_game_database(database)
-                    except analytics.RestoreRequired as error:
-                        issue = str(error)
-                retention.record_problem(self, game_id, "facts_layout", issue)
+            return [row["id"] for row in connection.execute("SELECT id FROM games")]
 
     def upgrade_game_database(self, connection):
         """Tables added after v1, created on demand so existing game databases keep working.
