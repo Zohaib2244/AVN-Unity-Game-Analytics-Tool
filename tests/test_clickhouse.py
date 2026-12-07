@@ -56,6 +56,27 @@ def test_migrations_run_in_order_and_retry_after_failure(clickhouse, tmp_path, m
     assert columns == [("id",), ("value",), ("flag",)]
 
 
+def test_a_migration_file_may_hold_several_statements(clickhouse, tmp_path, monkeypatch):
+    schema = tmp_path / "schema"
+    schema.mkdir()
+    bootstrap = Path(migrations.__file__).with_name("schema") / "000_schema_migrations.sql"
+    (schema / bootstrap.name).write_bytes(bootstrap.read_bytes())
+    (schema / "990_pair.sql").write_text(
+        "-- two tables; one file\n"
+        "CREATE TABLE IF NOT EXISTS pair_a (id UInt64) ENGINE=MergeTree ORDER BY id;\n\n"
+        "CREATE TABLE IF NOT EXISTS pair_b (id UInt64)\n    ENGINE=MergeTree ORDER BY id;\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(migrations, "files", lambda _: tmp_path)
+    migrate(clickhouse.writer)
+    migrate(clickhouse.writer)
+    tables = clickhouse.read(
+        """SELECT name FROM system.tables
+        WHERE database = currentDatabase() AND name LIKE 'pair_%' ORDER BY name"""
+    ).result_rows
+    assert tables == [("pair_a",), ("pair_b",)]
+
+
 def test_startup_migrates_empty_database(clickhouse_settings):
     settings = replace(clickhouse_settings, admin_token="x" * 32)
     for admin in (False, True):
