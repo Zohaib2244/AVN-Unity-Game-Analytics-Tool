@@ -5,7 +5,7 @@ import pytest
 from synthetic import generate
 from test_backend import event
 
-from avn_analytics.ch import backfill
+from avn_analytics.ch import backfill, events
 from avn_analytics.models import Batch, GameCreate
 from avn_analytics.storage import Storage, full_event
 
@@ -134,3 +134,16 @@ def test_backfill_preserves_legacy_envelopes_and_unusual_dates(clickhouse, click
         "old": (datetime(1940, 1, 3, 12), None, expected["old"]),
         "future": (datetime(2201, 4, 6, 10, 3), None, expected["future"]),
     }
+
+
+def test_backfill_block_larger_than_a_form_field(clickhouse, clickhouse_settings):
+    # 5,000 event IDs are ~185 KiB as one query parameter, over ClickHouse's 128 KiB form-field
+    # limit; the duplicate check must send them in slices (production failed here).
+    storage, game_id, path = _game(clickhouse_settings)
+    total = sum(
+        storage.ingest(game_id, Batch.model_validate(batch), country=country)["accepted"]
+        for country, batch in generate(5200, days=1)
+    )
+    assert total > events.PARAMETER_SLICE * 4
+    assert backfill.copy_game(clickhouse, game_id, path, block_rows=5_000) == total
+    assert _counts(clickhouse) == total
