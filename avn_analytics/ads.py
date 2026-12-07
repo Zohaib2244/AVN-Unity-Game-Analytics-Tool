@@ -318,6 +318,15 @@ def revenue_choices(group_by, then_by):
     return group_by, then_by
 
 
+def _ecpm(revenue, impressions):
+    """Revenue per 1000 impressions to the cent, or None without impressions. The sum is cut to
+    nine decimals first: added in another order (SQLite vs ClickHouse) it can differ in its last
+    bit, which flipped a value sitting at half a cent (11.445 -> 11.44 or 11.45)."""
+    if not impressions:
+        return None
+    return round(round(revenue or 0.0, 9) / impressions * 1000, 2)
+
+
 def revenue_answer(data, group_by, then_by, limit):
     """revenue()'s answer from (counts, banner, active, groups, matrix), or None for no ads."""
     if not data:
@@ -333,17 +342,13 @@ def revenue_answer(data, group_by, then_by, limit):
         "full_screen": {
             "impressions": counts["impressions"],
             "revenue": _money(full),
-            "ecpm": round(full / counts["impressions"] * 1000, 2)
-            if counts["impressions"]
-            else None,
+            "ecpm": _ecpm(full, counts["impressions"]),
             "players_paid_for": counts["players"],
         },
         "banner": {
             "impressions": banner["impressions"] or 0,
             "revenue": _money(banner_money),
-            "ecpm": round(banner_money / banner["impressions"] * 1000, 2)
-            if banner["impressions"]
-            else None,
+            "ecpm": _ecpm(banner_money, banner["impressions"]),
             "note": "Banners are not AD_ANALYSIS events; this is read from the level results.",
         },
         "total_revenue": _money(total),
@@ -362,9 +367,7 @@ def revenue_answer(data, group_by, then_by, limit):
                 "value": row["value"],
                 "impressions": row["impressions"],
                 "revenue": _money(row["revenue"]),
-                "ecpm": round(row["revenue"] / row["impressions"] * 1000, 2)
-                if row["impressions"]
-                else None,
+                "ecpm": _ecpm(row["revenue"], row["impressions"]),
                 "players": row["players"],
                 "share_of_full_screen_revenue": _ratio(row["revenue"] or 0, full),
             }
@@ -384,9 +387,7 @@ def revenue_answer(data, group_by, then_by, limit):
                 str(cell["then_value"]): {
                     "impressions": cell["impressions"],
                     "revenue": _money(cell["revenue"]),
-                    "ecpm": round((cell["revenue"] or 0) / cell["impressions"] * 1000, 2)
-                    if cell["impressions"]
-                    else None,
+                    "ecpm": _ecpm(cell["revenue"], cell["impressions"]),
                 }
                 for cell in matrix
                 if cell["value"] == group["value"]

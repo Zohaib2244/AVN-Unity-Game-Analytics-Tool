@@ -8,6 +8,7 @@ a test here pins it.
 """
 
 import json
+import math
 from dataclasses import replace
 from datetime import date, timedelta
 
@@ -964,3 +965,11 @@ def test_no_size_refusal(ch_games, monkeypatch):
             sqlite(storage, game_id, *MONTH, *extra)
         assert refused.value.status_code == 400
         assert reads(clickhouse, storage, game_id, *MONTH, *extra)
+
+
+def test_ecpm_ignores_the_order_revenue_was_added_in():
+    # 0.011445 summed in another order can come out one bit lower; unrounded, that was 11.44
+    # on one path and 11.45 on the other.
+    lower = math.nextafter(0.011445, 0)
+    assert ads._ecpm(lower, 1) == ads._ecpm(0.011445, 1) == 11.45
+    assert ads._ecpm(None, 3) == 0.0 and ads._ecpm(1.0, 0) is None
