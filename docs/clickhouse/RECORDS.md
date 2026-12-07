@@ -344,3 +344,11 @@ No ClickHouse mapping needed; listed so the inventory is complete.
    they differ, publishes a refresh as `system` with an audit row; (b) accept it (very rare: a
    crash in the few milliseconds between two inserts) and show it on the Tests page.
    Recommendation: (a), because it also repairs the same gap after an end, pause or weight change.
+
+### Working answers (2026-12-07)
+
+Until the owner says otherwise, the build follows the recommendation for each question above:
+the experiments pass moves into the admin app; the ingest rate limit is kept in the ingest
+process's memory; standard level mappings are filled by the admin app on first open; deleting a
+game detaches its event partitions and keeps its record rows; the experiments pass repairs a
+published snapshot that disagrees with what is running (fix-up version + audit row).
