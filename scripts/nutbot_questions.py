@@ -19,14 +19,18 @@ import sys
 import tempfile
 import time
 from collections import Counter, defaultdict
+from contextlib import ExitStack
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from synthetic import ANCHOR, DICTIONARY, generate  # noqa: E402
 
+from avn_analytics import ch  # noqa: E402
 from avn_analytics import nutbot as nutbot_module  # noqa: E402
 from avn_analytics.auth import Accounts, Principal  # noqa: E402
 from avn_analytics.config import Settings  # noqa: E402
@@ -54,19 +58,20 @@ def player_of(event):
     return event.get("user_id") or event.get("device_id")
 
 
-def build(directory, target):
+def build(directory, target, *, clickhouse=None):
     """A synthetic game, plus one heavy player with more events than one read returns."""
-    settings = Settings(data_dir=directory, admin_token="b" * 40)
-    storage = Storage(settings)
+    if clickhouse is None:
+        raise ValueError("build requires an isolated ClickHouse connection")
+    settings = replace(clickhouse._settings, data_dir=directory, admin_token="b" * 40)
+    storage = Storage(settings, clickhouse=clickhouse)
     storage.initialize()
     accounts = Accounts(storage, settings)
     accounts.initialize()
     game_id = storage.register_game(
         GameCreate(name="Questions", bundle_id="com.avn.questions", platform="android")
     )["id"]
-    with storage.connect(storage.game_path(game_id)) as connection:
-        for name, definition in DICTIONARY.items():
-            storage.write_definition(connection, name, EventDefinition.model_validate(definition))
+    for name, definition in DICTIONARY.items():
+        storage.set_definition(game_id, name, EventDefinition.model_validate(definition))
     for country, batch in generate(target, seed=1, days=DAYS):
         storage.ingest(game_id, Batch.model_validate(batch), country=country)
     moment = ANCHOR - timedelta(days=DAYS - 1)
@@ -99,14 +104,14 @@ def build(directory, target):
 
 def raw_events(storage, game_id):
     """Every stored event, read directly: the counts the tools are checked against."""
-    with storage.connect(storage.game_path(game_id)) as connection:
-        rows = connection.execute("SELECT name, client_ts, payload FROM events").fetchall()
-    events = []
-    for name, stamp, payload in rows:
-        event = json.loads(payload)
-        event["name"], event["client_ts"] = name, stamp
-        events.append(event)
-    return events
+    return [
+        json.loads(raw)
+        for (raw,) in storage.clickhouse.read(
+            "SELECT raw FROM events FINAL WHERE game_id = {game:UUID} "
+            "ORDER BY client_time, event_id",
+            {"game": game_id},
+        ).result_rows
+    ]
 
 
 def level_of(event):
@@ -345,8 +350,21 @@ def main():
     options.add_argument("--events", type=int, default=150_000)
     options.add_argument("--json", type=Path, help="also write the numbers to this file")
     arguments = options.parse_args()
-    with tempfile.TemporaryDirectory(prefix="nutbot-questions-") as folder:
-        storage, accounts, settings, game_id = build(Path(folder), arguments.events)
+    from ch_server import _APP_PASSWORD, _READ_PASSWORD, local_server
+
+    with tempfile.TemporaryDirectory(prefix="nutbot-questions-") as folder, ExitStack() as stack:
+        url, _ = stack.enter_context(local_server(Path(folder) / "clickhouse"))
+        configured = Settings(
+            data_dir=Path(folder),
+            clickhouse_url=url,
+            clickhouse_password=_APP_PASSWORD,
+            clickhouse_read_password=_READ_PASSWORD,
+            clickhouse_database=f"questions_{uuid4().hex}",
+        )
+        connection = stack.enter_context(ch.connect(configured))
+        storage, accounts, settings, game_id = build(
+            Path(folder), arguments.events, clickhouse=connection
+        )
         bot = NutBot(settings, storage, accounts)
         end = (ANCHOR + timedelta(days=1)).date()
         start = end - timedelta(days=DAYS + 1)

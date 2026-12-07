@@ -1,4 +1,3 @@
-from avn_analytics.ch.pages.separators import analyse as ch_separators_analyse
 """What separates players who stay or pay: the pure comparison, and a game with planted facts."""
 
 from datetime import date
@@ -10,6 +9,7 @@ from test_playertools import NO_FILTERS
 
 from avn_analytics import separators
 from avn_analytics.api import create_app
+from avn_analytics.ch.pages.separators import analyse as ch_separators_analyse
 from avn_analytics.config import Settings
 from avn_analytics.exports import period_bounds
 
@@ -117,9 +117,7 @@ def _events():
 
 @pytest.fixture
 def game(tmp_path, request):
-    settings = Settings(
-        data_dir=tmp_path / "data", admin_token=TOKEN
-    )
+    settings = Settings(data_dir=tmp_path / "data", admin_token=TOKEN)
     with TestClient(create_app(settings, admin=True)) as admin:
         game = register(admin)
         with TestClient(create_app(settings)) as ingest:
@@ -144,7 +142,9 @@ def labels(items):
 
 def test_the_planted_first_day_fact_is_found_and_the_noise_is_not(game):
     admin, game, storage = game
-    data = ch_separators_analyse(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "day_7")
+    data = ch_separators_analyse(
+        storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "day_7"
+    )
     assert data["available"] is True
     assert data["players"] == 400  # the ten who opened on Oct 19 have no day 7 yet
     assert "had “Level · Completed” on their first day" in labels(data["more_likely"])
@@ -176,7 +176,9 @@ def test_the_planted_first_day_fact_is_found_and_the_noise_is_not(game):
 
 def test_paying_leaves_out_the_purchases_and_still_finds_the_fact(game):
     _, game, storage = game
-    data = ch_separators_analyse(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "pays")
+    data = ch_separators_analyse(
+        storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "pays"
+    )
     assert data["available"] is True and data["outcome_label"] == "paid in their first 7 days"
     everything = labels(data["more_likely"] + data["less_likely"])
     assert not any("IAP" in label for label in everything)
@@ -186,11 +188,17 @@ def test_paying_leaves_out_the_purchases_and_still_finds_the_fact(game):
 def test_asking_for_what_cannot_be_answered_says_so(game):
     admin, game, storage = game
     with pytest.raises(ValueError, match="outcome is one of"):
-        ch_separators_analyse(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "day_9")
+        ch_separators_analyse(
+            storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "day_9"
+        )
     with pytest.raises(ValueError, match="window_days is a whole number"):
-        ch_separators_analyse(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "day_7", 9)
+        ch_separators_analyse(
+            storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "day_7", 9
+        )
     with pytest.raises(ValueError, match="day 3 or later"):
-        ch_separators_analyse(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "day_1", 3)
+        ch_separators_analyse(
+            storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "day_1", 3
+        )
     nobody = period_bounds("custom", date(2026, 9, 1), date(2026, 9, 5))
     data = ch_separators_analyse(storage.clickhouse, storage, game["id"], *nobody, NO_FILTERS)
     assert data["available"] is False and "first time" in data["note"]
@@ -204,6 +212,13 @@ def test_a_game_that_sends_no_purchases_gets_a_sentence(tmp_path):
     settings = Settings(data_dir=tmp_path / "data", admin_token=TOKEN)
     with TestClient(create_app(settings, admin=True)) as admin:
         game = register(admin)
-        data = ch_separators_analyse(admin.app.state.storage.clickhouse, admin.app.state.storage, game["id"], START, END, NO_FILTERS, "pays"
+        data = ch_separators_analyse(
+            admin.app.state.storage.clickhouse,
+            admin.app.state.storage,
+            game["id"],
+            START,
+            END,
+            NO_FILTERS,
+            "pays",
         )
         assert data["available"] is False and "IAP_ANALYSIS Purchased" in data["note"]

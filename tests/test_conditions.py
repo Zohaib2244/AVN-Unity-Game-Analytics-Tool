@@ -2,13 +2,14 @@
 
 import json
 import shutil
-import sqlite3
 import subprocess
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
+from stores import COLUMNS, event_row
 
-from avn_analytics.conditions import condition_sql
+from avn_analytics.ch.filters import Binder, condition_sql
 from avn_analytics.models import EventConditionGroup
 
 WEB = Path(__file__).parents[1] / "web" / "src" / "lib"
@@ -27,7 +28,7 @@ def run_node(script: str) -> subprocess.CompletedProcess:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is needed to exercise browser JS")
-def test_nested_conditions_agree_in_browser_and_sql():
+def test_nested_conditions_agree_in_browser_and_sql(clickhouse):
     events = [
         {"name": "AD_ANALYSIS", "params": {"STAGE": "Shown", "LEVEL": 3, "placement.id": "r"}},
         {"name": "AD_ANALYSIS", "params": {"STAGE": "Clicked", "LEVEL": "3", "empty": ""}},
@@ -68,22 +69,37 @@ def test_nested_conditions_agree_in_browser_and_sql():
     trees.append({"match": "any", "conditions": [trees[-1], {"conditions": [tests[16]]}]})
     trees = [EventConditionGroup.model_validate(tree).model_dump() for tree in trees]
     expected = []
-    with sqlite3.connect(":memory:") as connection:
-        connection.execute("CREATE TABLE events (name TEXT, payload TEXT)")
-        connection.executemany(
-            "INSERT INTO events VALUES (?, ?)",
-            [(event["name"], json.dumps(event)) for event in events],
+    game_id = str(uuid4())
+    envelopes = [
+        dict(
+            event,
+            event_id=f"00000000-0000-4000-8000-{i:012d}",
+            client_ts="2026-10-01T00:00:00Z",
+            server_ts="2026-10-01T00:00:00Z",
+            device_id=f"p{i}",
+            session_id="s",
+            app_version="1",
+            build="1",
+            platform="android",
         )
-        for tree in trees:
-            predicate, args = condition_sql(tree)
-            expected.append(
-                [
-                    row[0] - 1
-                    for row in connection.execute(
-                        f"SELECT rowid FROM events WHERE {predicate} ORDER BY rowid", args
-                    )
-                ]
-            )
+        for i, event in enumerate(events)
+    ]
+    clickhouse.writer.insert(
+        "events", [event_row(e, game_id) for e in envelopes], column_names=COLUMNS
+    )
+    for tree in trees:
+        binder = Binder()
+        predicate = condition_sql(binder, tree)
+        expected.append(
+            [
+                int(row[0][-12:])
+                for row in clickhouse.read(
+                    f"SELECT event_id FROM events WHERE game_id = {binder.game(game_id)} "
+                    f"AND {predicate} ORDER BY event_id",
+                    binder.values,
+                ).result_rows
+            ]
+        )
     checks = f"""
 import assert from 'node:assert/strict';
 import {{conditionError, eventMatchesCondition, matchingConditionParams, conditionGroup,

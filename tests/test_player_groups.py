@@ -11,7 +11,6 @@ from test_backend import AUTH, TOKEN, register
 from avn_analytics import player_groups
 from avn_analytics.api import create_app
 from avn_analytics.config import Settings
-from avn_analytics.insights import read_source
 from avn_analytics.models import Batch
 
 NOW = datetime(2026, 10, 6, 12, tzinfo=UTC)
@@ -25,15 +24,13 @@ def backend(tmp_path, monkeypatch, request):
         def now(cls, tz=None):
             return NOW
 
-    monkeypatch.setattr(player_groups, "datetime", Clock)
+    monkeypatch.setattr("avn_analytics.ch.pages.player_groups.datetime", Clock)
     settings = Settings(
         data_dir=tmp_path,
         admin_token=TOKEN,
         lan_admin=False,
         access_team_domain="example.cloudflareaccess.com",
         access_audience="test-audience",
-        
-        
     )
     with TestClient(create_app(settings, admin=True, access_keys={})) as client:
         yield client
@@ -69,11 +66,6 @@ def sequence(player, seconds=60, reached=True, **extra):
 
 def seed(client, game, records):
     client.app.state.storage.ingest(game["id"], Batch.model_validate({"events": records}))
-    storage = client.app.state.storage
-    with storage.connect(storage.game_path(game["id"])) as connection:
-        assert read_source(storage, connection).facts == (
-            storage.settings.analytics_read_mode != "legacy"
-        )
 
 
 def definition(**updates):
@@ -154,11 +146,10 @@ def test_comparable_population_pending_missing_and_updates(backend):
     assert data["definition"]["behavior"]["split"] == 70
     # The read creates no durable cohort tables or changes to raw events.
     storage = backend.app.state.storage
-    with storage.connect(storage.game_path(game["id"])) as connection:
-        assert connection.execute("SELECT count(*) FROM events").fetchone()[0] == len(rows)
-        assert not connection.execute(
-            "SELECT name FROM sqlite_master WHERE name LIKE 'group_%'"
-        ).fetchall()
+    assert storage.clickhouse.read("SELECT count() FROM events FINAL").first_row[0] == len(rows)
+    assert not storage.records.query(
+        "SELECT name FROM system.tables WHERE database = currentDatabase() AND name LIKE 'group_%'"
+    )
 
 
 def test_followup_crosses_enrollment_end_and_counts_exact_deadline(backend):
@@ -281,17 +272,13 @@ def test_empty_groups_timezone_game_isolation_and_future_events(backend):
     assert data["groups"][0]["players"] == 1
 
 
-def test_named_player_cap_and_history_cap_fail_explicitly(backend, monkeypatch):
+def test_comparison_uses_query_limits_instead_of_python_history_caps(backend, monkeypatch):
     game = register(backend)
     seed(backend, game, sequence("a") + sequence("b"))
     path = f"/v1/games/{game['id']}/insights/player-groups"
-    monkeypatch.setattr(player_groups, "MAX_PLAYERS", 1)
     response = backend.post(path, headers=AUTH, json=definition())
-    assert response.status_code == 400 and "players" in response.json()["detail"]
-    monkeypatch.setattr(player_groups, "MAX_PLAYERS", 100)
-    monkeypatch.setattr(player_groups, "MAX_FUNNEL_EVENTS", 2)
-    response = backend.post(path, headers=AUTH, json=definition())
-    assert response.status_code == 400 and "history" in response.json()["detail"]
+    assert response.status_code == 200, response.text
+    assert response.json()["counts"]["eligible"] == 2
 
 
 @pytest.mark.parametrize(

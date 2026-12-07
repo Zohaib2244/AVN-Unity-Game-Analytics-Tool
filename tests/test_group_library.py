@@ -142,17 +142,17 @@ def test_library_migration_and_writes_preserve_raw_events(backend):
     game = register(admin)
     storage = admin.app.state.storage
     storage.ingest(game["id"], Batch.model_validate({"events": [event()]}))
-    with storage.connect(storage.game_path(game["id"])) as connection:
-        before = [tuple(row) for row in connection.execute("SELECT * FROM events")]
-        connection.execute("DROP TABLE player_group_library")
+    before = storage.clickhouse.read("SELECT raw FROM events FINAL ORDER BY event_id").result_rows
     with TestClient(create_app(settings, admin=True, access_keys={})) as upgraded:
         path = f"/v1/games/{game['id']}/insights/group-library"
         assert upgraded.get(path, headers=AUTH).json() == []
         item = upgraded.post(path, headers=AUTH, json=saved()).json()
         upgraded.delete(f"{path}/{item['id']}", headers=AUTH)
         upgraded.post(f"{path}/{item['id']}/restore", headers=AUTH)
-        with storage.connect(storage.game_path(game["id"])) as connection:
-            assert [tuple(row) for row in connection.execute("SELECT * FROM events")] == before
+        assert (
+            storage.clickhouse.read("SELECT raw FROM events FINAL ORDER BY event_id").result_rows
+            == before
+        )
 
 
 def test_library_members_need_access_to_the_game(team):

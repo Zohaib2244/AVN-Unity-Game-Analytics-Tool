@@ -5,7 +5,6 @@ that summary. Money is compared at USD micro, as every reader compares it (segme
 added in another order may differ in its last binary digit.
 """
 
-
 import pytest
 from golden import golden
 
@@ -116,5 +115,3 @@ def test_first_open_cohort_matches(ch_games, game, chosen):
     }
     assert expected
     assert actual == expected
-
-

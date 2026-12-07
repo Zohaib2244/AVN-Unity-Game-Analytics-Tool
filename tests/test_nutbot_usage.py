@@ -4,9 +4,9 @@ import importlib.util
 import json
 from pathlib import Path
 
-from avn_analytics.config import Settings
+from stores import make_storage
+
 from avn_analytics.nutbot_chats import Chats
-from avn_analytics.storage import Storage
 
 SCRIPT = Path(__file__).parent.parent / "scripts" / "nutbot_usage.py"
 spec = importlib.util.spec_from_file_location("nutbot_usage", SCRIPT)
@@ -15,11 +15,13 @@ spec.loader.exec_module(usage)
 
 
 def registry_with_answers(tmp_path):
-    storage = Storage(Settings(data_dir=tmp_path, admin_token="b" * 40))
+    storage = make_storage(tmp_path)
     storage.initialize()
     chats = Chats(storage)
     chats.initialize()
-    chat = chats.create("game", "owner@example.com", "claude", "model")
+    chat = chats.create(
+        "00000000-0000-4000-8000-000000000001", "owner@example.com", "claude", "model"
+    )
     exits = {
         "tool": "get_exits",
         "input": "{}",
@@ -46,7 +48,7 @@ def registry_with_answers(tmp_path):
         },
     )
     chats.add_assistant(chat["id"], {"text": "Level 7.", "tools": [], "seconds": 2.5})
-    return chats.registry
+    return storage.clickhouse._settings
 
 
 def test_totals_per_tool_and_answer(tmp_path):
@@ -72,7 +74,10 @@ def test_the_report_holds_no_answer_text(tmp_path, capsys):
 
 
 def test_the_registry_cannot_be_written(tmp_path):
-    registry = registry_with_answers(tmp_path)
-    before = registry.read_bytes()
-    usage.read_answers(registry, 30)
-    assert registry.read_bytes() == before
+    settings = registry_with_answers(tmp_path)
+    from avn_analytics.ch import connect
+
+    with connect(settings) as connection:
+        before = connection.read("SELECT * FROM nutbot_messages ORDER BY id").result_rows
+        usage.read_answers(settings, 30)
+        assert connection.read("SELECT * FROM nutbot_messages ORDER BY id").result_rows == before

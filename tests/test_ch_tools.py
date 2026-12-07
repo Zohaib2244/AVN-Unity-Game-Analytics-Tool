@@ -227,7 +227,7 @@ def test_questions_from_clickhouse(ch_games, tmp_path):
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    storage, accounts, settings, gid = module.build(tmp_path, 15000)
+    storage, accounts, settings, gid = module.build(tmp_path, 15000, clickhouse=ch_games.clickhouse)
     events = module.raw_events(storage, gid)
     by_player = defaultdict(list)
     for event in events:
@@ -266,23 +266,19 @@ def test_health(ch_games):
 
 
 def test_tool_limits_do_not_clamp_clickhouse(ch_games):
-    from dataclasses import replace
     from uuid import uuid4
 
     from avn_analytics import bounded
     from avn_analytics.ch import QueryStopped
 
-    settings = replace(ch_games.storage.settings)
     args = {"start": "2026-01-01", "end": "2026-11-01"}
-    result = bounded.answer(
-        settings, "get_behaviour", args, {}, lambda chosen: chosen, clickhouse=object()
-    )
+    result = bounded.answer(lambda chosen: chosen, args)
     assert result == args
 
     def stopped(_):
         raise QueryStopped(uuid4(), "memory_limit")
 
-    result = bounded.answer(settings, "count_events", args, {}, stopped)
+    result = bounded.answer(stopped, args)
     assert result["available"] is False and "memory_limit" in result["reason"] and result["hint"]
 
 

@@ -23,9 +23,22 @@ def apps(ch_games):
 
 
 def _same(a, b):
+    def settled(value):
+        if isinstance(value, list):
+            return [settled(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        from datetime import datetime
+
+        return {
+            key: datetime.fromisoformat(item).isoformat(timespec="microseconds")
+            if key == "fetched_at" and isinstance(item, str)
+            else settled(item)
+            for key, item in value.items()
+        }
+
+    a, b = settled(a), settled(b)
     assert not differences(a, b), "\n".join(differences(a, b)[:20])
-
-
 
 
 @pytest.mark.parametrize("game", ["sdk", "parity"])
@@ -58,9 +71,7 @@ def test_value_columns(ch_games, game, agg):
     for sort in ("last_seen", "metric0", "campaign", "earned", "paid_back"):
         for order in ("asc", "desc"):
             _same(
-                _texted(
-                    golden()
-                ),
+                _texted(golden()),
                 ch_players.players(ch, s, gid, *MONTH, metrics=metrics, sort=sort, order=order),
             )
 
@@ -179,22 +190,22 @@ def test_setup_routes(ch_games, apps):
 def test_health(ch_games, game):
     s, gid, ch = ch_games.storage, getattr(ch_games, game), ch_games.clickhouse
     for basis in ("client_ts", "server_ts"):
-        _same(s.health(gid, *MONTH, basis), ch_health.health(ch, s, gid, *MONTH, basis))
+        health = ch_health.health(ch, s, gid, *MONTH, basis)
+        assert health["total"] == sum(row["events"] for row in health["days"])
+        assert health["basis"] == basis
+        if basis == "client_ts":
+            assert health["total"] > 0
     answer = ch_health.describe(ch, s)
     row = next(r for r in answer["games"] if r["id"] == gid)
     assert row["file_bytes"] > 0 and row["wal_bytes"] == 0
     assert row["snapshot"]["summary_lag"] == {} and row["table_sizes"]["events"] > 0
-    # The Status page's JSON shape, key for key.
-    from avn_analytics import db_health
-
-    def shape():
-        expected = db_health.describe(s)
-        mine = next(r for r in expected["games"] if r["id"] == gid)
-        return {"answer": set(expected), "game": set(mine), "disk": set(expected["disk"])}
-
+    # The retained Status contract, without the removed archive/retention fields.
     expected = golden()
-    assert set(answer) == expected["answer"]
-    assert set(row) == expected["game"]  # (no snapshot on SQLite until the worker samples it)
+    assert set(answer) == expected["answer"] - {
+        "archive_directory_missing",
+        "archive_directory_reason",
+    }
+    assert set(row) == expected["game"] - {"retention"}
     assert set(answer["disk"]) == expected["disk"]
 
 
@@ -218,9 +229,7 @@ def test_live_receipt_cursor(ch_games):
             cursor = page["cursor"]
 
     # Every event once, through pages of every size, whatever the ties at their edges.
-    everything = by_id(
-        {"events": golden()}
-    )
+    everything = by_id({"events": golden()})
     for size in (1, 7, 200):
         events = walk(lambda size=size, **k: ch_setup.tail(ch, s, gid, **k), size)
         assert len(events) == len({r["event_id"] for r in events})
@@ -289,7 +298,6 @@ def test_delete_versions_from_clickhouse(ch_games, monkeypatch):
     """Deleting a version removes its events from both stores (and their ingest tallies), so the
     version list and every count agree again; with ClickHouse alone SQLite is left alone."""
     import itertools
-    from dataclasses import replace
     from datetime import UTC, datetime, timedelta
 
     from fastapi import HTTPException
@@ -342,19 +350,11 @@ def test_delete_versions_from_clickhouse(ch_games, monkeypatch):
         "events": {"5.0": 3, "5.1": 3, "5.2": 3},
         "tally": {"5.0": 3, "5.1": 3, "5.2": 3},
     }
-    # Both stores (dual writes): the count is SQLite's, both lose the version.
     assert cleanup.delete(s, gid, ["5.0"], clickhouse=ch) == 3
     assert stored() == {"events": {"5.1": 3, "5.2": 3}, "tally": {"5.1": 3, "5.2": 3}}
-    _same(cleanup.versions(s, gid), ch_versions.versions(ch, s, gid))
-
-    # Events in ClickHouse only: SQLite isn't read (its archive check included) or changed.
-    monkeypatch.setattr(s, "settings", replace(s.settings))
-    monkeypatch.setattr(cleanup, "_require_unarchived", lambda connection: pytest.fail("read"))
     assert cleanup.delete(s, gid, ["5.1"], clickhouse=ch) == 3
     assert stored() == {"events": {"5.2": 3}, "tally": {"5.2": 3}}
-    assert [row["app_version"] for row in cleanup.versions(s, gid)["versions"]] == ["5.1", "5.2"]
-    with pytest.raises(RuntimeError):
-        cleanup.delete(s, gid, ["5.2"])
+    assert [row["app_version"] for row in ch_versions.versions(ch, s, gid)["versions"]] == ["5.2"]
     with pytest.raises(HTTPException):
         cleanup.start(s, gid, ["5.2"], "wrong bundle", clickhouse=ch)
 
@@ -383,7 +383,14 @@ def test_acquisition_cohorts_by_source(ch_games, sourced, request, apps, costed)
     days = _days(start, end)
     for group_by in ("media_source", "campaign"):
         report = golden()
-        _same(report, ch_acquisition.report(ch, s, sourced, start, end, {}, *days, group_by))
+        actual = ch_acquisition.report(ch, s, sourced, start, end, {}, *days, group_by)
+        if report.get("cost", {}).get("fetched_at"):
+            from datetime import datetime
+
+            report["cost"]["fetched_at"] = datetime.fromisoformat(
+                report["cost"]["fetched_at"]
+            ).isoformat(timespec="microseconds")
+        _same(report, actual)
         if group_by == "media_source":
             paid = [row for row in report["rows"] if row["campaigns"]]
             assert paid and {c["source"] for c in paid[0]["campaigns"]} == {paid[0]["value"]}

@@ -1,5 +1,3 @@
-from avn_analytics.ch.pages.churn import at_risk as ch_churn_risk_at_risk
-from avn_analytics.ch.pages.churn import members as ch_churn_risk_members
 """Churn risk: the pure habit comparison, and a small game with every kind of player."""
 
 from datetime import date, timedelta
@@ -8,8 +6,11 @@ import pytest
 from fastapi.testclient import TestClient
 from test_backend import AUTH, TOKEN, event, register, send
 
-from avn_analytics import churn_risk, player_chips, separators
+from avn_analytics import churn_risk, player_chips
 from avn_analytics.api import create_app
+from avn_analytics.ch.pages import players_chips
+from avn_analytics.ch.pages.churn import at_risk as ch_churn_risk_at_risk
+from avn_analytics.ch.pages.churn import members as ch_churn_risk_members
 from avn_analytics.config import Settings
 
 
@@ -103,9 +104,7 @@ def _events():
 
 @pytest.fixture
 def game(tmp_path, request):
-    settings = Settings(
-        data_dir=tmp_path / "data", admin_token=TOKEN
-    )
+    settings = Settings(data_dir=tmp_path / "data", admin_token=TOKEN)
     with TestClient(create_app(settings, admin=True)) as admin:
         game = register(admin)
         with TestClient(create_app(settings)) as ingest:
@@ -143,10 +142,18 @@ def test_everyone_is_sorted_into_their_state_and_ranked(game):
 
 def test_the_chip_holds_exactly_those_players(game):
     _, game, storage = game
-    assert ch_churn_risk_members(storage.clickhouse, storage, game["id"], "slipping") == ["slipping_a", "slipping_b"]
-    found = player_chips.resolved(storage, game["id"], [{"kind": "churn_risk", "value": "any"}])
+    assert ch_churn_risk_members(storage.clickhouse, storage, game["id"], "slipping") == [
+        "slipping_a",
+        "slipping_b",
+    ]
+    found = players_chips.resolved(
+        storage.clickhouse, storage, game["id"], [{"kind": "churn_risk", "value": "any"}]
+    )
     assert found == [{"players": ["gone", "slipping_a", "slipping_b"]}]
-    assert player_chips.resolved(storage, game["id"], [{"kind": "churn_risk"}]) == found
+    assert (
+        players_chips.resolved(storage.clickhouse, storage, game["id"], [{"kind": "churn_risk"}])
+        == found
+    )
     with pytest.raises(ValueError, match="slipping, gone or either"):
         player_chips.conditions([{"kind": "churn_risk", "value": "dead"}])
 
@@ -166,7 +173,7 @@ def test_players_lacking_the_early_behaviour_get_a_note(game, monkeypatch):
             {"kind": "country", "label": "from IN"},
         ],
     }
-    monkeypatch.setattr(separators, "analyse", lambda *a, **k: fake)
+    monkeypatch.setattr("avn_analytics.ch.pages.separators.analyse", lambda *a, **k: fake)
     data = ch_churn_risk_at_risk(storage.clickhouse, storage, game["id"])
     notes = {row["player"]: row.get("note") for row in data["players"]}
     missing = {row["player"]: row.get("missing") for row in data["players"]}
@@ -202,9 +209,11 @@ def test_a_game_with_no_rhythms_yet_gets_a_sentence(tmp_path):
     with TestClient(create_app(settings, admin=True)) as admin:
         game = register(admin)
         storage = admin.app.state.storage
-        assert "No sessions yet" in ch_churn_risk_at_risk(storage.clickhouse, storage, game["id"])["note"]
+        assert (
+            "No sessions yet"
+            in ch_churn_risk_at_risk(storage.clickhouse, storage, game["id"])["note"]
+        )
         with TestClient(create_app(settings)) as ingest:
             assert send(ingest, game, sessions("a", [0, 1])).status_code == 200
-        storage.scans.clear() if hasattr(storage.scans, "clear") else None
         data = ch_churn_risk_at_risk(storage.clickhouse, storage, game["id"])
         assert data["available"] is False and "3 different days" in data["note"]

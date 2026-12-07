@@ -33,7 +33,7 @@ def make_settings(tmp_path, **more):
 @pytest.fixture
 def world(tmp_path):
     """The admin app with two workspaces, a game in each, and events in the first game."""
-    settings = (make_settings(tmp_path))
+    settings = make_settings(tmp_path)
     with TestClient(create_app(settings, admin=True)) as admin:
         first = register(admin, "com.avn.first")
         second = add_game(admin, "Second Game", "com.avn.second")
@@ -410,5 +410,3 @@ def test_parallel_game_queries_leave_listing_and_health_available(world, monkeyp
             finish.set()
         assert not active.result(timeout=5)[0]
     assert not call(admin, second, "get_overview")[0]
-
-

@@ -55,10 +55,14 @@ def test_older_events_are_not_now_but_still_the_last_event(backend):
     admin, ingest, settings = backend
     game = register(admin)
     assert send(ingest, game, [event(device_id="p1")]).status_code == 200
-    from avn_analytics.storage import Storage
 
     later = datetime.now(UTC) + timedelta(hours=3)
-    data = ingest_meter.ingest_meter(Storage(settings), game["id"], now=later)
+    data = ingest_meter.ingest_meter(
+        admin.app.state.storage,
+        game["id"],
+        now=later,
+        clickhouse=admin.app.state.storage.clickhouse,
+    )
     assert data["last_event_at"] is not None
     assert data["recent_events"] == 0 and data["players_now"] == 0
     assert data["events_24h"] == 1  # still inside the last 24 hours

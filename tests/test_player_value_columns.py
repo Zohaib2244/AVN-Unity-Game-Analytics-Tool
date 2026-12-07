@@ -185,7 +185,9 @@ def test_value_columns_need_a_parameter_to_show(backend):
     )
     assert response.status_code == 400 and "parameter to show" in response.text
     # the parameter tested is the one shown when `of` is left out
-    assert rules.metric_sql({**RATING, "agg": "value_last"})[1][-1] == '$.params."SCREEN"'
+    from avn_analytics.ch.pages.players_list import _value_of
+
+    assert _value_of({**RATING, "agg": "value_last"}) == "SCREEN"
 
 
 def test_metric_value_reads_numbers_text_and_flags():

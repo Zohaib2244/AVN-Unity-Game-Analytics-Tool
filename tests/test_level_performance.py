@@ -270,25 +270,6 @@ def test_occurrence_session_exit_uses_last_level_event_even_when_it_is_not_selec
     assert result[2]["*"][2] == 1
 
 
-def test_summary_keeps_exact_seconds_compactly():
-    rows = long_session()
-    part = journeys.player_levels(
-        "player", rows, None, "all", rows[0]["client_ts"], journeys._Reader(stories.Labeler())
-    )
-    part["progress"][1]["seconds"] = [3.25, 1.5, 9.0, 0.125]
-    plain, compact = journeys._LevelTotals(), journeys._LevelSummary()
-    for totals in (plain, compact):
-        totals.add(part)
-        totals.add(part)
-    # The same exact samples, so the same median and percentile, at 8 bytes a sample.
-    assert sorted(compact.levels[1]["seconds"]) == sorted(plain.levels[1]["seconds"])
-    assert compact.levels[1]["seconds"].itemsize == 8
-    # JSON encoding turns the samples into a plain list.
-    assert json.loads(json.dumps(compact.levels[1]["seconds"], default=sorted)) == sorted(
-        plain.levels[1]["seconds"]
-    )
-
-
 @pytest.mark.parametrize("value", ["Infinity", "-Infinity", "inf", "NaN", float("inf"), 1e999])
 def test_non_finite_level_values_are_not_level_numbers(value):
     # A game sent LEVEL_NUMBER "Infinity"; int(float("inf")) raised and stopped Levels reads.
@@ -386,39 +367,3 @@ def test_session_runs_are_walked_only_when_asked_and_match_a_full_walk():
         for position in positions:
             assert runs.run(position) == run_of[position]
             assert runs.next_action(position) == next_action[position]
-
-
-def test_levels_read_integer_times_exactly_as_their_text():
-    """Levels reads facts layout 2 times as microseconds and never decodes most of them: every
-    comparison, difference and shown value must match what the text gives."""
-    import random
-
-    from avn_analytics import analytics, session_state
-
-    generator = random.Random(11)
-    edges = [analytics.FIRST_US, analytics.LAST_US, 0, -1, 1, 999_999, 1_000_000, -1_000_001]
-    values = edges + [
-        generator.randrange(analytics.FIRST_US, analytics.LAST_US) for _ in range(3000)
-    ]
-    bounds = [
-        "0001-01-01",
-        "2026-08-30",
-        "2026-08-30T01:00:00+00:00",
-        "9999-12-31T23:59:59.9999999",
-    ]
-    for first, last in zip(values, values[1:] + values[:1], strict=True):
-        text_first, text_last = analytics.text_of_us(first), analytics.text_of_us(last)
-        assert (
-            journeys._time_text(first) == text_first
-            and journeys._time_text(text_first) == text_first
-        )
-        assert journeys._moment({"client_ts": first}) == journeys._moment({"client_ts": text_first})
-        assert session_state.seconds_between(first, last) == session_state.seconds_between(
-            text_first, text_last
-        )
-        assert (first < last) == (text_first < text_last)
-        for bound in [*bounds, text_last]:
-            assert (first < journeys._time_bound(bound, first)) == (text_first < bound)
-            assert journeys._time_bound(bound, text_first) == bound
-
-

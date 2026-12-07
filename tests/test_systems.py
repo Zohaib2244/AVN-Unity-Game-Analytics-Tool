@@ -7,8 +7,11 @@ import pytest
 from fastapi.testclient import TestClient
 from test_backend import AUTH, TOKEN, event, register, send
 
-from avn_analytics import ads, stability, systems
+from avn_analytics import stability
 from avn_analytics.api import create_app
+from avn_analytics.ch.pages import ads as ch_ads
+from avn_analytics.ch.pages import stability as ch_stability
+from avn_analytics.ch.pages import systems as ch_systems
 from avn_analytics.config import Settings
 from avn_analytics.exports import period_bounds
 from avn_analytics.models import Filters
@@ -233,7 +236,7 @@ def by(rows, key="value"):
 
 def test_ads_in_the_way_of_players_leaving_and_coming_back(game):
     _, game, storage = game
-    data = ads.impact(storage, game["id"], START, END, FILTERS)
+    data = ch_ads.impact(storage.clickhouse, storage, game["id"], START, END, FILTERS)
     assert data["available"] is True
     leaving = data["leaving_on_ads"]
     assert leaving["leaving_the_app"] == {
@@ -275,7 +278,9 @@ def test_ads_in_the_way_of_players_leaving_and_coming_back(game):
 
 def test_first_day_ads_against_coming_back(game):
     _, game, storage = game
-    retention = ads.impact(storage, game["id"], START, END, FILTERS)["first_day_retention"]
+    retention = ch_ads.impact(storage.clickhouse, storage, game["id"], START, END, FILTERS)[
+        "first_day_retention"
+    ]
     assert retention["cohort_players"] == 6
     assert "association, not cause" in retention["means"]
     buckets = by(retention["buckets"], "ads_seen_on_first_day")
@@ -297,7 +302,7 @@ def test_first_day_ads_against_coming_back(game):
 
 def test_stability_counts_how_the_previous_run_ended(game):
     _, game, storage = game
-    data = stability.stability(storage, game["id"], START, END, FILTERS)
+    data = ch_stability.stability(storage.clickhouse, storage, game["id"], START, END, FILTERS)
     assert data["available"] is True
     assert data["problem_reasons"] == sorted(stability.PROBLEM_REASONS)
     everything = data["all"]
@@ -327,7 +332,9 @@ def test_stability_by_app_version_and_device(game):
     _, game, storage = game
 
     def groups(group_by, **more):
-        data = stability.stability(storage, game["id"], START, END, FILTERS, group_by, **more)
+        data = ch_stability.stability(
+            storage.clickhouse, storage, game["id"], START, END, FILTERS, group_by, **more
+        )
         return by(data["groups"]), data
 
     versions, _ = groups("app_version")
@@ -374,7 +381,7 @@ def test_stability_by_app_version_and_device(game):
 
 def test_economy_per_currency(game):
     _, game, storage = game
-    data = systems.economy(storage, game["id"], START, END, FILTERS)
+    data = ch_systems.economy(storage.clickhouse, storage, game["id"], START, END, FILTERS)
     assert data["available"] is True and data["view"] == "currency" and data["band"] == 25
     currencies = by(data["currencies"], "currency")
     assert list(currencies) == ["coins", "gems"]
@@ -403,19 +410,23 @@ def test_economy_per_currency(game):
         {"levels": "26-50", "first_level": 26, "balance_readings": 3, "median_balance": 300.0},
     ]
     assert currencies["gems"]["share_of_earned_from_rewarded_ads"] == 0.0
-    wide = systems.economy(storage, game["id"], START, END, FILTERS, band=50)
+    wide = ch_systems.economy(storage.clickhouse, storage, game["id"], START, END, FILTERS, band=50)
     assert [
         b["levels"]
         for b in by(wide["currencies"], "currency")["coins"]["median_balance_by_level_band"]
     ] == ["1-50"]
     for bad in (0, 1001, "many"):
         with pytest.raises(ValueError, match="band is a whole number"):
-            systems.economy(storage, game["id"], START, END, FILTERS, band=bad)
+            ch_systems.economy(
+                storage.clickhouse, storage, game["id"], START, END, FILTERS, band=bad
+            )
 
 
 def test_economy_powerups_and_completion_with_them(game):
     _, game, storage = game
-    data = systems.economy(storage, game["id"], START, END, FILTERS, view="powerups")
+    data = ch_systems.economy(
+        storage.clickhouse, storage, game["id"], START, END, FILTERS, view="powerups"
+    )
     assert data["view"] == "powerups"
     powerups = by(data["powerups"], "powerup")
     assert list(powerups) == ["fire_disc", "freeze"]
@@ -446,12 +457,14 @@ def test_economy_powerups_and_completion_with_them(game):
     }
     assert "association, not cause" in both["means"]
     with pytest.raises(ValueError, match="view is one of"):
-        systems.economy(storage, game["id"], START, END, FILTERS, view="prices")
+        ch_systems.economy(
+            storage.clickhouse, storage, game["id"], START, END, FILTERS, view="prices"
+        )
 
 
 def test_onboarding_tutorials_and_the_first_session(game):
     _, game, storage = game
-    data = systems.onboarding(storage, game["id"], START, END, FILTERS)
+    data = ch_systems.onboarding(storage.clickhouse, storage, game["id"], START, END, FILTERS)
     tutorials = by(data["tutorials"]["tutorials"], "tutorial")
     assert list(tutorials) == ["first_level", "powerup_fire_disc"]
     assert tutorials["first_level"] == {
@@ -483,7 +496,7 @@ def test_onboarding_tutorials_and_the_first_session(game):
 
 def test_store_screens_and_purchases(game):
     _, game, storage = game
-    data = systems.store(storage, game["id"], START, END, FILTERS)
+    data = ch_systems.store(storage.clickhouse, storage, game["id"], START, END, FILTERS)
     assert data["active_players"] == 7
     screens = by(data["screens"]["screens"], "screen")
     assert list(screens) == ["store", "settings"]
@@ -518,7 +531,11 @@ def test_store_screens_and_purchases(game):
     assert purchases["revenue_by_currency"] == {"EUR": 3.49, "USD": 1.98}
     assert "note" not in purchases
     assert (
-        len(systems.store(storage, game["id"], START, END, FILTERS, limit=1)["screens"]["screens"])
+        len(
+            ch_systems.store(storage.clickhouse, storage, game["id"], START, END, FILTERS, limit=1)[
+                "screens"
+            ]["screens"]
+        )
         == 1
     )
 
@@ -531,24 +548,29 @@ def test_a_game_that_does_not_send_the_events_says_so(settings):
         storage = admin.app.state.storage
         args = (storage, game["id"], START, END, FILTERS)
         for data in (
-            ads.impact(*args),
-            stability.stability(*args),
-            systems.economy(*args),
-            systems.economy(*args, view="powerups"),
-            systems.onboarding(*args),
-            systems.store(*args),
+            ch_ads.impact(args[0].clickhouse, *args),
+            ch_stability.stability(args[0].clickhouse, *args),
+            ch_systems.economy(args[0].clickhouse, *args),
+            ch_systems.economy(args[0].clickhouse, *args, view="powerups"),
+            ch_systems.onboarding(args[0].clickhouse, *args),
+            ch_systems.store(args[0].clickhouse, *args),
         ):
             assert data["available"] is False
             assert data["note"].startswith("No ")
         # first opens alone give the retention read but no ad events
         with TestClient(create_app(settings)) as ingest:
             send(ingest, game, [at("a", 2, "first_open"), at("b", 9, "session_start")])
-        part = ads.impact(*args)
+        part = ch_ads.impact(args[0].clickhouse, *args)
         assert part["available"] is True
         assert part["leaving_on_ads"]["available"] is False
         assert part["first_day_retention"]["buckets"][0]["players"] == 1
-        assert systems.onboarding(*args)["tutorials"]["available"] is False
-        assert systems.onboarding(*args)["first_session"]["completed_a_level_share"] == 0.0
+        assert ch_systems.onboarding(args[0].clickhouse, *args)["tutorials"]["available"] is False
+        assert (
+            ch_systems.onboarding(args[0].clickhouse, *args)["first_session"][
+                "completed_a_level_share"
+            ]
+            == 0.0
+        )
 
 
 def test_clicks_without_purchases_are_called_out(settings):
@@ -556,7 +578,14 @@ def test_clicks_without_purchases_are_called_out(settings):
         game = register(admin)
         with TestClient(create_app(settings)) as ingest:
             send(ingest, game, [iap("a", 0, "Clicked", "coins_100"), iap("b", 1, "Clicked", "x")])
-        data = systems.store(admin.app.state.storage, game["id"], START, END, FILTERS)
+        data = ch_systems.store(
+            admin.app.state.storage.clickhouse,
+            admin.app.state.storage,
+            game["id"],
+            START,
+            END,
+            FILTERS,
+        )
     assert data["screens"]["available"] is False
     assert "only send clicks" in data["purchases"]["note"]
     assert data["purchases"]["revenue_by_currency"] == {}

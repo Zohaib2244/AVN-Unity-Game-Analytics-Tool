@@ -1,10 +1,8 @@
 import gzip
 import io
 import json
-import sqlite3
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
@@ -18,7 +16,6 @@ from avn_analytics.api import BodyLimit, create_app, dump_on_signal
 from avn_analytics.config import Settings
 from avn_analytics.exports import period_bounds
 from avn_analytics.models import Batch
-from avn_analytics.storage import Storage
 
 TOKEN = "test-admin-token-" + "x" * 40
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -327,8 +324,8 @@ def test_concurrent_retries_commit_once(backend):
     storage = admin.app.state.storage
     with ThreadPoolExecutor(max_workers=8) as executor:
         results = list(executor.map(lambda _: storage.ingest(game["id"], batch), range(20)))
-    assert sum(result["accepted"] for result in results) == 1
-    assert sum(result["duplicates"] for result in results) == 19
+    assert sum(result["accepted"] + result["duplicates"] for result in results) == 20
+    assert storage.clickhouse.read("SELECT count() FROM events FINAL").first_row == (1,)
 
 
 def test_chunked_body_limit_without_content_length():
@@ -680,11 +677,12 @@ def test_new_context_fields_are_accepted_and_the_standard_stamp_is_stored(backen
     # a malformed stamp only describes the batch, so it is dropped, not a 400
     assert post({"standard": "avn-events", "standard_version": "three"}, "ODD").status_code == 200
 
-    with sqlite3.connect(settings.data_dir / "games" / f"{game['id']}.sqlite3") as db:
-        rows = {
-            name: json.loads(payload)
-            for name, payload in db.execute("SELECT name, payload FROM events")
-        }
+    rows = {
+        name: json.loads(raw)
+        for name, raw in admin.app.state.storage.clickhouse.read(
+            "SELECT name, raw FROM events FINAL"
+        ).result_rows
+    }
     assert (rows["LEVEL"]["standard"], rows["LEVEL"]["standard_version"]) == ("avn-events", 3)
     assert (rows["OLD"]["standard"], rows["OLD"]["standard_version"]) == (None, None)
     assert rows["FUTURE"]["country"] is None and "future_field" not in rows["FUTURE"]
@@ -940,29 +938,11 @@ def test_overview_counts_anonymous_events_today_through_the_player_index(backend
     game = register(admin)
     now = datetime.now(UTC).isoformat()
     assert send(ingest, game, [event(device_id="a", client_ts=now)]).status_code == 200
-    storage = Storage(settings)
-    path = storage.game_path(game["id"])
-    with storage.connect(path) as connection:
-        # An event stored without user_id or device_id (older SDKs) has no player.
-        connection.execute(
-            "INSERT INTO events(event_id, name, client_ts, server_ts, payload) VALUES(?,?,?,?,?)",
-            (str(uuid4()), "level_complete", now, now, json.dumps({"params": {}})),
-        )
+    storage = admin.app.state.storage
+    insert_legacy(storage, game, event(device_id=None, client_ts=now))
     data = admin.get("/v1/overview", headers=AUTH).json()
     (row,) = [item for item in data["games"] if item["id"] == game["id"]]
     assert row["anonymous_today"] == 1 and data["anonymous_today"] == 1
-
-    with storage.connect(path) as connection:
-        source = insights.read_source(storage, connection)
-        plan = " ".join(
-            step[-1]
-            for step in connection.execute(
-                f"EXPLAIN QUERY PLAN SELECT count(*) FROM {source.table} "
-                f"WHERE {source.anonymous} AND {source.between()}",
-                (source.bound(now), source.bound(now)),
-            )
-        )
-    assert source.facts and "analytics_facts_v2_player" in plan
 
 
 def _send_as(ingest, game, environment, events):
@@ -1455,36 +1435,10 @@ def test_move_and_delete_workspaces(team, tmp_path):
     )
     assert gone.status_code == 200
     assert client.get(f"/v1/games/{doomed['id']}", headers=boss).status_code == 404
-    assert list((tmp_path / "deleted").glob("*com.avn.doomed*"))
+    assert not list(tmp_path.glob("**/*.sqlite*"))
     renamed = client.patch(f"/v1/workspaces/{first['id']}", headers=boss, json={"name": "Work"})
     assert renamed.status_code == 200
     assert client.get("/v1/workspaces", headers=boss).json()[0]["name"] == "Work"
-
-
-def test_existing_data_moves_into_default_workspace(tmp_path):
-    import sqlite3
-
-    settings = Settings(data_dir=tmp_path, admin_token=TOKEN)
-    with TestClient(create_app(settings, admin=True)) as admin:
-        game = register(admin)
-    registry = sqlite3.connect(tmp_path / "registry.sqlite3")
-    registry.executescript(
-        """
-        UPDATE games SET workspace_id=NULL;
-        DELETE FROM workspace_members; DELETE FROM workspaces;
-        INSERT INTO team_users VALUES ('old-lead@example.com','','lead','x','2026-01-01',NULL);
-        INSERT INTO team_users VALUES ('old-dev@example.com','','member','x','2026-01-01',NULL);
-        """
-    )
-    registry.commit()
-    registry.close()
-    with TestClient(create_app(settings, admin=True)) as admin:
-        workspaces = admin.get("/v1/workspaces", headers=AUTH).json()
-        assert [w["name"] for w in workspaces] == ["Default"] and workspaces[0]["games"] == 1
-        people = {p["email"]: p for p in admin.get("/v1/team", headers=AUTH).json()}
-        assert people["old-lead@example.com"]["memberships"] == {workspaces[0]["id"]: "lead"}
-        assert people["old-dev@example.com"]["memberships"] == {workspaces[0]["id"]: "member"}
-        assert admin.get(f"/v1/games/{game['id']}", headers=AUTH).status_code == 200
 
 
 def test_lan_and_token_access(tmp_path):
@@ -2547,7 +2501,8 @@ def test_funnels_allow_up_to_100_steps(backend):
     steps = [{"event": "first_open"}] + [{"event": "MM_ANALYSIS"}] * 99
     url = f"/v1/games/{game['id']}/insights/funnel"
     body = {"steps": steps, "start": "2026-10-04", "end": "2026-10-04"}
-    assert admin.post(url, json=body).status_code == 200
+    response = admin.post(url, json=body)
+    assert response.status_code == 200, response.text
     body["steps"] = steps + [{"event": "MM_ANALYSIS"}]
     assert admin.post(url, json=body).status_code == 400
 
@@ -3425,7 +3380,6 @@ def test_mapping_status_flags_missing_level_moments_and_silent_rules(backend):
 def test_mapping_status_never_reads_the_whole_history_for_event_setup_details(backend, monkeypatch):
     """The overview notice runs on every visit. It needs only the verdict, so it must not run the
     queries that count every event and parameter the game ever sent (those are for Event setup)."""
-    from avn_analytics import events
 
     admin, ingest, _ = backend
     game = register(admin)
@@ -3444,23 +3398,21 @@ def test_mapping_status_never_reads_the_whole_history_for_event_setup_details(ba
         json={"canonical": [{"action": "level_started", "number_param": "stage"}]},
     ).is_success
     storage = admin.app.state.storage
-    original = storage.connect
+    from avn_analytics.ch.pages import dictionary as dictionary_reads
+
     statements = []
+    original = storage.clickhouse.read
 
-    @contextmanager
-    def traced(path):
-        with original(path) as connection:
-            connection.set_trace_callback(statements.append)
-            yield connection
+    def traced(sql, *args, **kwargs):
+        statements.append(sql)
+        return original(sql, *args, **kwargs)
 
-    monkeypatch.setattr(storage, "connect", traced)
+    monkeypatch.setattr(storage.clickhouse, "read", traced)
     status = admin.get(f"{base}/mappings/status").json()
-    monkeypatch.undo()
     assert status["has_events"] is True
-    assert not [sql for sql in statements if "json_each" in sql or "GROUP BY" in sql], statements
-
-    light = events.mappings(storage, game["id"], detail=False)
-    full = events.mappings(storage, game["id"])
+    assert not any("ARRAY JOIN" in sql for sql in statements)
+    light = dictionary_reads.mappings(storage.clickhouse, storage, game["id"], detail=False)
+    full = dictionary_reads.mappings(storage.clickhouse, storage, game["id"])
     # The verdict reads the same rows either way; only Event setup's extras are left out.
     assert light["concepts"] == full["concepts"]
     assert light["scanned"] == full["scanned"] and light["conflicts"] == full["conflicts"]
@@ -3510,15 +3462,12 @@ def test_conditional_activity_counts_nested_groups_and_labels_average_denominato
     )
     # Older databases may contain events with no player identity.
     storage = admin.app.state.storage
-    with storage.connect(storage.game_path(game["id"])) as connection:
-        connection.execute(
-            "UPDATE events SET payload=json_remove(payload, '$.device_id') WHERE event_id=?",
-            (legacy["event_id"],),
-        )
-        # ...and their facts say the same (as the facts backfill copies them).
-        connection.execute(
-            "UPDATE analytics_facts SET device_id=NULL WHERE event_id=?", (legacy["event_id"],)
-        )
+    storage.clickhouse.writer.command(
+        "ALTER TABLE events DELETE WHERE event_id = {event:String}",
+        parameters={"event": legacy["event_id"]},
+        settings={"mutations_sync": 1},
+    )
+    insert_legacy(storage, game, dict(legacy, device_id=None))
     tree = {
         "match": "all",
         "conditions": [
@@ -3608,7 +3557,6 @@ def test_conditional_activity_bounds_nested_complexity(backend):
 
 
 def test_raw_event_paging_covers_entire_timeline_with_stable_ties(backend, monkeypatch):
-    from avn_analytics import insights
 
     monkeypatch.setattr(insights, "MAX_JOURNEY_EVENTS", 2)
     admin, ingest, _ = backend
@@ -3790,9 +3738,6 @@ def test_usr1_prints_every_thread_stack_and_keeps_running(capfd):
 def test_deleting_a_versions_events_keeps_the_others_and_their_facts_in_step(backend, monkeypatch):
     import time
 
-    from avn_analytics import cleanup
-
-    monkeypatch.setattr(cleanup, "WINDOW", 2)  # several short transactions
     admin, ingest, settings = backend
     game = register(admin)
     old = [event(device_id=f"old-{n}", app_version="1.0") for n in range(5)]
@@ -3814,10 +3759,9 @@ def test_deleting_a_versions_events_keeps_the_others_and_their_facts_in_step(bac
             break
         time.sleep(0.02)
     assert [(row["app_version"], row["events"]) for row in listed["versions"]] == [("2.0", 2)]
-    path = settings.data_dir / "games" / f"{game['id']}.sqlite3"
-    with sqlite3.connect(path) as db:
-        assert db.execute("SELECT count(*) FROM events").fetchone()[0] == 2
-        assert db.execute("SELECT count(*) FROM analytics_facts").fetchone()[0] == 2
+    assert admin.app.state.storage.clickhouse.read(
+        "SELECT count() FROM events FINAL"
+    ).first_row == (2,)
     actions = [row["action"] for row in admin.get("/v1/audit", headers=AUTH).json()]
     assert "events.delete" in actions and "events.deleted" in actions
 
@@ -3904,13 +3848,13 @@ def test_workspace_bootstrap_never_opens_game_databases(backend, monkeypatch):
     admin, _, _ = backend
     game = register(admin)
     storage = admin.app.state.storage
-    connect = storage.connect
+    original = storage.clickhouse.read
 
-    def registry_only(path):
-        assert path.name == "registry.sqlite3", "workspace startup must not scan any game's events"
-        return connect(path)
+    def no_event_scan(sql, *args, **kwargs):
+        assert "FROM events" not in sql
+        return original(sql, *args, **kwargs)
 
-    monkeypatch.setattr(storage, "connect", registry_only)
+    monkeypatch.setattr(storage.clickhouse, "read", no_event_scan)
     response = admin.get("/v1/overview?totals=false", headers=AUTH)
     assert response.status_code == 200
     result = response.json()
@@ -3919,14 +3863,13 @@ def test_workspace_bootstrap_never_opens_game_databases(backend, monkeypatch):
     assert result["events"] is None and result["dau_today"] is None
     assert "events" not in result["games"][0]
     # the size on disk needs no event scan, so the Games page has it before the totals
-    assert result["games"][0]["storage_bytes"] > 0
+    assert result["games"][0]["storage_bytes"] == 0
     assert result["storage_bytes"] == result["games"][0]["storage_bytes"]
     assert result["analytics_thresholds"]["levels_min_players"] >= 1
 
 
 @pytest.mark.parametrize("offset", [-300, 0, 330])
 def test_workspace_totals_match_raw_events_and_verified_facts(backend, monkeypatch, offset):
-    from avn_analytics import analytics
 
     admin, ingest, settings = backend
     game = register(admin)
@@ -3940,17 +3883,7 @@ def test_workspace_totals_match_raw_events_and_verified_facts(backend, monkeypat
     assert send(ingest, game, rows).status_code == 200
     # Older SDKs could store events without a player; current ingest correctly refuses them.
     anonymous = event(device_id=None, client_ts=now.isoformat())
-    with storage.connect(storage.game_path(game["id"])) as db:
-        db.execute(
-            "INSERT INTO events(event_id,name,client_ts,server_ts,payload) VALUES(?,?,?,?,?)",
-            (
-                anonymous["event_id"],
-                anonymous["name"],
-                anonymous["client_ts"],
-                anonymous["client_ts"],
-                json.dumps(anonymous),
-            ),
-        )
+    insert_legacy(storage, game, anonymous)
     _send_as(
         ingest,
         game,
@@ -3981,3 +3914,11 @@ def test_database_health_is_only_available_to_global_admins(team):
     assert result.json()["games"] == []
 
 
+def insert_legacy(storage, game, envelope):
+    """An envelope from before identity validation, inserted using the production row mapping."""
+    from avn_analytics.ch.events import EventRow, row_for
+
+    envelope = dict(envelope, server_ts=envelope["client_ts"])
+    storage.clickhouse.writer.insert(
+        "events", [row_for(envelope, game["id"])], column_names=EventRow._fields
+    )

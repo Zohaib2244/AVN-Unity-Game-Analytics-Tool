@@ -7,8 +7,10 @@ import pytest
 from fastapi.testclient import TestClient
 from test_backend import AUTH, TOKEN, event, register, send
 
-from avn_analytics import acquisition, ads, segments
+from avn_analytics import segments
 from avn_analytics.api import create_app
+from avn_analytics.ch.pages import acquisition as ch_acquisition
+from avn_analytics.ch.pages import ads as ch_ads
 from avn_analytics.config import Settings
 from avn_analytics.exports import period_bounds
 from avn_analytics.models import Filters
@@ -96,7 +98,9 @@ def by(groups):
 
 def test_installs_by_source_with_what_they_did_next(game):
     _, game, storage = game
-    data = acquisition.acquisition(storage, game["id"], START, END, Filters().model_dump())
+    data = ch_acquisition.acquisition(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump()
+    )
     assert data["installs"] == 5 and data["all"]["installs"] == 5
     sources = by(data["groups"])
     assert set(sources) == {"unityads_int", "organic", "Unattributed"}
@@ -114,8 +118,8 @@ def test_installs_by_source_with_what_they_did_next(game):
     # no attribution record is not the same as organic
     assert sources["Unattributed"]["installs"] == 1
     assert sources["Unattributed"]["retention"]["day_1"]["rate"] == 0.0
-    groups = acquisition.acquisition(
-        storage, game["id"], START, END, Filters().model_dump(), "campaign"
+    groups = ch_acquisition.acquisition(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump(), "campaign"
     )["groups"]
     campaigns = {(row["media_source"], row["value"]): row for row in groups}
     assert campaigns[("unityads_int", "C1")]["installs"] == 2
@@ -128,20 +132,28 @@ def test_installs_by_source_with_what_they_did_next(game):
 def test_cohort_is_the_first_opens_in_the_range(game):
     _, game, storage = game
     early = period_bounds("custom", date(2026, 10, 1), date(2026, 10, 2))
-    data = acquisition.acquisition(storage, game["id"], *early, Filters().model_dump())
+    data = ch_acquisition.acquisition(
+        storage.clickhouse, storage, game["id"], *early, Filters().model_dump()
+    )
     assert data["installs"] == 4  # u5 opened on day 9
     nobody = period_bounds("custom", date(2026, 9, 1), date(2026, 9, 5))
     assert (
         "No player opened"
-        in acquisition.acquisition(storage, game["id"], *nobody, Filters().model_dump())["note"]
+        in ch_acquisition.acquisition(
+            storage.clickhouse, storage, game["id"], *nobody, Filters().model_dump()
+        )["note"]
     )
     with pytest.raises(ValueError, match="group_by"):
-        acquisition.acquisition(storage, game["id"], START, END, Filters().model_dump(), "x")
+        ch_acquisition.acquisition(
+            storage.clickhouse, storage, game["id"], START, END, Filters().model_dump(), "x"
+        )
 
 
 def test_value_per_player_by_day_counts_only_players_old_enough(game):
     _, game, storage = game
-    data = acquisition.ltv(storage, game["id"], START, END, Filters().model_dump())
+    data = ch_acquisition.ltv(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump()
+    )
     unity = by(data["groups"])["unityads_int"]["ltv"]
     # day 0: u1 earned 0.01 + a 0.005 banner, u2 0.03, u5 nothing yet
     assert unity["day_0"] == {"eligible_players": 3, "revenue_per_player": 0.015}
@@ -150,10 +162,14 @@ def test_value_per_player_by_day_counts_only_players_old_enough(game):
     assert unity["day_14"] == {"eligible_players": 0, "revenue_per_player": None}
     assert by(data["groups"])["organic"]["ltv"]["day_0"]["revenue_per_player"] == 0.04
     assert data["all"]["ltv"]["day_0"] == {"eligible_players": 5, "revenue_per_player": 0.017}
-    custom = acquisition.ltv(storage, game["id"], START, END, Filters().model_dump(), days=[2, 0])
+    custom = ch_acquisition.ltv(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump(), days=[2, 0]
+    )
     assert list(custom["all"]["ltv"]) == ["day_0", "day_2"]
     with pytest.raises(ValueError, match="days"):
-        acquisition.ltv(storage, game["id"], START, END, Filters().model_dump(), days=[200])
+        ch_acquisition.ltv(
+            storage.clickhouse, storage, game["id"], START, END, Filters().model_dump(), days=[200]
+        )
 
 
 def test_a_game_without_attribution_gets_a_sentence(tmp_path):
@@ -163,8 +179,8 @@ def test_a_game_without_attribution_gets_a_sentence(tmp_path):
         with TestClient(create_app(settings)) as ingest:
             assert send(ingest, game, [event(name="first_open", params={})]).status_code == 200
         storage = admin.app.state.storage
-        for read in (acquisition.acquisition, acquisition.ltv):
-            data = read(storage, game["id"], START, END, Filters().model_dump())
+        for read in (ch_acquisition.acquisition, ch_acquisition.ltv):
+            data = read(storage.clickhouse, storage, game["id"], START, END, Filters().model_dump())
             assert data["available"] is False and "sends no attribution" in data["note"]
 
 
@@ -173,34 +189,61 @@ def test_a_game_without_attribution_gets_a_sentence(tmp_path):
 
 def test_a_segment_keeps_only_those_players_in_ads_and_acquisition(game):
     _, game, storage = game
-    everyone = ads.revenue(storage, game["id"], START, END, Filters().model_dump())
+    everyone = ch_ads.revenue(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump()
+    )
     assert everyone["full_screen"]["revenue"] == 0.1
     unity = {
         **Filters().model_dump(),
         "segments": segments.parse({"media_source": ["unityads_int"]}),
     }
-    assert ads.revenue(storage, game["id"], START, END, unity)["full_screen"]["revenue"] == 0.06
+    assert (
+        ch_ads.revenue(storage.clickhouse, storage, game["id"], START, END, unity)["full_screen"][
+            "revenue"
+        ]
+        == 0.06
+    )
     organic = {
         **Filters().model_dump(),
         "segments": segments.parse({"attribution_status": ["Organic"]}),
     }
-    assert ads.revenue(storage, game["id"], START, END, organic)["full_screen"]["revenue"] == 0.04
+    assert (
+        ch_ads.revenue(storage.clickhouse, storage, game["id"], START, END, organic)["full_screen"][
+            "revenue"
+        ]
+        == 0.04
+    )
     # a player who clicked a store button (any event, any time)
     clicked = {
         **Filters().model_dump(),
         "segments": segments.parse({"event_param": {"event": "IAP_ANALYSIS"}}),
     }
-    assert ads.revenue(storage, game["id"], START, END, clicked)["full_screen"]["revenue"] == 0.03
+    assert (
+        ch_ads.revenue(storage.clickhouse, storage, game["id"], START, END, clicked)["full_screen"][
+            "revenue"
+        ]
+        == 0.03
+    )
     # players with no attribution record: none of them earned anything
     nobody = {**Filters().model_dump(), "segments": segments.parse({"unattributed": True})}
-    assert ads.revenue(storage, game["id"], START, END, nobody)["available"] is False
-    unattributed = acquisition.acquisition(storage, game["id"], START, END, nobody)
+    assert (
+        ch_ads.revenue(storage.clickhouse, storage, game["id"], START, END, nobody)["available"]
+        is False
+    )
+    unattributed = ch_acquisition.acquisition(
+        storage.clickhouse, storage, game["id"], START, END, nobody
+    )
     assert unattributed["installs"] == 1  # u4; the dummy never opened the game for the first time
     both = {
         **Filters().model_dump(),
         "segments": segments.parse({"media_source": ["unityads_int"], "campaign": ["C2"]}),
     }
-    assert acquisition.acquisition(storage, game["id"], START, END, both)["installs"] == 1
+    assert (
+        ch_acquisition.acquisition(storage.clickhouse, storage, game["id"], START, END, both)[
+            "installs"
+        ]
+        == 1
+    )
 
 
 def test_segments_only_accept_plain_names_and_known_keys():

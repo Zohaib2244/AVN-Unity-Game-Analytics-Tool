@@ -1,8 +1,3 @@
-from avn_analytics.ch.tool_reads import level_attempts as ch_level_attempts_attempts
-from avn_analytics.ch.tool_reads import level_designs as ch_level_attempts_designs
-from avn_analytics.ch.pages.player import profile as ch_player_tools_profile
-from avn_analytics.ch.pages.player import raw_events as ch_player_tools_raw_events
-from avn_analytics.ch.pages.counting import count_events as ch_counting_count_events
 """Level attempts, level designs, player profile, raw events and count_events, checked against a
 small game worked out by hand (read both from the raw events and from the analytics facts)."""
 
@@ -13,8 +8,13 @@ import pytest
 from fastapi.testclient import TestClient
 from test_backend import AUTH, TOKEN, event, register, send
 
-from avn_analytics import counting, level_attempts, player_tools
+from avn_analytics import player_tools
 from avn_analytics.api import create_app
+from avn_analytics.ch.pages.counting import count_events as ch_counting_count_events
+from avn_analytics.ch.pages.player import profile as ch_player_tools_profile
+from avn_analytics.ch.pages.player import raw_events as ch_player_tools_raw_events
+from avn_analytics.ch.tool_reads import level_attempts as ch_level_attempts_attempts
+from avn_analytics.ch.tool_reads import level_designs as ch_level_attempts_designs
 from avn_analytics.config import Settings
 from avn_analytics.exports import period_bounds
 from avn_analytics.models import Filters
@@ -219,9 +219,7 @@ def events_of_the_game():
 
 @pytest.fixture
 def game(tmp_path, request):
-    settings = Settings(
-        data_dir=tmp_path / "data", admin_token=TOKEN
-    )
+    settings = Settings(data_dir=tmp_path / "data", admin_token=TOKEN)
     with TestClient(create_app(settings, admin=True)) as admin:
         game = register(admin)
         with TestClient(create_app(settings)) as ingest:
@@ -241,7 +239,9 @@ def plain_game(tmp_path):
 
 
 def attempts_of(storage, game, number, **more):
-    return ch_level_attempts_attempts(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, number, **more)
+    return ch_level_attempts_attempts(
+        storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, number, **more
+    )
 
 
 def test_a_levels_attempts_are_joined_by_attempt_id(game):
@@ -310,16 +310,21 @@ def test_the_attempt_rows_can_be_limited_and_filtered(game):
 def test_an_attempt_that_ends_after_the_range_is_still_whole(game):
     _, game, storage = game
     # att9 started on the 5th and was left on the 6th: the range ends before its result
-    data = ch_level_attempts_attempts(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, 11)
+    data = ch_level_attempts_attempts(
+        storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, 11
+    )
     assert data["summary"]["results"]["Left"]["attempts"] == 1
     assert data["attempts"][0]["left_reason"] == "Home"
     days = period_bounds("custom", date(2026, 10, 1), date(2026, 10, 4))
-    assert "No level starts" not in ch_level_attempts_attempts(storage.clickhouse, storage, game["id"], *days, NO_FILTERS, 9
+    assert "No level starts" not in ch_level_attempts_attempts(
+        storage.clickhouse, storage, game["id"], *days, NO_FILTERS, 9
     ).get("note", "")
     nothing = period_bounds("custom", date(2026, 10, 7), date(2026, 10, 8))
     assert (
         "No level starts"
-        in ch_level_attempts_attempts(storage.clickhouse, storage, game["id"], *nothing, NO_FILTERS, 9)["note"]
+        in ch_level_attempts_attempts(
+            storage.clickhouse, storage, game["id"], *nothing, NO_FILTERS, 9
+        )["note"]
     )
 
 
@@ -332,7 +337,9 @@ def test_a_level_nobody_started_says_which_levels_were(game):
 
 def test_designs_pool_every_try_at_a_level_design(game):
     _, game, storage = game
-    data = ch_level_attempts_designs(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, min_attempts=1)
+    data = ch_level_attempts_designs(
+        storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, min_attempts=1
+    )
     assert data["available"] is True and data["designs_seen"] == 2
     assert "differs" not in data["means"] and "per-level table" in data["means"]
     assert [d["level_id"] for d in data["designs"]] == ["level_200", "level_164"]
@@ -353,16 +360,21 @@ def test_designs_pool_every_try_at_a_level_design(game):
     assert hard["completion_rate"] == 0.0 and hard["median_seconds_completed"] is None
     assert hard["attempts"] == 2 and hard["players"] == 2 and hard["left_share"] == 0.5
     assert hard["level_numbers"] == [9, 11] and hard["level_numbers_using_it"] == 2
-    by_attempts = ch_level_attempts_designs(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "attempts_desc", 1, 1
+    by_attempts = ch_level_attempts_designs(
+        storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "attempts_desc", 1, 1
     )
     assert [d["level_id"] for d in by_attempts["designs"]] == ["level_164"]
-    slowest = ch_level_attempts_designs(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "seconds_desc", 1)
+    slowest = ch_level_attempts_designs(
+        storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "seconds_desc", 1
+    )
     assert [d["level_id"] for d in slowest["designs"]] == ["level_164", "level_200"]
     # the default asks for 30 attempts a design
     few = ch_level_attempts_designs(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS)
     assert few["designs"] == [] and few["designs_with_enough_attempts"] == 0
     with pytest.raises(ValueError, match="sort is one of"):
-        ch_level_attempts_designs(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "random")
+        ch_level_attempts_designs(
+            storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "random"
+        )
 
 
 def test_the_player_profile_answers_who_they_are(game):
@@ -428,11 +440,18 @@ def test_the_profile_counts_money_and_exits_only_in_the_range(game):
     )
     assert nobody["device"]["available"] is False
     assert nobody["latest_snapshot"]["available"] is False
-    assert ch_player_tools_profile(storage.clickhouse, storage, game["id"], "ghost", START, END)["available"] is False
+    assert (
+        ch_player_tools_profile(storage.clickhouse, storage, game["id"], "ghost", START, END)[
+            "available"
+        ]
+        is False
+    )
 
 
 def raw(storage, game, player="a", **more):
-    return ch_player_tools_raw_events(storage.clickhouse, storage, game["id"], player, START, END, **more)
+    return ch_player_tools_raw_events(
+        storage.clickhouse, storage, game["id"], player, START, END, **more
+    )
 
 
 def test_raw_events_come_in_order_with_seq_breaking_ties(game):
@@ -490,7 +509,9 @@ def test_a_long_page_stops_before_it_is_cut(game):
 
 
 def count(storage, game, event_name, **more):
-    return ch_counting_count_events(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, event_name, **more)
+    return ch_counting_count_events(
+        storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, event_name, **more
+    )
 
 
 def test_count_events_counts_players_and_sessions(game):
@@ -662,13 +683,22 @@ def test_count_events_only_takes_plain_names_and_known_operators(game):
 def test_a_game_without_the_events_gets_a_sentence_not_zeros(plain_game):
     game, storage = plain_game
     for data in (
-        ch_level_attempts_attempts(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, 1),
+        ch_level_attempts_attempts(
+            storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, 1
+        ),
         ch_level_attempts_designs(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS),
     ):
         assert data["available"] is False and "may not send LEVEL_ANALYSIS" in data["note"]
-    assert ch_player_tools_profile(storage.clickhouse, storage, game["id"], "nobody", START, END)["available"] is False
+    assert (
+        ch_player_tools_profile(storage.clickhouse, storage, game["id"], "nobody", START, END)[
+            "available"
+        ]
+        is False
+    )
     assert raw_none(storage, game)["available"] is False
-    missing = ch_counting_count_events(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "NOPE")
+    missing = ch_counting_count_events(
+        storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "NOPE"
+    )
     assert missing["available"] is False and "No NOPE events" in missing["note"]
 
 
@@ -684,7 +714,9 @@ def test_starts_without_attempt_ids_cannot_be_joined(tmp_path):
             old = at("a", 10, 0, "LEVEL_ANALYSIS", STATE="Started", LEVEL_NUMBER=1)
             assert send(ingest, game, [old]).status_code == 200
         storage = admin.app.state.storage
-        data = ch_level_attempts_attempts(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, 1)
+        data = ch_level_attempts_attempts(
+            storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, 1
+        )
         assert data["available"] is False and "ATTEMPT_ID" in data["note"]
 
 
@@ -693,9 +725,13 @@ def test_segments_narrow_the_attempts(game):
     from avn_analytics import segments
 
     only_a = {**NO_FILTERS, "segments": segments.parse({"media_source": ["unityads_int"]})}
-    data = ch_level_attempts_attempts(storage.clickhouse, storage, game["id"], START, END, only_a, 5)
+    data = ch_level_attempts_attempts(
+        storage.clickhouse, storage, game["id"], START, END, only_a, 5
+    )
     assert data["summary"]["attempts"] == 2 and data["summary"]["players"] == 1
-    counted = ch_counting_count_events(storage.clickhouse, storage, game["id"], START, END, only_a, "LEVEL_ANALYSIS")
+    counted = ch_counting_count_events(
+        storage.clickhouse, storage, game["id"], START, END, only_a, "LEVEL_ANALYSIS"
+    )
     assert counted["total"]["players"] == 1
 
 

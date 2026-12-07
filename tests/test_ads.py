@@ -9,6 +9,7 @@ from test_backend import AUTH, TOKEN, event, register, send
 
 from avn_analytics import ads
 from avn_analytics.api import create_app
+from avn_analytics.ch.pages import ads as ch_ads
 from avn_analytics.config import Settings
 from avn_analytics.exports import period_bounds
 from avn_analytics.models import Filters
@@ -190,7 +191,9 @@ def by(groups):
 
 def test_revenue_adds_up_by_format_and_network(game):
     _, game, storage = game
-    data = ads.revenue(storage, game["id"], START, END, Filters().model_dump())
+    data = ch_ads.revenue(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump()
+    )
     assert data["available"] is True
     assert data["full_screen"] == {
         "impressions": 4,
@@ -212,29 +215,42 @@ def test_revenue_adds_up_by_format_and_network(game):
     assert formats["Interstitial"]["ecpm"] == 3.0 and formats["Rewarded"]["ecpm"] == 8.0
     assert round(sum(g["share_of_full_screen_revenue"] for g in data["groups"]), 3) == 1.0
     networks = by(
-        ads.revenue(storage, game["id"], START, END, Filters().model_dump(), "network")["groups"]
+        ch_ads.revenue(
+            storage.clickhouse, storage, game["id"], START, END, Filters().model_dump(), "network"
+        )["groups"]
     )
     assert networks["AppLovin"]["revenue"] == 0.014 and networks["Unity Ads"]["revenue"] == 0.008
-    days = ads.revenue(storage, game["id"], START, END, Filters().model_dump(), "day")["groups"]
+    days = ch_ads.revenue(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump(), "day"
+    )["groups"]
     assert [row["value"] for row in days] == ["2026-10-04"]
 
 
 def test_revenue_respects_filters_and_says_when_there_is_nothing(game):
     _, game, storage = game
     only_b = Filters(app_versions=["nope"]).model_dump()
-    assert ads.revenue(storage, game["id"], START, END, only_b)["available"] is False
+    assert (
+        ch_ads.revenue(storage.clickhouse, storage, game["id"], START, END, only_b)["available"]
+        is False
+    )
     elsewhere = period_bounds("custom", date(2026, 1, 1), date(2026, 1, 5))
     assert (
         "No ad events"
-        in ads.revenue(storage, game["id"], *elsewhere, Filters().model_dump())["note"]
+        in ch_ads.revenue(
+            storage.clickhouse, storage, game["id"], *elsewhere, Filters().model_dump()
+        )["note"]
     )
     with pytest.raises(ValueError, match="group_by"):
-        ads.revenue(storage, game["id"], START, END, Filters().model_dump(), "player")
+        ch_ads.revenue(
+            storage.clickhouse, storage, game["id"], START, END, Filters().model_dump(), "player"
+        )
 
 
 def test_health_sums_the_snapshots_and_names_the_errors(game):
     _, game, storage = game
-    data = ads.health(storage, game["id"], START, END, Filters().model_dump())
+    data = ch_ads.health(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump()
+    )
     assert data["total"]["snapshots"] == 3 and data["total"]["load_requests"] == 12
     formats = by(data["groups"])
     interstitial = formats["Interstitial"]
@@ -258,7 +274,9 @@ def test_health_sums_the_snapshots_and_names_the_errors(game):
 
 def test_serving_says_what_was_wanted_shown_held_back_and_why(game):
     _, game, storage = game
-    data = ads.serving(storage, game["id"], START, END, Filters().model_dump())
+    data = ch_ads.serving(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump()
+    )
     places = by(data["groups"])
     interstitial = places["level_interstitial"]
     assert interstitial["wanted"] == 4 and interstitial["shown"] == 3
@@ -276,7 +294,9 @@ def test_serving_says_what_was_wanted_shown_held_back_and_why(game):
     assert pacing["interstitials_in_same_session_gaps"] == 1
     assert pacing["median_seconds_between_interstitials"] == 120.0
     kinds = by(
-        ads.serving(storage, game["id"], START, END, Filters().model_dump(), "format")["groups"]
+        ch_ads.serving(
+            storage.clickhouse, storage, game["id"], START, END, Filters().model_dump(), "format"
+        )["groups"]
     )
     assert kinds["Rewarded"]["wanted"] == 3
 
@@ -288,8 +308,8 @@ def test_a_game_without_ad_events_gets_a_sentence_not_zeros(tmp_path):
         with TestClient(create_app(settings)) as ingest:
             assert send(ingest, game, [event()]).status_code == 200
         storage = admin.app.state.storage
-        for read in (ads.revenue, ads.health, ads.serving):
-            data = read(storage, game["id"], START, END, Filters().model_dump())
+        for read in (ch_ads.revenue, ch_ads.health, ch_ads.serving):
+            data = read(storage.clickhouse, storage, game["id"], START, END, Filters().model_dump())
             assert data["available"] is False and "may not send" in data["note"]
 
 
@@ -382,9 +402,10 @@ def failing_game(tmp_path):
 
 def test_ad_states_count_every_state_per_format(game):
     _, game, storage = game
-    from avn_analytics import ad_report
 
-    data = ad_report.states(storage, game["id"], START, END, Filters().model_dump())
+    data = ch_ads.states(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump()
+    )
     rows = {row["format"]: row for row in data["formats"]}
     assert rows["Interstitial"]["asked"] == 3 and rows["Interstitial"]["shown"] == 3
     assert rows["Interstitial"]["blocked"] == 1 and rows["Interstitial"]["revenue"] == 0.006
@@ -395,22 +416,24 @@ def test_ad_states_count_every_state_per_format(game):
 
 def test_ad_states_for_one_player_leave_the_others_out(game):
     _, game, storage = game
-    from avn_analytics import ad_report
 
-    data = ad_report.states(storage, game["id"], START, END, Filters().model_dump(), "b")
+    data = ch_ads.states(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump(), "b"
+    )
     rows = {row["format"]: row for row in data["formats"]}
     assert rows["Interstitial"]["asked"] == 1 and rows["Interstitial"]["blocked"] == 0
     assert rows["Rewarded"]["show_failed"] == 1 and rows["Rewarded"]["revenue"] == 0.006
-    assert ads.revenue(storage, game["id"], START, END, Filters().model_dump(), player="b")[
-        "groups"
-    ]
+    assert ch_ads.revenue(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump(), player="b"
+    )["groups"]
 
 
 def test_every_failure_is_listed_with_its_kind_and_players(failing_game):
     _, game, storage = failing_game
-    from avn_analytics import ad_report
 
-    data = ad_report.failures(storage, game["id"], START, END, Filters().model_dump())
+    data = ch_ads.failures(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump()
+    )
     listed = {(row["format"], row["kind"], row["reason"]): row for row in data["rows"]}
     network = listed[("Interstitial", "load_failed", "NetworkError: Unable to resolve host")]
     assert network["times"] == 3 and network["players"] == 2 and network["late"] == 3
@@ -419,14 +442,15 @@ def test_every_failure_is_listed_with_its_kind_and_players(failing_game):
     assert [row["times"] for row in data["rows"]] == sorted(
         (row["times"] for row in data["rows"]), reverse=True
     )
-    mine = ad_report.failures(storage, game["id"], START, END, Filters().model_dump(), "b")
+    mine = ch_ads.failures(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump(), "b"
+    )
     assert {row["kind"] for row in mine["rows"]} == {"load_failed", "show_failed"}
 
 
 def test_load_failures_with_different_errors_are_listed_apart_and_match_their_detail(tmp_path):
     """Load failures send ERROR, not REASON: grouping must use the computed reason, so two errors
     of one format stay two rows and each row's count is what its detail counts."""
-    from avn_analytics import ad_report
 
     settings = Settings(data_dir=tmp_path / "data", admin_token=TOKEN)
     errors = ["Network timeout", "Network timeout", "No fill", "Network timeout", "No fill"]
@@ -448,10 +472,11 @@ def test_load_failures_with_different_errors_are_listed_apart_and_match_their_de
             assert send(ingest, game, sent).status_code == 200
         storage = admin.app.state.storage
         filters = Filters().model_dump()
-        rows = ad_report.failures(storage, game["id"], START, END, filters)["rows"]
+        rows = ch_ads.failures(storage.clickhouse, storage, game["id"], START, END, filters)["rows"]
         assert {row["reason"]: row["times"] for row in rows} == {"Network timeout": 3, "No fill": 2}
         for row in rows:
-            detail = ad_report.failure(
+            detail = ch_ads.failure(
+                storage.clickhouse,
                 storage,
                 game["id"],
                 START,
@@ -466,10 +491,10 @@ def test_load_failures_with_different_errors_are_listed_apart_and_match_their_de
 
 def test_one_failure_in_detail_says_when_where_and_whether_it_arrived_late(failing_game):
     _, game, storage = failing_game
-    from avn_analytics import ad_report
 
     reason = "NetworkError: Unable to resolve host"
-    detail = ad_report.failure(
+    detail = ch_ads.failure(
+        storage.clickhouse,
         storage,
         game["id"],
         START,
@@ -490,13 +515,29 @@ def test_one_failure_in_detail_says_when_where_and_whether_it_arrived_late(faili
     )
     assert [row["value"] for row in detail["top_players"]][0] == "a"
     assert len(detail["latest"]) == 3 and detail["latest"][0]["sent_after_seconds"] > 3600
-    gone = ad_report.failure(
-        storage, game["id"], START, END, Filters().model_dump(), "Banner", "blocked", "Nope"
+    gone = ch_ads.failure(
+        storage.clickhouse,
+        storage,
+        game["id"],
+        START,
+        END,
+        Filters().model_dump(),
+        "Banner",
+        "blocked",
+        "Nope",
     )
     assert gone["available"] is False
     with pytest.raises(ValueError):
-        ad_report.failure(
-            storage, game["id"], START, END, Filters().model_dump(), "x", "weird", "y"
+        ch_ads.failure(
+            storage.clickhouse,
+            storage,
+            game["id"],
+            START,
+            END,
+            Filters().model_dump(),
+            "x",
+            "weird",
+            "y",
         )
 
 
@@ -504,26 +545,15 @@ def test_one_request_builds_its_ad_table_once_with_the_same_answers(game, monkey
     _, game, storage = game
     filters = Filters().model_dump()
     separate = {
-        "serving": ads.serving(storage, game["id"], START, END, filters, "placement", 40),
-        "revenue": ads.revenue(storage, game["id"], START, END, filters, "placement", 40),
+        "serving": ch_ads.serving(
+            storage.clickhouse, storage, game["id"], START, END, filters, "placement", 40
+        ),
+        "revenue": ch_ads.revenue(
+            storage.clickhouse, storage, game["id"], START, END, filters, "placement", 40
+        ),
     }
-    delivery = ads.delivery(storage, game["id"], START, END, filters)
-    builds = []
-    original = storage.connect
-
-    from contextlib import contextmanager
-
-    @contextmanager
-    def traced(path):
-        with original(path) as connection:
-            connection.set_trace_callback(
-                lambda sql: builds.append(sql) if "CREATE TEMP TABLE ad_events" in sql else None
-            )
-            yield connection
-
-    monkeypatch.setattr(storage, "connect", traced)
-    assert ads.placements(storage, game["id"], START, END, filters) == separate
-    assert len(builds) == 1
-    builds.clear()
-    assert ads.delivery(storage, game["id"], START, END, filters) == delivery
-    assert len(builds) == 1
+    delivery = ch_ads.delivery(storage.clickhouse, storage, game["id"], START, END, filters)
+    assert (
+        ch_ads.placements(storage.clickhouse, storage, game["id"], START, END, filters) == separate
+    )
+    assert ch_ads.delivery(storage.clickhouse, storage, game["id"], START, END, filters) == delivery

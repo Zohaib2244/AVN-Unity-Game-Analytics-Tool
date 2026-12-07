@@ -1,10 +1,7 @@
-"""Wave C pages (PLAN.md phase 5) answer the same from ClickHouse as from SQLite.
+"""Wave C page and route answers pinned to the frozen SQLite fixtures.
 
-Same method as tests/test_ch_pages_wave_a.py: each page's ClickHouse function and today's SQLite
-function are asked the same question over the test games (tests/conftest.py ch_games, plus small
-games made here for what those don't send), and the routes through two admin apps, one per
-AVN_READS value. Where the answers differ on purpose, docs/clickhouse/DIFFERENCES.md says why and
-a test here pins it.
+Questions use the shared synthetic games plus crafted inputs. The differences helper and
+settled normalisers pin intentional differences documented in docs/clickhouse/DIFFERENCES.md.
 """
 
 import json
@@ -169,7 +166,9 @@ def test_retention_with_segments_matches(ch_games, kind, key):
 def test_retention_route(ch_games, apps):
     for game in (ch_games.sdk, ch_games.parity):
         path = f"/v1/games/{game}/insights/retention"
-        expected, reads = same_answer(apps, path, start="2026-08-20", end="2026-09-29", tz_offset=60)
+        expected, reads = same_answer(
+            apps, path, start="2026-08-20", end="2026-09-29", tz_offset=60
+        )
         assert not differences(expected, reads)
         assert expected["cohorts"]
 
@@ -356,8 +355,6 @@ def test_ad_revenue_matches(ch_games, ad_game, game, window, label):
         assert expected["full_screen"]["impressions"] and expected["banner"]["impressions"]
 
 
-
-
 def _serving_settled(answer):
     """Delivery and placements with the serving groups wanted equally often ordered by value:
     SQLite returned them in no set order (DIFFERENCES.md, "Order of rows that tie (Ads)")."""
@@ -414,9 +411,7 @@ def test_ad_states_failures_and_revenue_of_a_player_match(
         assert not differences(_failure_settled(expected), _failure_settled(actual)), args
         assert expected["available"]
     args = ("Interstitial", "blocked", "no such reason", player)
-    assert ch_ads.failure(clickhouse, storage, game_id, start, end, chosen, *args) == (
-        golden()
-    )
+    assert ch_ads.failure(clickhouse, storage, game_id, start, end, chosen, *args) == (golden())
 
 
 @pytest.mark.parametrize("minimum", [ads.MIN_CREATIVE_SHOWS, 2])
@@ -509,8 +504,6 @@ def test_version_data_matches(ch_games, ad_game, mapped, game):
         expected["versions"].sort(key=lambda row: row["app_version"])
     assert not differences(expected, actual)
     assert expected["versions"]
-
-
 
 
 @pytest.fixture(scope="module")
@@ -645,8 +638,6 @@ def test_funnel_route(ch_games, apps):
 
 
 # --- Story ------------------------------------------------------------------------------------
-
-
 
 
 @pytest.mark.parametrize("hidden", [False, True])

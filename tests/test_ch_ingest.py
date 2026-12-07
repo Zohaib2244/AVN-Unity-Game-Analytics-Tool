@@ -1,5 +1,4 @@
 import json
-import logging
 import socket
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -7,14 +6,15 @@ from datetime import date, datetime
 from threading import Barrier
 
 import pytest
+from clickhouse_connect.driver.exceptions import Error as ClickHouseError
 from fastapi.testclient import TestClient
 from test_backend import event, send
 
 from avn_analytics.api import create_app
 from avn_analytics.ch import events
 from avn_analytics.config import Settings
-from avn_analytics.models import GameCreate
-from avn_analytics.storage import full_event
+from avn_analytics.models import Batch, GameCreate
+from avn_analytics.storage import received_event
 
 
 def register(app, bundle="test.clickhouse"):
@@ -23,19 +23,13 @@ def register(app, bundle="test.clickhouse"):
     )
 
 
-def sqlite_rows(app, game, table="events"):
-    storage = app.state.storage
-    with storage.connect(storage.game_path(game["id"])) as db:
-        return db.execute(f"SELECT * FROM {table}").fetchall()
-
-
 def tally(clickhouse):
     return clickhouse.read(
         "SELECT sum(accepted), sum(duplicates), sum(rejected) FROM ingest_tally"
     ).first_row
 
 
-def test_dual_write_round_trips_every_field(clickhouse, clickhouse_settings):
+def test_clickhouse_round_trips_every_field(clickhouse, clickhouse_settings):
     app = create_app(replace(clickhouse_settings))
     with TestClient(app) as ingest:
         game = register(app)
@@ -64,8 +58,10 @@ def test_dual_write_round_trips_every_field(clickhouse, clickhouse_settings):
         assert (dup.json()["accepted"], dup.json()["duplicates"]) == (0, 1)
         assert ingest.post("/v1/events", headers=headers, json={"events": []}).status_code == 400
 
-    (sqlite_row,) = sqlite_rows(app, game)
-    expected = full_event(sqlite_row)
+    resolved = Batch.model_validate(
+        {"events": [incoming], "context": {"standard": "avn-events", "standard_version": 2}}
+    ).resolved[0]
+    expected = received_event(resolved, response.json()["server_ts"], "GB", "worker")
     (stored,) = clickhouse.read("SELECT *, event_date, player FROM events").named_results()
     assert stored["raw"] == json.dumps(expected, ensure_ascii=True, separators=(",", ":"))
     for key in (
@@ -96,10 +92,6 @@ def test_dual_write_round_trips_every_field(clickhouse, clickhouse_settings):
     assert stored["player"] == "signed-in"
     assert stored["client_ts_raw"] is None
     assert tally(clickhouse) == (1, 2, 1)
-    sqlite_tally = sqlite_rows(app, game, "ingest_tally")
-    assert tuple(
-        sum(row[key] for row in sqlite_tally) for key in ("accepted", "duplicates", "rejected")
-    ) == (1, 2, 1)
 
 
 def test_clickhouse_concurrent_retries_and_game_scope(clickhouse, clickhouse_settings, monkeypatch):
@@ -136,42 +128,27 @@ def test_clickhouse_concurrent_retries_and_game_scope(clickhouse, clickhouse_set
             == 400
         )
     assert clickhouse.read("SELECT count() FROM events FINAL").first_row == (2,)
-    assert sqlite_rows(app, game) == []
-    assert sqlite_rows(app, game, "ingest_tally") == []
+    assert not list(clickhouse_settings.data_dir.glob("**/*.sqlite*"))
 
 
-@pytest.mark.parametrize(("mode", "status", "nrows"), [("both", 200, 1), ("clickhouse", 503, 0)])
-def test_clickhouse_unreachable_at_startup(tmp_path, caplog, mode, status, nrows):
+def test_clickhouse_unreachable_at_startup(tmp_path):
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         settings = Settings(
-            data_dir=tmp_path,
-            
-            clickhouse_url=f"http://127.0.0.1:{reserved.getsockname()[1]}",
+            data_dir=tmp_path, clickhouse_url=f"http://127.0.0.1:{reserved.getsockname()[1]}"
         )
-        app = create_app(settings)
-        with TestClient(app) as ingest:
-            game = register(app)
-            incoming = event()
-            with caplog.at_level(logging.WARNING, logger="avn_analytics.ch.ingest"):
-                assert send(ingest, game, [incoming]).status_code == status
-                assert send(ingest, game, [incoming]).status_code == status
-            assert sum("ClickHouse ingest write failed" in r.message for r in caplog.records) == 1
-        assert len(sqlite_rows(app, game)) == nrows
+        with pytest.raises(ClickHouseError):
+            with TestClient(create_app(settings)):
+                pass
+    assert not list(tmp_path.glob("**/*.sqlite*"))
 
 
-def test_dual_write_retry_uses_original_receipt(clickhouse, clickhouse_settings, monkeypatch):
-    app = create_app(replace(clickhouse_settings))
+def test_retry_preserves_original_receipt(clickhouse, clickhouse_settings):
+    app = create_app(clickhouse_settings)
     incoming = event(client_ts="1850-01-01T00:00:00Z")
     with TestClient(app) as ingest:
         game = register(app)
-        with monkeypatch.context() as patch:
-
-            def unavailable():
-                raise OSError
-
-            patch.setattr(app.state.event_ingest, "_connection", unavailable)
-            first = send(ingest, game, [incoming]).json()
+        first = send(ingest, game, [incoming]).json()
         assert first["accepted"] == 1
         assert send(ingest, game, [incoming]).json()["duplicates"] == 1
         assert send(ingest, game, [incoming]).json()["duplicates"] == 1
@@ -183,7 +160,7 @@ def test_dual_write_retry_uses_original_receipt(clickhouse, clickhouse_settings,
         datetime.fromisoformat(first["server_ts"]).replace(tzinfo=None),
         "1850-01-01T00:00:00.000000+00:00",
     )
-    assert json.loads(stored[3]) == full_event(sqlite_rows(app, game)[0])
+    assert json.loads(stored[3])["server_ts"] == first["server_ts"]
 
 
 def test_legacy_numbers_in_envelope_text_fields_are_kept_as_text():

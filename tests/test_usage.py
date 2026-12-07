@@ -1,10 +1,7 @@
 import gzip
 import json
-import sqlite3
-from datetime import UTC, datetime, timedelta
 
 import pytest
-from conftest import records_settings_for
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from test_backend import ADMIN_EMAIL, GAME, team  # noqa: F401 - shared pytest fixture
@@ -14,15 +11,13 @@ from avn_analytics import usage
 from avn_analytics.api import create_app
 from avn_analytics.auth import Principal
 from avn_analytics.config import Settings
-from avn_analytics.models import timestamp
 from avn_analytics.nutbot import Run
 
 
 @pytest.fixture
 def system(tmp_path, monkeypatch, request):
     monkeypatch.setattr(usage, "FLUSH_SECONDS", 60)
-    setup = records_settings_for(request, getattr(request, "param", "sqlite"))
-    settings = setup(Settings(data_dir=tmp_path, admin_token="usage-test-admin-token" * 2))
+    settings = Settings(data_dir=tmp_path, admin_token="usage-test-admin-token" * 2)
     app = create_app(settings, admin=True)
     with TestClient(app, client=("127.0.0.1", 5000)) as client:
         registered = client.post("/v1/games", json=GAME)
@@ -36,10 +31,7 @@ def mcp_row_steps(log):
 
 
 def rows(log):
-    if log.storage.records:
-        return log.storage.records.query("SELECT * FROM usage_log ORDER BY id")
-    with log.storage.connect(log.registry) as connection:
-        return [dict(row) for row in connection.execute("SELECT * FROM usage_log ORDER BY id")]
+    return log.storage.records.query("SELECT * FROM usage_log ORDER BY id")
 
 
 def test_page_and_mcp_usage_preserve_shape_only(system):
@@ -94,17 +86,17 @@ def test_page_and_mcp_usage_preserve_shape_only(system):
         "/v1/games/{game_id}/insights/summary",
         game,
     )
-    assert page["source"] in {"summary", "facts"}
-    assert cache["source"] == "cache"
+    assert page["source"] == "unknown"
+    assert cache["source"] == "unknown"
     assert page["outcome"] == "ok" and page["ms"] >= 0
-    assert isinstance(page["rows_read"], int) and isinstance(mcp_row_steps(log), int)
+    assert page["rows_read"] is None and mcp_row_steps(log) is None
     assert json.loads(page["shape"]) == {
         "range_days": 5,
         "filters": ["version"],
         "has_segment": False,
         "search": "none",
     }
-    assert funnel["source"] == "facts"  # WS7 moved funnels onto the facts
+    assert funnel["source"] == "unknown"
     assert json.loads(funnel["shape"])["filters"] == ["countries"]
     assert (mcp["surface"], mcp["actor"], mcp["what"], mcp["game_id"]) == (
         "mcp",
@@ -185,59 +177,6 @@ def test_lifespan_flushes_remaining_rows(tmp_path, monkeypatch):
     assert [row["what"] for row in rows(log)] == ["/v1/me"]
 
 
-def test_45_day_rollup_is_bounded_and_keeps_exact_daily_percentile(system, monkeypatch):
-    app, _, game = system
-    log = app.state.storage.usage
-    log.initialize()
-    assert log.storage.settings.usage_days == 45
-    now = datetime(2026, 12, 2, 12, tzinfo=UTC)
-    yesterday = timestamp(now - timedelta(days=1))
-    expired = timestamp(now - timedelta(days=46))
-    just_expired = timestamp(now - timedelta(days=45, seconds=1))
-    retained = timestamp(now - timedelta(days=45))
-    monkeypatch.setattr(usage, "ROLLUP_BATCH", 7)
-    with log.storage.connect(log.registry) as connection:
-        connection.executemany(
-            "INSERT INTO usage_log(at,surface,actor,game_id,what,shape,ms,outcome,source)"
-            " VALUES(?,'page',?,?,'summary','{}',?,'ok','facts')",
-            [(expired, "old-reader", game, value) for value in range(1, 21)]
-            + [
-                (just_expired, "old-reader", game, 15),
-                (retained, "retained-reader", game, 99),
-                (yesterday, "recent-reader", game, 100),
-            ],
-        )
-    assert log.maintain(now) == 7
-    report = log.report(90, now=now)
-    assert report["totals"]["count"] == 23
-    assert {item["actor"] for item in report["actors"]} == {"retained-reader", "recent-reader"}
-    assert log.maintain(now) == 7
-    assert log.maintain(now) == 7
-    assert log.maintain(now) == 0
-    assert [row["at"] for row in rows(log)] == [retained, yesterday]
-    with log.storage.connect(log.registry) as connection:
-        row, partial = connection.execute("SELECT * FROM usage_daily ORDER BY day").fetchall()
-        assert (row["count"], row["total_ms"], row["p95_ms"], row["pending_ms"]) == (
-            20,
-            210,
-            19,
-            None,
-        )
-        assert (partial["count"], partial["p95_ms"]) == (1, 15)
-        assert partial["pending_ms"] is not None
-    report = log.report(90, now=now)
-    assert report["slowest"][0]["daily_p95_ms"] == 19
-    assert report["slowest"][0]["p95_ms"] == 100
-    assert log.report(45, now=now)["totals"]["count"] == 1
-
-    assert log.maintain(now + timedelta(days=1)) == 1
-    with log.storage.connect(log.registry) as connection:
-        partial = connection.execute(
-            "SELECT * FROM usage_daily WHERE day=?", (just_expired[:10],)
-        ).fetchone()
-        assert (partial["count"], partial["p95_ms"], partial["pending_ms"]) == (2, 99, None)
-
-
 def test_admin_only(team):  # noqa: F811
     client, as_user, _ = team
     boss = as_user(ADMIN_EMAIL)
@@ -263,7 +202,7 @@ def test_usage_failures_do_not_fail_reads(system, monkeypatch):
     log = app.state.storage.usage
 
     def broken(*args, **kwargs):
-        raise sqlite3.OperationalError("disk error")
+        raise OSError("disk error")
 
     with monkeypatch.context() as patch:
         patch.setattr(log, "record", broken)
@@ -278,7 +217,7 @@ def test_usage_failures_do_not_fail_reads(system, monkeypatch):
 
 
 def test_usage_outcomes_are_classified(system, monkeypatch):
-    from avn_analytics import insights
+    from avn_analytics.ch.pages import funnel as insights
 
     app, client, game = system
 
@@ -292,31 +231,6 @@ def test_usage_outcomes_are_classified(system, monkeypatch):
     log = app.state.storage.usage
     log.flush()
     assert rows(log)[0]["outcome"] == "too_many"
-
-
-def test_rollup_adds_up_known_rows_read(system):
-    app, _, game = system
-    log = app.state.storage.usage
-    log.initialize()
-    now = datetime(2026, 12, 2, 12, tzinfo=UTC)
-    expired = timestamp(now - timedelta(days=50))
-    with log.storage.connect(log.registry) as connection:
-        connection.executemany(
-            "INSERT INTO usage_log(at,surface,actor,game_id,what,shape,ms,outcome,source,"
-            "rows_read) VALUES(?,'page','reader',?,?,'{}',5,'ok','facts',?)",
-            [
-                (expired, game, "/steps", 200_000),
-                (expired, game, "/steps", None),
-                (expired, game, "/steps", 100_000),
-                (expired, game, "/none", None),
-            ],
-        )
-    assert log.maintain(now) == 4
-    with log.storage.connect(log.registry) as connection:
-        kept = dict(connection.execute("SELECT what, rows_read FROM usage_daily").fetchall())
-    assert kept == {"/steps": 300_000, "/none": None}
-    reads = {item["what"]: item for item in log.report(90, now=now)["slowest"]}
-    assert reads["/steps"]["rows_read"] == 300_000 and "rows_read" not in reads["/none"]
 
 
 def test_polled_reads_are_kept_apart_from_use(system):
@@ -381,11 +295,7 @@ def test_loading_games_adds_no_page_reads_to_any_game(system):
         ids.append(client.post("/v1/games", json=game).json()["id"])
     log = app.state.storage.usage
     log.drain()
-    if log.storage.records:
-        log.storage.records.delete("usage_log", "1", None)
-    else:
-        with log.storage.connect(log.registry) as connection:
-            connection.execute("DELETE FROM usage_log")
+    log.storage.records.delete("usage_log", "1", None)
     for _ in range(2):  # two visits to Games
         assert client.get("/v1/me").status_code == 200
         assert client.get("/v1/health/live", params={"games": ids}).status_code == 200

@@ -1,7 +1,6 @@
 from test_backend import AUTH, backend, event, register, send  # noqa: F401
 
-from avn_analytics import live_tail
-from avn_analytics.storage import Storage
+from avn_analytics.ch.pages import setup as live_tail
 
 
 def _sent(ingest, game, events):
@@ -18,12 +17,23 @@ def _live(admin, game, **params):
 def test_first_look_then_only_what_arrived_since(backend):  # noqa: F811
     admin, ingest, _ = backend
     game = register(admin)
-    _sent(ingest, game, [event(name=f"e{n}", params={"n": n}) for n in range(5)])
+    batch = [
+        event(name=f"e{n}", params={"n": n}, event_id=f"00000000-0000-4000-8000-{n:012d}")
+        for n in range(5)
+    ]
+    _sent(ingest, game, batch)
     first = _live(admin, game, limit=3)
     assert [item["name"] for item in first["events"]] == ["e2", "e3", "e4"]
     assert first["events"][0]["params"] == {"n": 2}
     assert _live(admin, game, after=first["cursor"])["events"] == []
-    _sent(ingest, game, [event(name="e5"), event(name="e6")])
+    _sent(
+        ingest,
+        game,
+        [
+            event(name="e5", event_id="00000000-0000-4000-8000-000000000005"),
+            event(name="e6", event_id="00000000-0000-4000-8000-000000000006"),
+        ],
+    )
     later = _live(admin, game, after=first["cursor"])
     assert [item["name"] for item in later["events"]] == ["e5", "e6"]
     assert later["cursor"] > first["cursor"]
@@ -34,7 +44,8 @@ def test_a_full_page_resumes_where_it_stopped(backend):  # noqa: F811
     game = register(admin)
     _sent(ingest, game, [event(name="old")])
     cursor = _live(admin, game)["cursor"]
-    _sent(ingest, game, [event(name=f"n{n}") for n in range(5)])
+    for n in range(5):
+        _sent(ingest, game, [event(name=f"n{n}")])
     page = _live(admin, game, after=cursor, limit=2)
     assert [item["name"] for item in page["events"]] == ["n0", "n1"]
     rest = _live(admin, game, after=page["cursor"], limit=10)
@@ -66,12 +77,11 @@ def test_reading_writes_nothing_and_limit_is_capped(backend):  # noqa: F811
     admin, ingest, settings = backend
     game = register(admin)
     _sent(ingest, game, [event(name="x")])
-    storage = Storage(settings)
-    path = storage.game_path(game["id"])
-    before = path.stat().st_mtime_ns
-    result = live_tail.tail(storage, game["id"], limit=10_000)
+    storage = admin.app.state.storage
+    before = storage.clickhouse.read("SELECT count() FROM events FINAL").first_row[0]
+    result = live_tail.tail(storage.clickhouse, storage, game["id"], limit=10_000)
     assert len(result["events"]) == 1
-    assert path.stat().st_mtime_ns == before
+    assert storage.clickhouse.read("SELECT count() FROM events FINAL").first_row[0] == before
     assert live_tail.MAX_EVENTS == 200
 
 

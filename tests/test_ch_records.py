@@ -2,29 +2,23 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from threading import Barrier
-from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 from test_backend import event
 
-from avn_analytics import avn_events_standard, costs, db_health, dictionary_import, insights
+from avn_analytics import costs, db_health, dictionary_import, insights
 from avn_analytics.auth import Accounts, Principal
 from avn_analytics.ch import usage_records
 from avn_analytics.ch.events import insert_events
-from avn_analytics.ch.records import Records
-from avn_analytics.config import Settings
-from avn_analytics.mcp_keys import McpKeys
 from avn_analytics.models import (
     Batch,
-    EventDefinition,
     GameCreate,
     ImportOptions,
     ImportRequest,
     timestamp,
 )
 from avn_analytics.nutbot_chats import Chats
-from avn_analytics.nutbot_reports import Reports
 from avn_analytics.storage import Storage, received_event
 
 ACTOR = Principal("admin@test", "Admin", True, "token")
@@ -32,7 +26,7 @@ ACTOR = Principal("admin@test", "Admin", True, "token")
 
 @pytest.fixture
 def records_storage(clickhouse_settings, clickhouse):
-    settings = replace(clickhouse_settings,  admin_email="admin@test")
+    settings = replace(clickhouse_settings, admin_email="admin@test")
     storage = Storage(settings, clickhouse=clickhouse)
     storage.initialize()
     Accounts(storage, settings).initialize()
@@ -349,8 +343,6 @@ def test_campaign_fetch_retries_until_freshness_is_written(records_storage, monk
     assert len(storage.records.rows("campaign_cost_versions")) == 1
 
 
-
-
 @pytest.mark.parametrize("stop_at", ["workspace_members", "workspace_nutbot", "workspaces"])
 def test_workspace_delete_keeps_workspace_until_cleanup_is_complete(
     records_storage, monkeypatch, stop_at
@@ -376,7 +368,9 @@ def test_workspace_delete_keeps_workspace_until_cleanup_is_complete(
 
 
 def test_records_with_clickhouse_events_use_no_sqlite_game_file(clickhouse_settings, clickhouse):
-    settings = replace(clickhouse_settings, )
+    settings = replace(
+        clickhouse_settings,
+    )
     storage = Storage(settings, clickhouse=clickhouse)
     storage.initialize()
     game = storage.register_game(game_create())
@@ -415,15 +409,12 @@ def test_records_with_clickhouse_events_use_no_sqlite_game_file(clickhouse_setti
     assert insights.environment_fixes(storage, game_id)["seen"][0]["fix"]
     assert db_health.step(storage, game_id, when)
     assert not db_health.step(storage, game_id, when)
-    health = db_health.describe(storage, when)["games"][0]["snapshot"]
-    assert (health["active_parts"], health["events"], health["oldest_server_ts"]) == (
+    health = storage.records.one("db_health", game_id=game_id, date=when.date().isoformat())
+    assert (health["active_parts"], health["rows"], health["oldest_server_time"]) == (
         1,
         1,
         timestamp(when),
     )
-    stale = db_health.describe(storage, when + timedelta(days=30))["games"][0]
-    assert stale["snapshot"] == health
-    assert stale["history"] == []
     storage.delete_game(game_id, game["bundle_id"])
     assert clickhouse.read("SELECT count() FROM events").result_rows == [(0,)]
     assert storage.records.rows("environment_fixes", game_id=game_id)

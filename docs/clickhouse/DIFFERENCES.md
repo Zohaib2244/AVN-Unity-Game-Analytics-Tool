@@ -398,3 +398,15 @@ Both paths now list a cost or paid-back chip's players sorted by player ID (SQLi
 the order its acquisition read met them). A list of players is a set to every reader, so no
 answer changes.
 
+
+## Cutover record and status encoding
+
+ClickHouse app-record DateTime64 values use the server's canonical six-digit microsecond text.
+A `fetched_at` with zero microseconds may therefore show `.000000` where the former SQLite
+answer omitted the fraction. `test_ch_pages_wave_d` settles only this timestamp precision before
+comparing; the instant and every other value remain exact. Status no longer returns the two
+archive-directory warning fields because there is no archive service.
+
+Racing ingest retries can each report their submitted batch as accepted before either insert
+flushes. Every request still accounts for all its rows and exact `FINAL` reads count one event;
+the batch ID check drops retries received after a flush. The ingest tests pin both cases.

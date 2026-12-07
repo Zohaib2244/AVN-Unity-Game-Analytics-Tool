@@ -7,8 +7,10 @@ import pytest
 from fastapi.testclient import TestClient
 from test_backend import AUTH, TOKEN, event, register, send
 
-from avn_analytics import compare, game_setup
+from avn_analytics import game_setup
 from avn_analytics.api import create_app
+from avn_analytics.ch.pages import compare as ch_compare
+from avn_analytics.ch.pages import game_setup as ch_game_setup
 from avn_analytics.config import Settings
 from avn_analytics.exports import period_bounds
 from avn_analytics.models import Filters
@@ -64,7 +66,7 @@ def game(tmp_path):
 
 def test_setup_says_what_the_game_sends_and_which_tools_have_data(game):
     _, game, storage = game
-    data = game_setup.setup(storage, game["id"], START, END)
+    data = ch_game_setup.setup(storage.clickhouse, storage, game["id"], START, END)
     names = {item["name"]: item for item in data["events_sent"]}
     assert names["LEVEL_ANALYSIS"]["events"] == 8  # 4 started, 3 completed, 1 failed
     assert set(names["LEVEL_ANALYSIS"]["states"]) == {"Started", "Completed", "Failed"}
@@ -77,25 +79,34 @@ def test_setup_says_what_the_game_sends_and_which_tools_have_data(game):
     assert data["game"]["name"] == "Test Game"
 
 
-def test_data_health_shows_arrival_lag_and_events_that_went_quiet(tmp_path):
+def test_data_health_shows_arrival_lag_and_events_that_went_quiet(tmp_path, monkeypatch):
     settings = Settings(data_dir=tmp_path / "data", admin_token=TOKEN)
     with TestClient(create_app(settings, admin=True)) as admin:
         game = register(admin)
+        from avn_analytics.models import timestamp
+
         now = datetime.now(UTC) - timedelta(seconds=30)
-        sent = [
-            event(name="alive", params={}, client_ts=now.isoformat()),
-            event(name="retired", params={}, client_ts=now.isoformat()),
-        ]
+        late = now - timedelta(hours=3)
+        old = now - timedelta(days=6)
         with TestClient(create_app(settings)) as ingest:
-            assert send(ingest, game, sent).status_code == 200
+            assert (
+                send(
+                    ingest, game, [event(name="alive", params={}, client_ts=late.isoformat())]
+                ).status_code
+                == 200
+            )
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    "avn_analytics.storage.timestamp", lambda value=None: timestamp(value or old)
+                )
+                assert (
+                    send(
+                        ingest, game, [event(name="retired", params={}, client_ts=now.isoformat())]
+                    ).status_code
+                    == 200
+                )
         storage = admin.app.state.storage
-        assert game_setup.data_health(storage, game["id"])["event_names_gone_quiet"] == []
-        old = (datetime.now(UTC) - timedelta(days=6)).isoformat(timespec="microseconds")
-        with storage.connect(storage.game_path(game["id"])) as connection:
-            connection.execute("UPDATE events SET server_ts=? WHERE name='retired'", (old,))
-            late = (datetime.now(UTC) - timedelta(hours=3)).isoformat(timespec="microseconds")
-            connection.execute("UPDATE events SET client_ts=? WHERE name='alive'", (late,))
-        data = game_setup.data_health(storage, game["id"])
+        data = ch_game_setup.data_health(storage.clickhouse, storage, game["id"])
         assert data["available"] is True
         assert data["event_names_gone_quiet"] == ["retired"]
         assert data["hours_since_newest_event"] < 1
@@ -109,7 +120,9 @@ def test_data_health_of_a_game_that_never_received_anything(tmp_path):
     settings = Settings(data_dir=tmp_path / "data", admin_token=TOKEN)
     with TestClient(create_app(settings, admin=True)) as admin:
         game = register(admin)
-        data = game_setup.data_health(admin.app.state.storage, game["id"])
+        data = ch_game_setup.data_health(
+            admin.app.state.storage.clickhouse, admin.app.state.storage, game["id"]
+        )
         assert data["available"] is False and "not received" in data["note"]
 
 
@@ -123,7 +136,9 @@ def test_guide_has_topics_and_a_tool_map():
 
 def test_two_versions_side_by_side(game):
     _, game, storage = game
-    data = compare.versions(storage, game["id"], START, END, Filters().model_dump(), "1.0", "2.0")
+    data = ch_compare.versions(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump(), "1.0", "2.0"
+    )
     rows = {row["metric"]: row for row in data["rows"]}
     assert rows["players"]["1.0"] == 2 and rows["players"]["2.0"] == 1
     assert rows["players"]["change"] == -1 and rows["players"]["change_percent"] == -50.0
@@ -138,11 +153,15 @@ def test_two_versions_side_by_side(game):
     for key in ("arpdau", "ads_load_success_rate", "problem_exit_rate"):
         assert rows[key]["1.0"] is None and "change" not in rows[key]
     assert set(data["retention"]) == {"1.0", "2.0"}
-    nobody = compare.versions(storage, game["id"], START, END, Filters().model_dump(), "1.0", "9.9")
+    nobody = ch_compare.versions(
+        storage.clickhouse, storage, game["id"], START, END, Filters().model_dump(), "1.0", "9.9"
+    )
     assert "No players on 9.9" in nobody["note"]
     for bad in (("1.0", "1.0"), ("", "2.0")):
         with pytest.raises(ValueError, match="two different"):
-            compare.versions(storage, game["id"], START, END, Filters().model_dump(), *bad)
+            ch_compare.versions(
+                storage.clickhouse, storage, game["id"], START, END, Filters().model_dump(), *bad
+            )
 
 
 def test_agents_use_the_extra_tools_through_a_key(game):

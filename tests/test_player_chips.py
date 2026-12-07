@@ -3,12 +3,13 @@
 import json
 
 import pytest
+from stores import make_storage
 from test_backend import AUTH, register
 from test_player_groups import backend as backend
 from test_player_groups import record, seed, sequence
 
-from avn_analytics import player_chips, segments
-from avn_analytics.insights import FACTS
+from avn_analytics import player_chips
+from avn_analytics.ch.filters import Binder, segment_sql
 
 DAYS = {"start": "2026-10-04", "end": "2026-10-05"}
 
@@ -134,24 +135,25 @@ def test_cost_memberships_are_not_truncated_or_limited_by_sql_variables(tmp_path
     # The resolver previously silently discarded everyone after player 20,000.
     values = {f"p{i}": {"cost": 1, "paid_back": 100} for i in range(25_001)}
     monkeypatch.setattr(player_chips, "_cost_values", lambda *_: values)
-    from avn_analytics.config import Settings
     from avn_analytics.models import GameCreate
-    from avn_analytics.storage import Storage
 
-    storage = Storage(Settings(data_dir=tmp_path))
+    storage = make_storage(tmp_path)
     storage.initialize()
     game = storage.register_game(
         GameCreate(name="Synthetic", bundle_id="com.example.synthetic", platform="android")
     )
     found = player_chips.resolve_costs(
-        storage, game["id"], [{"cost": "paid_back", "min": 100, "max": None}]
+        storage,
+        game["id"],
+        [{"cost": "paid_back", "min": 100, "max": None}],
+        members=lambda _: [],
+        cost_values=lambda: values,
     )
     assert len(found[0]["players"]) == 25_001
-    sql, args = segments.clause(found[0], FACTS)
-    assert len(args) == 1
-    with storage.connect(storage.game_path(game["id"])) as connection:
-        assert connection.execute("SELECT count(*) FROM json_each(?)", args).fetchone()[0] == 25_001
-    assert "json_each" in sql
+    binder = Binder()
+    sql = segment_sql(binder, game["id"], found[0])
+    assert len(next(value for value in binder.values.values() if isinstance(value, list))) == 25_001
+    assert " IN " in sql
 
 
 @pytest.mark.parametrize(

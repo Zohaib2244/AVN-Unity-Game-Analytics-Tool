@@ -107,15 +107,15 @@ def test_adding_saved_highlights_to_an_existing_game_preserves_events(backend):
     game = register(admin)
     storage = admin.app.state.storage
     storage.ingest(game["id"], Batch.model_validate({"events": [event()]}))
-    with storage.connect(storage.game_path(game["id"])) as connection:
-        before = [tuple(row) for row in connection.execute("SELECT * FROM events")]
-        connection.execute("DROP TABLE highlight_rules")  # simulate a game from the old schema
+    before = storage.clickhouse.read("SELECT raw FROM events FINAL ORDER BY event_id").result_rows
     with TestClient(create_app(settings, admin=True, access_keys={})) as upgraded:
         path = f"/v1/games/{game['id']}/insights/highlights"
         assert upgraded.get(path, headers=AUTH).json() == []
         assert upgraded.post(path, headers=AUTH, json=rule()).status_code == 201
-        with storage.connect(storage.game_path(game["id"])) as connection:
-            assert [tuple(row) for row in connection.execute("SELECT * FROM events")] == before
+        assert (
+            storage.clickhouse.read("SELECT raw FROM events FINAL ORDER BY event_id").result_rows
+            == before
+        )
 
 
 def test_saved_highlights_require_access_to_the_game(team):

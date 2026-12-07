@@ -7,7 +7,6 @@ explained in docs/clickhouse/DIFFERENCES.md.
 """
 
 import hashlib
-import json
 from datetime import timedelta
 from uuid import uuid4
 
@@ -16,7 +15,7 @@ from golden import golden
 from stores import COLUMNS, FILTERS, HIDE_TEST, event_row, ranges
 from synthetic import ANCHOR
 
-from avn_analytics import conditions, insights, player_chips, segments
+from avn_analytics import conditions, player_chips, segments
 from avn_analytics.ch import filters
 from avn_analytics.models import EventConditionGroup, timestamp
 
