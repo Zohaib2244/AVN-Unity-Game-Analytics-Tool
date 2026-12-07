@@ -1,16 +1,18 @@
 """The export ZIP contract, generated natively by ClickHouse, on synthetic games."""
 
 import gzip
+import hashlib
 import io
 import json
 import zipfile
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pyarrow.parquet as pq
 import pytest
 from ch_pages import AUTH, both_apps
 from fastapi import HTTPException
+from golden import golden
 
 from avn_analytics import exports
 
@@ -27,22 +29,58 @@ def unpack(path):
     return rows, manifest, table, documents
 
 
+def _plain(value):
+    """A value as == compares it: times in UTC, whole floats as integers."""
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_plain(item) for item in value]
+    if isinstance(value, datetime):
+        return (value if value.tzinfo else value.replace(tzinfo=UTC)).astimezone(UTC).isoformat()
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
+
+
+def _digest(value):
+    text = json.dumps(_plain(value), sort_keys=True, default=str)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def fingerprint(unpacked):
+    """What an export ZIP holds, compactly: the JSONL rows, the manifest (without the export time
+    and byte count), the documents, and the Parquet columns, types and values. Native Parquet
+    writes JSON without whitespace, so its parameter objects are compared decoded."""
+    rows, manifest, table, documents = unpacked
+    manifest = {k: v for k, v in manifest.items() if k not in ("exported_at", "uncompressed_bytes")}
+    values = [{**row, "params_json": json.loads(row["params_json"])} for row in table.to_pylist()]
+    return {
+        "rows": len(rows),
+        "rows_sha256": _digest(rows),
+        "manifest": manifest,
+        "documents": {name: hashlib.sha256(text).hexdigest() for name, text in documents.items()},
+        "columns": table.column_names,
+        "types": [str(field.type) for field in table.schema],
+        "values_sha256": _digest(values),
+    }
+
+
 def compare(expected, actual):
-    assert actual[0] == expected[0]
-    for key in ("exported_at", "uncompressed_bytes"):
-        expected[1].pop(key)
-        actual[1].pop(key)
-    assert actual[1] == expected[1]
-    assert actual[3] == expected[3]
-    assert actual[2].column_names == expected[2].column_names
+    """`expected` is a recorded fingerprint (tests/golden), `actual` an unpacked ZIP. The game's
+    workspace ID is made anew for every test run, so it is left out."""
+    assert _settled(fingerprint(actual)) == _settled(expected)
 
-    # Native Parquet writes JSON without whitespace; the parameter object is unchanged.
-    def values(table):
-        return [{**row, "params_json": json.loads(row["params_json"])} for row in table.to_pylist()]
 
-    assert values(actual[2]) == values(expected[2])
-    for a, b in zip(actual[2].schema, expected[2].schema, strict=True):
-        assert a.type == b.type
+def _settled(found):
+    game = {key: value for key, value in found["manifest"]["game"].items() if key != "workspace_id"}
+    return {**found, "manifest": {**found["manifest"], "game": game}}
+
+
+def _old(path):
+    try:
+        return fingerprint(unpack(path))
+    finally:
+        path.unlink()
 
 
 @pytest.mark.parametrize("basis", ["client_ts", "server_ts"])
@@ -53,14 +91,13 @@ def test_export_matches(ch_games, monkeypatch, basis, filters):
     storage = ch_games.storage
     game = ch_games.sdk
     args = (game, "custom", date(2026, 1, 1), basis, date(2027, 1, 1), filters)
-    old = exports.build_export(storage, *args)
+    old = golden(lambda: _old(exports.build_export(storage, *args)))
     monkeypatch.setattr(storage, "settings", replace(storage.settings, reads="clickhouse"))
     monkeypatch.setattr(storage, "clickhouse", ch_games.clickhouse)
     new = exports.build_export(storage, *args)
     try:
-        compare(unpack(old), unpack(new))
+        compare(old, unpack(new))
     finally:
-        old.unlink()
         new.unlink()
 
 
@@ -79,28 +116,26 @@ def test_export_matches(ch_games, monkeypatch, basis, filters):
 def test_mapped_game_export_matches(ch_games, monkeypatch, basis, chosen):
     storage = ch_games.storage
     args = (ch_games.parity, "custom", date(2026, 1, 1), basis, date(2027, 1, 1), chosen)
-    old = exports.build_export(storage, *args)
+    old = golden(lambda: _old(exports.build_export(storage, *args)))
     monkeypatch.setattr(storage, "settings", replace(storage.settings, reads="clickhouse"))
     monkeypatch.setattr(storage, "clickhouse", ch_games.clickhouse)
     new = exports.build_export(storage, *args)
     try:
-        compare(unpack(old), unpack(new))
+        compare(old, unpack(new))
     finally:
-        old.unlink()
         new.unlink()
 
 
 def test_empty_export(ch_games, monkeypatch):
     storage = ch_games.storage
     args = (ch_games.sdk, "day", date(2020, 1, 1), "client_ts")
-    old = exports.build_export(storage, *args)
+    old = golden(lambda: _old(exports.build_export(storage, *args)))
     monkeypatch.setattr(storage, "settings", replace(storage.settings, reads="clickhouse"))
     monkeypatch.setattr(storage, "clickhouse", ch_games.clickhouse)
     new = exports.build_export(storage, *args)
     try:
-        compare(unpack(old), unpack(new))
+        compare(old, unpack(new))
     finally:
-        old.unlink()
         new.unlink()
 
 
@@ -130,8 +165,9 @@ def test_route_selects_clickhouse(ch_games):
             for client in clients
         ]
         assert all(answer.status_code == 200 for answer in answers)
-        assert unpack(io.BytesIO(answers[0].content))[1]["event_count"] > 0
-        compare(*(unpack(io.BytesIO(answer.content)) for answer in answers))
+        expected = golden(lambda: fingerprint(unpack(io.BytesIO(answers[0].content))))
+        assert expected["manifest"]["event_count"] > 0
+        compare(expected, unpack(io.BytesIO(answers[1].content)))
 
 
 def test_clickhouse_records_need_no_sqlite(clickhouse, clickhouse_settings, tmp_path, monkeypatch):
@@ -158,7 +194,7 @@ def test_clickhouse_records_need_no_sqlite(clickhouse, clickhouse_settings, tmp_
     )
     load_game(clickhouse, storage, game)
     args = (game, "day", date(2026, 10, 1), "client_ts")
-    old = exports.build_export(storage, *args)
+    old = _old(exports.build_export(storage, *args))
     copy_records(tmp_path, clickhouse)
     settings = replace(
         clickhouse_settings,
@@ -175,9 +211,8 @@ def test_clickhouse_records_need_no_sqlite(clickhouse, clickhouse_settings, tmp_
     monkeypatch.setattr(moved, "connect", no_sqlite)
     new = exports.build_export(moved, *args)
     try:
-        compare(unpack(old), unpack(new))
+        compare(old, unpack(new))
     finally:
-        old.unlink()
         new.unlink()
 
 

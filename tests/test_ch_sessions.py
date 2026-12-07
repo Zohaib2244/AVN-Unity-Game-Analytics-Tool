@@ -1,9 +1,10 @@
 """ch/sessions.py works out every session exactly as session_state / session_report do."""
 
-from datetime import timedelta
+from datetime import UTC, timedelta
 
 import pytest
 from ch_load import load_game
+from golden import golden
 from parity import FILTERS, HIDE_TEST, ranges
 from synthetic import ANCHOR
 
@@ -186,7 +187,9 @@ CASES = list(_cases())
 )
 def test_every_session_matches_session_state(ch_games, games, game, window, start, end, label, now):
     chosen = FILTERS[label]
-    expected = _sqlite_sessions(ch_games.storage, games[game], start, end, chosen, now)
+    expected = golden(
+        lambda: _sqlite_sessions(ch_games.storage, games[game], start, end, chosen, now)
+    )
     actual = {
         row.pop("session_id"): row
         for row in sessions.summaries(ch_games.clickhouse, games[game], start, end, chosen, now)
@@ -197,6 +200,13 @@ def test_every_session_matches_session_state(ch_games, games, game, window, star
         assert actual[key] == item, key
 
 
+def _sqlite_playtime(storage, game_id, start, end, chosen):
+    with storage.connect(storage.game_path(game_id)) as connection:
+        return session_report.playtime(
+            connection, insights.LEGACY, start, end, chosen, storage.settings
+        )
+
+
 @pytest.mark.parametrize(
     ("game", "window", "start", "end", "label"),
     CASES,
@@ -205,10 +215,7 @@ def test_every_session_matches_session_state(ch_games, games, game, window, star
 def test_playtime_matches(ch_games, games, game, window, start, end, label):
     chosen = FILTERS[label]
     storage = ch_games.storage
-    with storage.connect(storage.game_path(games[game])) as connection:
-        expected = session_report.playtime(
-            connection, insights.LEGACY, start, end, chosen, storage.settings
-        )
+    expected = golden(lambda: _sqlite_playtime(storage, games[game], start, end, chosen))
     assert sessions.playtime(ch_games.clickhouse, games[game], start, end, chosen, NOW) == expected
 
 
@@ -223,7 +230,9 @@ REPORT_ONLY_SQLITE = ("delivery", "quality", "ingest_counts_available")
 def test_report_matches(ch_games, games, monkeypatch, game, window, start, end, label, offset):
     chosen = FILTERS[label]
     monkeypatch.setattr(session_state, "clock", lambda: NOW)
-    expected = session_report.report(ch_games.storage, games[game], start, end, chosen, offset)
+    expected = golden(
+        lambda: session_report.report(ch_games.storage, games[game], start, end, chosen, offset)
+    )
     for key in REPORT_ONLY_SQLITE:
         expected.pop(key)
     actual = sessions.report(ch_games.clickhouse, games[game], start, end, chosen, offset, NOW)
@@ -231,9 +240,13 @@ def test_report_matches(ch_games, games, monkeypatch, game, window, start, end, 
 
 
 def test_crafted_sessions_cover_every_outcome(ch_games, games):
-    """Idleness is judged on the server's clock (receipt times are when the test ingested)."""
+    """Idleness is judged on the server's clock (against the crafted batches' receipt times)."""
     start, end = timestamp(ANCHOR - timedelta(days=2)), timestamp(ANCHOR + timedelta(days=1))
-    received = session_state.clock()
+    received = ch_games.clickhouse.read(
+        "SELECT max(server_time) FROM events WHERE game_id = {game:UUID}",
+        {"game": games["crafted"]},
+    ).result_rows[0][0]
+    received = received.replace(tzinfo=UTC) if received.tzinfo is None else received
 
     def found(now):
         return sessions.summaries(ch_games.clickhouse, games["crafted"], start, end, HIDE_TEST, now)

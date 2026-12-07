@@ -10,6 +10,7 @@ from collections import defaultdict
 from datetime import date
 
 import pytest
+from golden import golden
 
 from avn_analytics import player_lifetime
 from avn_analytics.ch import filters, players
@@ -40,8 +41,7 @@ def _sqlite(storage, game_id, sql):
         return [dict(row) for row in connection.execute(sql)]
 
 
-def test_lifetime_summary_matches_the_kept_rows(ch_games, game):
-    storage = ch_games.storage
+def _kept_summary(storage, game):
     ids = {
         row["id"]: row["event_id"]
         for row in _sqlite(storage, game, "SELECT id, event_id FROM analytics_facts")
@@ -71,6 +71,11 @@ def test_lifetime_summary_matches_the_kept_rows(ch_games, game):
             "iap_clicked": row["iap_clicked"],
             "ad_shows": row["ad_shows"],
         }
+    return expected
+
+
+def test_lifetime_summary_matches_the_kept_rows(ch_games, game):
+    expected = golden(lambda: _kept_summary(ch_games.storage, game))
     b = filters.Binder()
     actual = {}
     for row in ch_games.clickhouse.read(players.summary_sql(b, game), b.values).result_rows:
@@ -109,7 +114,7 @@ def test_summary_of_some_players(ch_games, game):
     assert sorted(found) == everyone[:3]
 
 
-def test_day_rows_match_the_kept_rows(ch_games, game):
+def _kept_days(storage, game):
     expected = defaultdict(
         lambda: {
             "first_time": None,
@@ -124,7 +129,7 @@ def test_day_rows_match_the_kept_rows(ch_games, game):
             "ad_shows": 0,
         }
     )
-    for row in _sqlite(ch_games.storage, game, "SELECT * FROM player_days"):
+    for row in _sqlite(storage, game, "SELECT * FROM player_days"):
         key = (
             row["player"],
             date.fromordinal(row["day"] + player_lifetime.ORDINAL_EPOCH),
@@ -148,6 +153,11 @@ def test_day_rows_match_the_kept_rows(ch_games, game):
     for item in expected.values():
         for name in ("ad_revenue", "banner_revenue"):
             item[name] = money(item[name])
+    return dict(expected)
+
+
+def test_day_rows_match_the_kept_rows(ch_games, game):
+    expected = golden(lambda: _kept_days(ch_games.storage, game))
     b = filters.Binder()
     actual = {}
     for row in ch_games.clickhouse.read(players.days_sql(b, game), b.values).result_rows:
@@ -164,10 +174,12 @@ def test_day_rows_match_the_kept_rows(ch_games, game):
 
 
 def test_values_match_the_kept_rows(ch_games, game):
-    expected = {
-        (row["player"], row["src"], row["state"], row["param"], row["value"])
-        for row in _sqlite(ch_games.storage, game, "SELECT * FROM player_values")
-    }
+    expected = golden(
+        lambda: {
+            (row["player"], row["src"], row["state"], row["param"], row["value"])
+            for row in _sqlite(ch_games.storage, game, "SELECT * FROM player_values")
+        }
+    )
     b = filters.Binder()
     actual = set(ch_games.clickhouse.read(players.values_sql(b, game), b.values).result_rows)
     assert actual == expected
@@ -187,28 +199,11 @@ def test_first_open_cohort_matches(ch_games, game, chosen):
 
     from synthetic import ANCHOR
 
-    from avn_analytics import insights, player_reads
     from avn_analytics.models import timestamp
 
     storage = ch_games.storage
     start, end = timestamp(ANCHOR - timedelta(days=30)), timestamp(ANCHOR + timedelta(days=1))
-    with storage.connect(storage.game_path(game)) as connection:
-        source = insights.read_source(storage, connection)
-        with player_lifetime.reading(connection, storage.settings) as view:
-            assert view is not None
-            assert player_reads.first_open_cohort(
-                connection, view, source, start, end, chosen, None
-            )
-            expected = {
-                row["pid"]: (
-                    row["cday"],
-                    row["first_us"],
-                    row["country"],
-                    row["platform"],
-                    row["app_version"],
-                )
-                for row in connection.execute("SELECT * FROM temp.cohort_base")
-            }
+    expected = golden(lambda: _kept_cohort(storage, game, start, end, chosen))
     b = filters.Binder()
     rows = ch_games.clickhouse.read(
         players.first_open_cohort_sql(b, game, start, end, chosen), b.values
@@ -219,3 +214,25 @@ def test_first_open_cohort_matches(ch_games, game, chosen):
     }
     assert expected
     assert actual == expected
+
+
+def _kept_cohort(storage, game, start, end, chosen):
+    from avn_analytics import insights, player_reads
+
+    with storage.connect(storage.game_path(game)) as connection:
+        source = insights.read_source(storage, connection)
+        with player_lifetime.reading(connection, storage.settings) as view:
+            assert view is not None
+            assert player_reads.first_open_cohort(
+                connection, view, source, start, end, chosen, None
+            )
+            return {
+                row["pid"]: (
+                    row["cday"],
+                    row["first_us"],
+                    row["country"],
+                    row["platform"],
+                    row["app_version"],
+                )
+                for row in connection.execute("SELECT * FROM temp.cohort_base")
+            }

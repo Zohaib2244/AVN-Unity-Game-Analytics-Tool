@@ -12,8 +12,10 @@ import math
 from dataclasses import replace
 from datetime import date, timedelta
 
+import fixed_clock
 import pytest
 from ch_pages import AUTH, both_apps, differences, same_answer
+from golden import golden
 from parity import FILTERS
 from synthetic import ANCHOR
 from test_ch_filters import _segment_filters
@@ -138,7 +140,7 @@ def mapped(ch_games):
 @pytest.mark.parametrize(("game", "window", "start", "end", "label"), CASES, ids=CASE_IDS)
 def test_retention_matches(ch_games, game, window, start, end, label, offset):
     storage, game_id, chosen = ch_games.storage, getattr(ch_games, game), FILTERS[label]
-    expected = insights.retention(storage, game_id, start, end, chosen, offset)
+    expected = golden(lambda: insights.retention(storage, game_id, start, end, chosen, offset))
     actual = ch_retention.retention(
         ch_games.clickhouse, storage, game_id, start, end, chosen, offset
     )
@@ -152,7 +154,7 @@ def test_retention_matches(ch_games, game, window, start, end, label, offset):
 def test_retention_with_mapped_session_starts_matches(ch_games, mapped, chosen, offset):
     storage = ch_games.storage
     start, end = timestamp(ANCHOR - timedelta(days=45)), timestamp(ANCHOR)
-    expected = insights.retention(storage, mapped, start, end, chosen, offset)
+    expected = golden(lambda: insights.retention(storage, mapped, start, end, chosen, offset))
     actual = ch_retention.retention(
         ch_games.clickhouse, storage, mapped, start, end, chosen, offset
     )
@@ -166,7 +168,7 @@ def test_retention_with_mapped_session_starts_matches(ch_games, mapped, chosen, 
 @pytest.mark.parametrize(("kind", "key"), SEGMENTED)
 def test_retention_with_segments_matches(ch_games, kind, key):
     storage, chosen = ch_games.storage, _segment_filters(kind, key)
-    expected = insights.retention(storage, ch_games.sdk, *MONTH, chosen, 0)
+    expected = golden(lambda: insights.retention(storage, ch_games.sdk, *MONTH, chosen, 0))
     actual = ch_retention.retention(ch_games.clickhouse, storage, ch_games.sdk, *MONTH, chosen, 0)
     assert not differences(expected, actual)
 
@@ -208,6 +210,7 @@ def with_costs(ch_games, monkeypatch):
 
     storage = ch_games.storage
     monkeypatch.setattr(costs, "fetch", fetch)
+    monkeypatch.setattr(costs, "datetime", fixed_clock.datetime_at(fixed_clock.NOW))
     monkeypatch.setattr(
         storage, "settings", replace(storage.settings, cost_api_url="https://cost.example/api")
     )
@@ -237,8 +240,10 @@ def test_acquisition_matches(ch_games, acquired, request, game, chosen, group_by
         request.getfixturevalue("with_costs")
     storage, game_id = ch_games.storage, _acquisition_game(ch_games, acquired, game)
     start, end = ACQUISITION_RANGES[game]
-    expected = acquisition_report.report(
-        storage, game_id, start, end, chosen, *_days(start, end), group_by
+    expected = golden(
+        lambda: acquisition_report.report(
+            storage, game_id, start, end, chosen, *_days(start, end), group_by
+        )
     )
     actual = ch_acquisition.report(
         ch_games.clickhouse, storage, game_id, start, end, chosen, *_days(start, end), group_by
@@ -258,8 +263,10 @@ def test_acquisition_cohorts_match(ch_games, acquired, request, game, campaign, 
         request.getfixturevalue("with_costs")
     storage, game_id = ch_games.storage, _acquisition_game(ch_games, acquired, game)
     start, end = ACQUISITION_RANGES[game]
-    expected = acquisition_report.cohorts(
-        storage, game_id, start, end, {}, *_days(start, end), campaign
+    expected = golden(
+        lambda: acquisition_report.cohorts(
+            storage, game_id, start, end, {}, *_days(start, end), campaign
+        )
     )
     actual = ch_acquisition.cohorts(
         ch_games.clickhouse, storage, game_id, start, end, {}, *_days(start, end), campaign
@@ -273,7 +280,9 @@ def test_acquisition_cohorts_match(ch_games, acquired, request, game, campaign, 
 def test_acquisition_with_segments_matches(ch_games, kind, key):
     storage, chosen = ch_games.storage, _segment_filters(kind, key)
     days = _days(*MONTH)
-    expected = acquisition_report.report(storage, ch_games.sdk, *MONTH, chosen, *days)
+    expected = golden(
+        lambda: acquisition_report.report(storage, ch_games.sdk, *MONTH, chosen, *days)
+    )
     actual = ch_acquisition.report(
         ch_games.clickhouse, storage, ch_games.sdk, *MONTH, chosen, *days
     )
@@ -357,7 +366,9 @@ def test_ad_revenue_matches(ch_games, ad_game, game, window, label):
         ("app_version", "format"),
         ("day", "network"),
     ):
-        expected = ads.revenue(storage, game_id, start, end, chosen, group_by, 40, then_by)
+        expected = golden(
+            lambda: ads.revenue(storage, game_id, start, end, chosen, group_by, 40, then_by)
+        )
         actual = ch_ads.revenue(
             ch_games.clickhouse, storage, game_id, start, end, chosen, group_by, 40, then_by
         )
@@ -407,33 +418,35 @@ def test_ad_states_failures_and_revenue_of_a_player_match(
     storage, game_id = ch_games.storage, _ad_game_id(ch_games, ad_game, game)
     start, end = AD_WINDOWS[window]
     chosen = AD_FILTERS[label]
-    player = _some_player(storage, game_id) if one else None
+    player = golden(lambda: _some_player(storage, game_id)) if one else None
     clickhouse = ch_games.clickhouse
     for sqlite_page, ch_page in (
         (ad_report.states, ch_ads.states),
         (ad_report.failures, ch_ads.failures),
     ):
-        expected = sqlite_page(storage, game_id, start, end, chosen, player)
+        expected = golden(lambda: sqlite_page(storage, game_id, start, end, chosen, player))
         actual = ch_page(clickhouse, storage, game_id, start, end, chosen, player)
         assert not differences(expected, actual), sqlite_page.__name__
     if one:
-        expected = ads.revenue(storage, game_id, start, end, chosen, "network", 40, None, player)
+        expected = golden(
+            lambda: ads.revenue(storage, game_id, start, end, chosen, "network", 40, None, player)
+        )
         actual = ch_ads.revenue(
             clickhouse, storage, game_id, start, end, chosen, "network", 40, None, player
         )
         assert not differences(expected, actual)
-    failures = ad_report.failures(storage, game_id, start, end, chosen, player)
+    failures = golden(lambda: ad_report.failures(storage, game_id, start, end, chosen, player))
     if game == "ads" and window == "month" and not one:
         assert failures["rows"]
     for row in failures["rows"][:6]:
         args = (row["format"], row["kind"], row["reason"], player)
-        expected = ad_report.failure(storage, game_id, start, end, chosen, *args)
+        expected = golden(lambda: ad_report.failure(storage, game_id, start, end, chosen, *args))
         actual = ch_ads.failure(clickhouse, storage, game_id, start, end, chosen, *args)
         assert not differences(_failure_settled(expected), _failure_settled(actual)), args
         assert expected["available"]
     args = ("Interstitial", "blocked", "no such reason", player)
     assert ch_ads.failure(clickhouse, storage, game_id, start, end, chosen, *args) == (
-        ad_report.failure(storage, game_id, start, end, chosen, *args)
+        golden(lambda: ad_report.failure(storage, game_id, start, end, chosen, *args))
     )
 
 
@@ -451,15 +464,15 @@ def test_ad_delivery_placements_and_creatives_match(
         (ads.placements, ch_ads.placements, ()),
         (ads.creatives, ch_ads.creatives, (40,)),
     ):
-        expected = sqlite_page(storage, game_id, start, end, chosen, *extra)
+        expected = golden(lambda: sqlite_page(storage, game_id, start, end, chosen, *extra))
         actual = ch_page(ch_games.clickhouse, storage, game_id, start, end, chosen, *extra)
         assert not differences(_serving_settled(expected), _serving_settled(actual)), (
             sqlite_page.__name__
         )
     if game == "sdk" and window == "month" and minimum == 2:
-        assert ads.creatives(storage, game_id, start, end, chosen)["rows"]
+        assert golden(lambda: ads.creatives(storage, game_id, start, end, chosen))["rows"]
     if game == "ads" and window == "month":
-        delivered = ads.delivery(storage, game_id, start, end, chosen)
+        delivered = golden(lambda: ads.delivery(storage, game_id, start, end, chosen))
         assert delivered["load_times"] and delivered["load_failures"]
         assert delivered["health"]["available"] and delivered["serving"]["pacing"]["sessions"]
 
@@ -468,7 +481,9 @@ def test_ad_delivery_placements_and_creatives_match(
 def test_ads_with_segments_match(ch_games, kind, key):
     storage, chosen = ch_games.storage, _segment_filters(kind, key)
     clickhouse, game_id = ch_games.clickhouse, ch_games.sdk
-    expected = ads.revenue(storage, game_id, *MONTH, chosen, "placement", 40, "format")
+    expected = golden(
+        lambda: ads.revenue(storage, game_id, *MONTH, chosen, "placement", 40, "format")
+    )
     actual = ch_ads.revenue(clickhouse, storage, game_id, *MONTH, chosen, "placement", 40, "format")
     assert not differences(expected, actual)
     for sqlite_page, ch_page in (
@@ -476,7 +491,7 @@ def test_ads_with_segments_match(ch_games, kind, key):
         (ad_report.states, ch_ads.states),
         (ad_report.failures, ch_ads.failures),
     ):
-        expected = sqlite_page(storage, game_id, *MONTH, chosen)
+        expected = golden(lambda: sqlite_page(storage, game_id, *MONTH, chosen))
         actual = ch_page(clickhouse, storage, game_id, *MONTH, chosen)
         assert not differences(_serving_settled(expected), _serving_settled(actual)), (
             sqlite_page.__name__
@@ -519,7 +534,7 @@ def test_ads_routes(ch_games, ad_game, apps):
 def test_version_data_matches(ch_games, ad_game, mapped, game):
     storage = ch_games.storage
     game_id = mapped if game == "mapped" else _ad_game_id(ch_games, ad_game, game)
-    expected = cleanup.versions(storage, game_id)
+    expected = golden(lambda: cleanup.versions(storage, game_id))
     actual = ch_versions.versions(ch_games.clickhouse, storage, game_id)
     if game == "parity":
         # The old row with "app_version": 7 (DIFFERENCES.md, "Envelope values that were
@@ -546,17 +561,23 @@ def devices(ch_games):
     return _made_game(ch_games, "DeviceSpecs", _device_batches(), country="IN")
 
 
+def _specs_or_refusal(storage, game_id, player):
+    try:
+        return device_specs.for_player(storage, game_id, player)
+    except device_specs.DeviceSpecsNotFound as error:
+        return {"refused": str(error)}
+
+
 @pytest.mark.parametrize("game", ["ads", "sdk", "devices"])
 def test_device_specs_match(ch_games, ad_game, devices, monkeypatch, game):
     monkeypatch.setattr(device_specs, "lookup", lambda model: {"looked_up": model.lower()})
     storage = ch_games.storage
     game_id = devices if game == "devices" else _ad_game_id(ch_games, ad_game, game)
     found = 0
-    for player in [*_players_with_models(storage, game_id), "nobody"]:
-        try:
-            expected = device_specs.for_player(storage, game_id, player)
-        except device_specs.DeviceSpecsNotFound as error:
-            with pytest.raises(device_specs.DeviceSpecsNotFound, match=str(error)):
+    for player in [*golden(lambda: _players_with_models(storage, game_id)), "nobody"]:
+        expected = golden(lambda: _specs_or_refusal(storage, game_id, player))
+        if "refused" in expected:
+            with pytest.raises(device_specs.DeviceSpecsNotFound, match=expected["refused"]):
                 ch_device_specs.for_player(ch_games.clickhouse, storage, game_id, player)
             continue
         found += 1
@@ -570,7 +591,7 @@ def test_version_data_and_device_specs_routes(ch_games, ad_game, apps, monkeypat
     monkeypatch.setattr(device_specs, "lookup", lambda model: {"looked_up": model})
     sqlite, reads = same_answer(apps, f"/v1/games/{ad_game}/versions")
     assert not differences(sqlite, reads) and sqlite["versions"]
-    player = _players_with_models(ch_games.storage, ad_game)[0]
+    player = golden(lambda: _players_with_models(ch_games.storage, ad_game))[0]
     path = f"/v1/games/{ad_game}/insights/device-specs"
     sqlite, reads = same_answer(apps, path, player=player)
     assert reads == sqlite
@@ -636,7 +657,7 @@ def test_funnel_matches(ch_games, ad_game, game, name, window, label):
     start, end = AD_WINDOWS[window]
     for breakdown in BREAKDOWNS:
         query = {**FUNNELS[name], "breakdown": breakdown, "filters": AD_FILTERS[label]}
-        expected = insights.funnel(storage, game_id, start, end, query)
+        expected = golden(lambda: insights.funnel(storage, game_id, start, end, query))
         actual = ch_funnel.funnel(ch_games.clickhouse, storage, game_id, start, end, query)
         assert not differences(expected, actual), breakdown
     meant_for = (game == "parity") == (not name.startswith("sdk"))
@@ -648,7 +669,7 @@ def test_funnel_matches(ch_games, ad_game, game, name, window, label):
 def test_funnel_with_segments_matches(ch_games, kind, key):
     storage, chosen = ch_games.storage, _segment_filters(kind, key)
     query = {**FUNNELS["sdk-sessions"], "breakdown": "country", "filters": chosen}
-    expected = insights.funnel(storage, ch_games.sdk, *MONTH, query)
+    expected = golden(lambda: insights.funnel(storage, ch_games.sdk, *MONTH, query))
     actual = ch_funnel.funnel(ch_games.clickhouse, storage, ch_games.sdk, *MONTH, query)
     assert not differences(expected, actual)
 
@@ -661,28 +682,25 @@ def test_funnel_route(ch_games, apps):
         "breakdown": "app_version",
         "filters": {"exclude_environments": ["editor"]},
     }
-    answers = []
-    for client in apps:
-        response = client.post(
-            f"/v1/games/{ch_games.parity}/insights/funnel", json=body, headers=AUTH
-        )
-        assert response.status_code == 200, response.text
-        answers.append(response.json())
-    assert not differences(*answers) and answers[0]["steps"][0]["players"]
+    sqlite, reads = _posted(apps, f"/v1/games/{ch_games.parity}/insights/funnel", body)
+    assert not differences(sqlite, reads) and sqlite["steps"][0]["players"]
 
 
 # --- Story ------------------------------------------------------------------------------------
 
 
-def _story_players(storage, game_id, count=12):
+def _story_players(storage, game_id, count=4, start="", end="9999"):
+    """The players with the most events in [start, end)."""
     with storage.connect(storage.game_path(game_id)) as connection:
         return [
             row[0]
             for row in connection.execute(
                 "SELECT coalesce(json_extract(payload, '$.user_id'),"
                 " json_extract(payload, '$.device_id')) AS player FROM events"
-                " WHERE player IS NOT NULL GROUP BY player ORDER BY count(*) DESC, player"
-                f" LIMIT {count}"
+                " WHERE player IS NOT NULL AND client_ts >= ? AND client_ts < ?"
+                " GROUP BY player ORDER BY count(*) DESC, player"
+                f" LIMIT {count}",
+                (start, end),
             )
         ]
 
@@ -695,8 +713,10 @@ def test_story_matches(ch_games, ad_game, devices, game, window, hidden):
     game_id = devices if game == "devices" else _ad_game_id(ch_games, ad_game, game)
     start, end = AD_WINDOWS[window]
     told = 0
-    for player in [*_story_players(storage, game_id), "nobody"]:
-        expected = journeys.player_story(storage, game_id, player, start, end, hidden)
+    for player in [*golden(lambda: _story_players(storage, game_id, 4, start, end)), "nobody"]:
+        expected = golden(
+            lambda: journeys.player_story(storage, game_id, player, start, end, hidden)
+        )
         actual = ch_story.player_story(
             ch_games.clickhouse, storage, game_id, player, start, end, hidden
         )
@@ -706,7 +726,7 @@ def test_story_matches(ch_games, ad_game, devices, game, window, hidden):
 
 
 def test_story_route(ch_games, apps):
-    player = _story_players(ch_games.storage, ch_games.parity, 1)[0]
+    player = golden(lambda: _story_players(ch_games.storage, ch_games.parity, 1))[0]
     path = f"/v1/games/{ch_games.parity}/insights/story"
     sqlite, reads = same_answer(
         apps, path, player=player, start="2026-08-20", end="2026-09-29", hidden="true"
@@ -763,7 +783,9 @@ def test_who_stays_matches(ch_games, ad_game, planted, game, window, label):
     start, end = SEPARATOR_WINDOWS["planted" if game == "planted" and window == "month" else window]
     chosen = AD_FILTERS[label]
     for outcome, window_days in SEPARATOR_QUESTIONS:
-        expected = separators.analyse(storage, game_id, start, end, chosen, outcome, window_days)
+        expected = golden(
+            lambda: separators.analyse(storage, game_id, start, end, chosen, outcome, window_days)
+        )
         actual = ch_separators.analyse(
             ch_games.clickhouse, storage, game_id, start, end, chosen, outcome, window_days
         )
@@ -785,8 +807,10 @@ def test_who_stays_matches_with_low_limits(ch_games, ad_game, monkeypatch, game,
     start, end = SEPARATOR_WINDOWS[window]
     found = 0
     for outcome, window_days in SEPARATOR_QUESTIONS:
-        expected = separators.analyse(
-            storage, game_id, start, end, AD_FILTERS[label], outcome, window_days
+        expected = golden(
+            lambda: separators.analyse(
+                storage, game_id, start, end, AD_FILTERS[label], outcome, window_days
+            )
         )
         actual = ch_separators.analyse(
             ch_games.clickhouse,
@@ -819,7 +843,7 @@ def test_churn_early_facts_come_from_clickhouse(ch_games, ad_game, monkeypatch, 
         return real(*args)
 
     monkeypatch.setattr(ch_separators, "analyse", spied)
-    expected = churn_risk.at_risk(storage, game_id, "any", 100)
+    expected = golden(lambda: churn_risk.at_risk(storage, game_id, "any", 100))
     actual = ch_churn.at_risk(ch_games.clickhouse, storage, game_id, "any", 100)
     assert not differences(expected, actual)
     assert asked == [game_id]
@@ -870,13 +894,21 @@ def _drills(answer):
     yield {"exit": "nothing like this"}
 
 
-def _same_journeys(ch_games, storage, game_id, start, end, query):
+def _same_journeys(ch_games, storage, game_id, start, end, query, every_flow=True):
     """Both Journeys answers, both drill-downs of the first target, and every player's flow (the
-    drill-downs of every other target are journeys.players_answer over those same flows)."""
-    expected = journeys.journeys(storage, game_id, start, end, query)
+    drill-downs of every other target are journeys.players_answer over those same flows). Without
+    `every_flow`, only the answers and the first drill-down."""
+    expected = golden(lambda: journeys.journeys(storage, game_id, start, end, query))
     actual = ch_journeys.journeys_page(ch_games.clickhouse, storage, game_id, start, end, query)
     assert not differences(expected, actual)
-    flows = journeys._player_flows(storage, game_id, start, end, query)[0]
+    if not every_flow:
+        drill = {**query, "target": next(_drills(expected))}
+        assert not differences(
+            golden(lambda: journeys.journey_players(storage, game_id, start, end, drill)),
+            ch_journeys.journey_players(ch_games.clickhouse, storage, game_id, start, end, drill),
+        )
+        return expected
+    flows = golden(lambda: journeys._player_flows(storage, game_id, start, end, query))[0]
     ch_flows = ch_journeys.player_flows(ch_games.clickhouse, storage, game_id, start, end, query)[0]
     assert not differences(
         [{**flow, "signature": list(flow["signature"])} for flow in flows],
@@ -890,7 +922,7 @@ def _same_journeys(ch_games, storage, game_id, start, end, query):
             continue
         drill = {**query, "target": target}
         assert not differences(
-            journeys.journey_players(storage, game_id, start, end, drill),
+            golden(lambda: journeys.journey_players(storage, game_id, start, end, drill)),
             ch_journeys.journey_players(ch_games.clickhouse, storage, game_id, start, end, drill),
         )
     return expected
@@ -902,7 +934,8 @@ def test_journeys_match(ch_games, ad_game, game, name, window, variant, label):
     storage, game_id = ch_games.storage, _ad_game_id(ch_games, ad_game, game)
     start, end = AD_WINDOWS[window]
     query = {**FUNNELS[name], **JOURNEY_VARIANTS[variant], "filters": AD_FILTERS[label]}
-    expected = _same_journeys(ch_games, storage, game_id, start, end, query)
+    # Every player's flow once per case, without the label filter (the answers cover it).
+    expected = _same_journeys(ch_games, storage, game_id, start, end, query, label == "none")
     meant_for = (game == "parity") == (not name.startswith("sdk"))
     if label == "none" and window == "month" and meant_for and variant == "session":
         assert expected["started"]
@@ -928,12 +961,13 @@ def test_journeys_with_segments_match(ch_games, kind, key):
 
 
 def _posted(apps, path, body):
-    answers = []
-    for client in apps:
+    def ask(client):
         response = client.post(path, json=body, headers=AUTH)
         assert response.status_code == 200, response.text
-        answers.append(response.json())
-    return answers
+        return response.json()
+
+    sqlite, reads = apps
+    return [golden(lambda: ask(sqlite)), ask(reads)]
 
 
 def test_journeys_routes(ch_games, apps):

@@ -41,6 +41,7 @@ select = ["E", "F", "I", "UP", "B"]
 "avn_analytics/nutbot_tools.py" = ["E501"]  # long tool descriptions
 "avn_analytics/nutbot_analysis.py" = ["E501"]
 "avn_analytics/nutbot_proposals.py" = ["E501"]  # long tool descriptions
+"tests/test_ch_*.py" = ["B023"]  # golden(lambda: ...) runs the lambda at once (recording only)
 "avn_analytics/nutbot_reports.py" = ["E501"]  # long tool descriptions
 "avn_analytics/nutbot_groups.py" = ["E501"]  # long tool descriptions
 "avn_analytics/nutbot_ads.py" = ["E501"]  # long tool descriptions

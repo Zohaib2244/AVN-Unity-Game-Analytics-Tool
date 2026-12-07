@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 
 from fastapi.testclient import TestClient
+from golden import golden
 
 from avn_analytics.api import create_app
 
@@ -34,12 +35,14 @@ def both_apps(ch_games):
 
 def same_answer(clients, path, **params):
     """GET path on both apps; both answers (asserting both succeeded)."""
-    answers = []
-    for client in clients:
+
+    def ask(client):
         response = client.get(path, params=params, headers=AUTH)
         assert response.status_code == 200, response.text
-        answers.append(response.json())
-    return answers
+        return response.json()
+
+    sqlite, reads = clients
+    return [golden(lambda: ask(sqlite)), ask(reads)]
 
 
 def differences(expected, actual, path=""):

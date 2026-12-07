@@ -14,6 +14,7 @@ from datetime import timedelta
 
 import pytest
 from ch_load import load_game
+from golden import golden
 from parity import FILTERS
 from synthetic import ANCHOR
 
@@ -237,10 +238,19 @@ def _facts(storage, game_id, sql="SELECT * FROM analytics_facts"):
 
 
 def _dictionaries(game, storage, game_id):
-    own = _definitions(storage, game_id)
+    own = golden(lambda: _definitions(storage, game_id))
     if game == "crafted":
         return {"own": own, "crafted": CRAFTED_DICTIONARY}
     return {"own": own, "crafted": {**own, **CRAFTED_DICTIONARY}}
+
+
+def _sqlite_moments(storage, game_id, definitions):
+    labeler = _Labeler(definitions)
+    expected = {}
+    for row in _facts(storage, game_id):
+        params = json.loads(row["params"]) if row["params"] else {}
+        expected[row["event_id"]] = labeler.level_info(row["name"], params, row["app_version"])
+    return expected
 
 
 @pytest.mark.parametrize("dictionary", ["own", "crafted"])
@@ -248,11 +258,7 @@ def _dictionaries(game, storage, game_id):
 def test_level_moments_match_level_info(ch_games, games, game, dictionary):
     storage = ch_games.storage
     definitions = _dictionaries(game, storage, games[game])[dictionary]
-    labeler = _Labeler(definitions)
-    expected = {}
-    for row in _facts(storage, games[game]):
-        params = json.loads(row["params"]) if row["params"] else {}
-        expected[row["event_id"]] = labeler.level_info(row["name"], params, row["app_version"])
+    expected = golden(lambda: _sqlite_moments(storage, games[game], definitions))
     actual = levels.moments(ch_games.clickhouse, games[game], definitions)
     assert set(actual) == set(expected)
     assert any(expected.values())
@@ -305,7 +311,7 @@ def _sqlite_blocks(storage, game_id, definitions):
 def test_attempt_blocks_match_level_rows(ch_games, games, game, dictionary):
     storage = ch_games.storage
     definitions = _dictionaries(game, storage, games[game])[dictionary]
-    expected = _sqlite_blocks(storage, games[game], definitions)
+    expected = golden(lambda: _sqlite_blocks(storage, games[game], definitions))
     b = filters.Binder()
     verbs = levels.name_verbs(levels.event_names(ch_games.clickhouse, games[game]))
     sql = levels.blocks_sql(b, games[game], definitions, verbs)
@@ -353,8 +359,10 @@ ATTEMPT_CASES = list(_attempt_cases())
 def test_attempts_match(ch_games, games, game, window, label, level, result):
     start, end = WINDOWS[window]
     chosen = FILTERS[label]
-    expected = level_attempts.attempts(
-        ch_games.storage, games[game], start, end, chosen, level, limit=50, result=result
+    expected = golden(
+        lambda: level_attempts.attempts(
+            ch_games.storage, games[game], start, end, chosen, level, limit=50, result=result
+        )
     )
     actual = levels.attempts(
         ch_games.clickhouse, games[game], start, end, chosen, level, 50, result
@@ -402,8 +410,10 @@ DESIGN_CASES = [
 def test_designs_match(ch_games, games, game, window, label, sort, min_attempts):
     start, end = WINDOWS[window]
     chosen = FILTERS[label]
-    expected = level_attempts.designs(
-        ch_games.storage, games[game], start, end, chosen, sort, min_attempts, 40
+    expected = golden(
+        lambda: level_attempts.designs(
+            ch_games.storage, games[game], start, end, chosen, sort, min_attempts, 40
+        )
     )
     actual = levels.designs(
         ch_games.clickhouse, games[game], start, end, chosen, sort, min_attempts, 40
@@ -415,8 +425,8 @@ def test_designs_match(ch_games, games, game, window, label, sort, min_attempts)
 def test_games_without_attempts_say_so(ch_games, games):
     start, end = WINDOWS["month"]
     game = games["parity"]
-    expected = level_attempts.attempts(ch_games.storage, game, start, end, {}, 1)
+    expected = golden(lambda: level_attempts.attempts(ch_games.storage, game, start, end, {}, 1))
     assert not expected["available"]
     assert levels.attempts(ch_games.clickhouse, game, start, end, {}, 1) == expected
-    expected = level_attempts.designs(ch_games.storage, game, start, end, {})
+    expected = golden(lambda: level_attempts.designs(ch_games.storage, game, start, end, {}))
     assert levels.designs(ch_games.clickhouse, game, start, end, {}) == expected

@@ -10,6 +10,7 @@ from urllib.request import urlopen
 from uuid import uuid4
 
 import clickhouse_connect
+import golden
 import pytest
 
 from avn_analytics import ch
@@ -19,6 +20,16 @@ _CONFIG = Path(__file__).resolve().parents[1] / "deploy" / "clickhouse"
 _APP_PASSWORD = "temporary-test-writer"
 _READ_PASSWORD = "temporary-test-reader"
 _QUERY_MEMORY = 256 * 1024**2
+
+
+@pytest.fixture(autouse=True)
+def _golden_node(request):
+    golden.start(request.node.nodeid)
+
+
+def pytest_sessionfinish(session):
+    if golden.RECORD:
+        golden.save()
 
 
 @pytest.fixture(scope="session")
@@ -147,15 +158,20 @@ def ch_games(tmp_path_factory, clickhouse_server):
     Read-only for the tests that use it."""
     from types import SimpleNamespace
 
+    import fixed_clock
     from ch_load import load_game, module_clickhouse
     from parity import build_fixture, make_storage
     from player_data import ingest_game
 
+    from avn_analytics import storage as storage_module
+    from avn_analytics.ch import game_records
     from avn_analytics.models import GameCreate
 
     path = tmp_path_factory.mktemp("ch_games")
     storage = make_storage(path, read_cache_seconds=0)
-    parity = build_fixture(storage)
+    clock = fixed_clock.fix(storage, [storage_module, game_records])
+    with fixed_clock.frozen(clock):
+        parity = build_fixture(storage)
     sdk = storage.register_game(
         GameCreate(name="SDK", bundle_id="com.avn.chsdk", platform="android")
     )["id"]

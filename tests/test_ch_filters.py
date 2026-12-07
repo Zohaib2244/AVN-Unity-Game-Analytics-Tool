@@ -6,6 +6,7 @@ events, and the answers must be identical. Known, intended differences are pinne
 explained in docs/clickhouse/DIFFERENCES.md.
 """
 
+import hashlib
 import json
 import sqlite3
 from datetime import timedelta
@@ -13,6 +14,7 @@ from uuid import uuid4
 
 import pytest
 from ch_load import COLUMNS, event_row
+from golden import golden
 from parity import FILTERS, HIDE_TEST, ranges
 from synthetic import ANCHOR
 
@@ -131,9 +133,15 @@ def _known(kind, op, wanted):
 @pytest.mark.parametrize("wanted", WANTED)
 def test_player_rule_tests_match_sqlite(ch_games, values_game, op, wanted):
     game_id, connection = values_game
-    try:
-        expected = _sqlite(connection, *rules.test_sql("L", op, wanted))
-    except ValueError:
+
+    def sqlite():
+        try:
+            return _sqlite(connection, *rules.test_sql("L", op, wanted))
+        except ValueError:
+            return None
+
+    expected = golden(sqlite)
+    if expected is None:  # SQLite refused the rule: so does ClickHouse
         with pytest.raises(ValueError):
             filters.rule_test_sql(filters.Binder(), "L", op, wanted)
         return
@@ -148,7 +156,9 @@ def test_condition_tree_tests_match_sqlite(ch_games, values_game, op, wanted):
     node = {"field": "param", "param": "L", "op": op, "value": wanted}
     if op in ("gt", "gte", "lt", "lte") and conditions.numeric_value(wanted) is None:
         return  # the editor refuses these (conditionError: "Compare with a finite number")
-    expected = _sqlite(connection, *conditions.condition_sql(node, "events.payload, '$.params'"))
+    expected = golden(
+        lambda: _sqlite(connection, *conditions.condition_sql(node, "events.payload, '$.params'"))
+    )
     actual = _ch(ch_games, game_id, lambda b: filters.condition_sql(b, node))
     assert _differ(expected, actual) == _known("tree", op, wanted)
 
@@ -158,10 +168,12 @@ def test_condition_tree_tests_match_sqlite(ch_games, values_game, op, wanted):
 def test_funnel_steps_match_python(ch_games, values_game, op, wanted):
     game_id, _ = values_game
     step = {"event": "e", "param": "L", "op": op, "value": wanted}
-    expected = [
-        insights.matches(step, "e", {"L": value} if value is not None else {"M": 1})
-        for value in VALUES
-    ]
+    expected = golden(
+        lambda: [
+            insights.matches(step, "e", {"L": value} if value is not None else {"M": 1})
+            for value in VALUES
+        ]
+    )
     actual = _ch(ch_games, game_id, lambda b: filters.step_sql(b, step))
     assert _differ(expected, actual) == _known("step", op, wanted)
 
@@ -216,40 +228,50 @@ def test_condition_trees_match_sqlite(ch_games):
         [event_row(envelope, game_id) for envelope in envelopes],
         column_names=COLUMNS,
     )
-    with sqlite3.connect(":memory:") as connection:
-        connection.execute("CREATE TABLE events (name TEXT, payload TEXT)")
-        connection.executemany(
-            "INSERT INTO events VALUES (?, ?)",
-            [(event["name"], json.dumps(event)) for event in events],
-        )
-        for tree in trees:
+
+    def sqlite(tree):
+        with sqlite3.connect(":memory:") as connection:
+            connection.execute("CREATE TABLE events (name TEXT, payload TEXT)")
+            connection.executemany(
+                "INSERT INTO events VALUES (?, ?)",
+                [(event["name"], json.dumps(event)) for event in events],
+            )
             predicate, args = conditions.condition_sql(tree)
-            expected = [
+            return [
                 row[0] - 1
                 for row in connection.execute(
                     f"SELECT rowid FROM events WHERE {predicate} ORDER BY rowid", args
                 )
             ]
-            b = filters.Binder()
-            sql = filters.condition_sql(b, tree)
-            actual = [
-                int(event_id[-12:])
-                for (event_id,) in ch_games.clickhouse.read(
-                    f"SELECT event_id FROM events WHERE game_id = {b.game(game_id)} AND {sql}"
-                    " ORDER BY event_id",
-                    b.values,
-                ).result_rows
-            ]
-            assert actual == expected, tree
+
+    for tree in trees:
+        expected = golden(lambda tree=tree: sqlite(tree))
+        b = filters.Binder()
+        sql = filters.condition_sql(b, tree)
+        actual = [
+            int(event_id[-12:])
+            for (event_id,) in ch_games.clickhouse.read(
+                f"SELECT event_id FROM events WHERE game_id = {b.game(game_id)} AND {sql}"
+                " ORDER BY event_id",
+                b.values,
+            ).result_rows
+        ]
+        assert actual == expected, tree
 
 
 # --- the dashboard filters, segments and chips over whole games -------------------------------
 
 
+def _selected(ids):
+    """Which events a question selects, compactly: how many and a hash of their sorted IDs."""
+    ids = sorted(ids)
+    return {"events": len(ids), "sha256": hashlib.sha256("\n".join(ids).encode()).hexdigest()}
+
+
 def _sqlite_ids(storage, game_id, start, end, chosen):
     condition, args = insights.where(start, end, chosen, source=insights.LEGACY)
     with storage.connect(storage.game_path(game_id)) as connection:
-        return sorted(
+        return _selected(
             row[0]
             for row in connection.execute(f"SELECT event_id FROM events WHERE {condition}", args)
         )
@@ -258,7 +280,7 @@ def _sqlite_ids(storage, game_id, start, end, chosen):
 def _ch_ids(ch_games, game_id, start, end, chosen):
     b = filters.Binder()
     scope = filters.Scope(b, game_id, start, end, chosen)
-    return sorted(
+    return _selected(
         row[0]
         for row in ch_games.clickhouse.read(
             f"SELECT events.event_id FROM {scope.from_sql} WHERE {scope.where}", b.values
@@ -270,9 +292,11 @@ def _ch_ids(ch_games, game_id, start, end, chosen):
 @pytest.mark.parametrize("window", [name for name, _, _ in ranges()])
 def test_dashboard_filters_select_the_same_events(ch_games, label, window):
     _, start, end = next(item for item in ranges() if item[0] == window)
-    expected = _sqlite_ids(ch_games.storage, ch_games.parity, start, end, FILTERS[label])
+    expected = golden(
+        lambda: _sqlite_ids(ch_games.storage, ch_games.parity, start, end, FILTERS[label])
+    )
     actual = _ch_ids(ch_games, ch_games.parity, start, end, FILTERS[label])
-    assert expected, "the question should select something"
+    assert expected["events"], "the question should select something"
     assert actual == expected
 
 
@@ -293,8 +317,8 @@ EXTRA_FILTERS = {
 def test_more_filters_select_the_same_events(ch_games, label):
     _, start, end = ranges()[0]
     chosen = EXTRA_FILTERS[label]
-    assert _ch_ids(ch_games, ch_games.parity, start, end, chosen) == _sqlite_ids(
-        ch_games.storage, ch_games.parity, start, end, chosen
+    assert _ch_ids(ch_games, ch_games.parity, start, end, chosen) == golden(
+        lambda: _sqlite_ids(ch_games.storage, ch_games.parity, start, end, chosen)
     )
 
 
@@ -357,8 +381,8 @@ def _segment_filters(kind, key):
 def test_segments_and_chips_select_the_same_events(ch_games, kind, key):
     start, end = timestamp(ANCHOR - timedelta(days=25)), timestamp(ANCHOR + timedelta(days=1))
     chosen = _segment_filters(kind, key)
-    expected = _sqlite_ids(ch_games.storage, ch_games.sdk, start, end, chosen)
-    assert expected, "the question should select something"
+    expected = golden(lambda: _sqlite_ids(ch_games.storage, ch_games.sdk, start, end, chosen))
+    assert expected["events"], "the question should select something"
     assert _ch_ids(ch_games, ch_games.sdk, start, end, chosen) == expected
 
 
@@ -374,24 +398,28 @@ def test_player_group_chips_go_through_the_same_conditions(ch_games):
 def test_player_lists_keep_those_players(ch_games):
     start, end = ranges()[0][1:]
     chosen = {"segments": [{"players": ["d0000003", "u0000004", "nobody"]}]}
-    assert _ch_ids(ch_games, ch_games.parity, start, end, chosen) == _sqlite_ids(
-        ch_games.storage, ch_games.parity, start, end, chosen
+    assert _ch_ids(ch_games, ch_games.parity, start, end, chosen) == golden(
+        lambda: _sqlite_ids(ch_games.storage, ch_games.parity, start, end, chosen)
     )
 
 
 @pytest.mark.parametrize("offset", [0, 330, -480, 840])
 def test_local_days_match_sqlite(ch_games, offset):
     _, start, end = ranges()[0]
-    condition, args = insights.where(start, end, HIDE_TEST)
-    with ch_games.storage.connect(ch_games.storage.game_path(ch_games.parity)) as connection:
-        expected = [
-            tuple(row)
-            for row in connection.execute(
-                f"""SELECT {insights.day_expression(offset)} AS day, count(*) FROM events
-                    WHERE {condition} GROUP BY day ORDER BY day""",
-                args,
-            )
-        ]
+
+    def sqlite():
+        condition, args = insights.where(start, end, HIDE_TEST)
+        with ch_games.storage.connect(ch_games.storage.game_path(ch_games.parity)) as connection:
+            return [
+                tuple(row)
+                for row in connection.execute(
+                    f"""SELECT {insights.day_expression(offset)} AS day, count(*) FROM events
+                        WHERE {condition} GROUP BY day ORDER BY day""",
+                    args,
+                )
+            ]
+
+    expected = golden(sqlite)
     b = filters.Binder()
     scope = filters.Scope(b, ch_games.parity, start, end, HIDE_TEST)
     actual = [
@@ -407,10 +435,17 @@ def test_local_days_match_sqlite(ch_games, offset):
 
 def test_environments_are_interpreted_as_today(ch_games):
     """Every event's environment: its own, its session's, the editor's, unknown; then fixes."""
-    with ch_games.storage.connect(ch_games.storage.game_path(ch_games.parity)) as connection:
-        expected = dict(
-            connection.execute(f"SELECT event_id, {insights.ENVIRONMENT} FROM events").fetchall()
-        )
+
+    def sqlite():
+        storage = ch_games.storage
+        with storage.connect(storage.game_path(ch_games.parity)) as connection:
+            return dict(
+                connection.execute(
+                    f"SELECT event_id, {insights.ENVIRONMENT} FROM events"
+                ).fetchall()
+            )
+
+    expected = golden(sqlite)
     b = filters.Binder()
     scope = filters.Scope(b, ch_games.parity, environment=True)
     actual = dict(
@@ -427,17 +462,22 @@ def test_environments_are_interpreted_as_today(ch_games):
 def test_canonical_mappings_apply_at_read_time(ch_games):
     storage = ch_games.storage
     definitions = storage.get_dictionary(ch_games.parity)
-    labeler = stories.Labeler(definitions)
-    with storage.connect(storage.game_path(ch_games.parity)) as connection:
-        expected = {}
-        for row in connection.execute(
-            "SELECT event_id, name, client_ts, server_ts, payload FROM events"
-        ):
-            event = full_event(row)
-            found = labeler.canonical(
-                event["name"], event.get("params") or {}, event.get("app_version")
-            )
-            expected[row["event_id"]] = found[0] if found else ""
+
+    def sqlite():
+        labeler = stories.Labeler(definitions)
+        found = {}
+        with storage.connect(storage.game_path(ch_games.parity)) as connection:
+            for row in connection.execute(
+                "SELECT event_id, name, client_ts, server_ts, payload FROM events"
+            ):
+                event = full_event(row)
+                moment = labeler.canonical(
+                    event["name"], event.get("params") or {}, event.get("app_version")
+                )
+                found[row["event_id"]] = moment[0] if moment else ""
+        return found
+
+    expected = golden(sqlite)
     b = filters.Binder()
     rows = ch_games.clickhouse.read(
         f"SELECT event_id, {filters.canonical_sql(b, definitions)} FROM events"
