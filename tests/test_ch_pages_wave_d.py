@@ -265,3 +265,77 @@ def test_levels_filtered(ch_games):
             journeys.level_progress(s, gid, *MONTH, chosen),
             levels.level_progress(ch, s, gid, *MONTH, chosen),
         )
+
+
+def test_delete_versions_from_clickhouse(ch_games, monkeypatch):
+    """Deleting a version removes its events from both stores (and their ingest tallies), so the
+    version list and every count agree again; with ClickHouse alone SQLite is left alone."""
+    import itertools
+    from dataclasses import replace
+    from datetime import UTC, datetime, timedelta
+
+    from fastapi import HTTPException
+    from test_ch_pages_wave_c import _event, _made_game
+
+    from avn_analytics import cleanup
+    from avn_analytics.ch.filters import Binder
+    from avn_analytics.ch.pages import versions as ch_versions
+
+    s, ch = ch_games.storage, ch_games.clickhouse
+    counter = itertools.count(900_000)
+    moment = datetime(2026, 9, 20, 12, tzinfo=UTC)
+    batches = [
+        [
+            _event(
+                counter,
+                f"dev-{i}",
+                f"s-{i}",
+                "session_start",
+                moment + timedelta(minutes=i),
+                version=version,
+            )
+            for i in range(3)
+        ]
+        for version in ("5.0", "5.1", "5.2")
+    ]
+    gid = _made_game(ch_games, "DeleteVersions", batches)
+    b = Binder()
+
+    def stored():
+        return {
+            "events": dict(
+                ch.read(
+                    f"SELECT app_version, count() FROM events WHERE game_id = {b.game(gid)}"
+                    " GROUP BY app_version",
+                    b.values,
+                    final=True,
+                ).result_rows
+            ),
+            "tally": dict(
+                ch.read(
+                    f"SELECT app_version, sum(accepted) FROM ingest_tally"
+                    f" WHERE game_id = {b.game(gid)} GROUP BY app_version",
+                    b.values,
+                ).result_rows
+            ),
+        }
+
+    assert stored() == {
+        "events": {"5.0": 3, "5.1": 3, "5.2": 3},
+        "tally": {"5.0": 3, "5.1": 3, "5.2": 3},
+    }
+    # Both stores (dual writes): the count is SQLite's, both lose the version.
+    assert cleanup.delete(s, gid, ["5.0"], clickhouse=ch) == 3
+    assert stored() == {"events": {"5.1": 3, "5.2": 3}, "tally": {"5.1": 3, "5.2": 3}}
+    _same(cleanup.versions(s, gid), ch_versions.versions(ch, s, gid))
+
+    # Events in ClickHouse only: SQLite isn't read (its archive check included) or changed.
+    monkeypatch.setattr(s, "settings", replace(s.settings, events_store="clickhouse"))
+    monkeypatch.setattr(cleanup, "_require_unarchived", lambda connection: pytest.fail("read"))
+    assert cleanup.delete(s, gid, ["5.1"], clickhouse=ch) == 3
+    assert stored() == {"events": {"5.2": 3}, "tally": {"5.2": 3}}
+    assert [row["app_version"] for row in cleanup.versions(s, gid)["versions"]] == ["5.1", "5.2"]
+    with pytest.raises(RuntimeError):
+        cleanup.delete(s, gid, ["5.2"])
+    with pytest.raises(HTTPException):
+        cleanup.start(s, gid, ["5.2"], "wrong bundle", clickhouse=ch)
