@@ -6,16 +6,18 @@ Each entry holds the keyword arguments of that script's `Page`: `sqlite(storage,
 once per game, not once per range.
 
 Device specs are left out: they ask a public website about one player's phone, so both sides
-would mostly time that website.
+would mostly time that website. Story is left out too: it is one player's page, and the script
+asks about ranges of whole games.
 
 Registered in the script with `PAGES += [Page(**entry) for entry in compare_wave_c.ENTRIES]`.
 """
 
 from datetime import date, timedelta
 
-from ... import acquisition_report, ad_report, ads, cleanup, insights
+from ... import acquisition_report, ad_report, ads, cleanup, insights, separators
 from . import acquisition, funnel, retention, versions
 from . import ads as ch_ads
+from . import separators as ch_separators
 
 # A funnel every game can answer: opens, then any session start, then any level result.
 FUNNEL = {
@@ -111,6 +113,16 @@ ENTRIES = [
         ),
         "clickhouse": lambda clickhouse, storage, case: funnel.funnel(
             clickhouse, storage, case.game, case.start, case.end, _funnel(case)
+        ),
+    },
+    {
+        "name": "who-stays",
+        "label": "Who stays (day 7, first day)",
+        "sqlite": lambda storage, case: separators.analyse(
+            storage, case.game, case.start, case.end, case.filters
+        ),
+        "clickhouse": lambda clickhouse, storage, case: ch_separators.analyse(
+            clickhouse, storage, case.game, case.start, case.end, case.filters
         ),
     },
 ]

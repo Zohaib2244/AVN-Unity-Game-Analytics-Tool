@@ -26,6 +26,39 @@ def _text(b, key):
     return f"if({has(b, key)}, {param(b, key)}, NULL)"
 
 
+def latest_devices(b, game_id, players):
+    """SQL: (pid, tier, ram_band) from each of `players`' (a subquery) latest device snapshot, of
+    all time and under no filter (stability._device_tables' launch_device). A tuple keeps NULL
+    values (argMax skips a bare NULL)."""
+    state = param(b, "STATE")
+    return f"""
+        SELECT events.player AS pid,
+               argMax((CAST(lower({_text(b, "TIER")}) AS Nullable(String)),
+                       {real(b, "RAM_MB")}), {KEY}) AS latest,
+               latest.1 AS tier, {_ram_band("latest.2")} AS ram_band
+        FROM events
+        WHERE events.game_id = {b.game(game_id)}
+              AND events.name = {b.text(stability.DEVICE_EVENT)}
+              AND if({has(b, "STATE")}, {state}, 'Snapshot') = 'Snapshot'
+              AND {IDENTIFIED} AND events.player IN {players}
+        GROUP BY pid"""
+
+
+def latest_models(b, game_id, players):
+    """SQL: (pid, model, os_version) from each of `players`' latest session start with a device
+    model, of all time and under no filter (stability._device_tables' launch_model)."""
+    return f"""
+        SELECT events.player AS pid,
+               argMax((CAST({param(b, "device_model")} AS Nullable(String)),
+                       {_text(b, "os_version")}), {KEY}) AS latest,
+               latest.1 AS model, latest.2 AS os_version
+        FROM events
+        WHERE events.game_id = {b.game(game_id)}
+              AND events.name = {b.text(stability.SESSION_EVENT)}
+              AND {has(b, "device_model")} AND {IDENTIFIED} AND events.player IN {players}
+        GROUP BY pid"""
+
+
 def _ram_band(value):
     bands = ", ".join(f"{value} < {limit}, '{label}'" for limit, label in stability.RAM_BANDS)
     return f"multiIf(isNull({value}), NULL, {bands}, '8 GB+')"
@@ -39,7 +72,6 @@ def report(
     clickhouse = exact(clickhouse)
     b = Binder()
     scope = Scope(b, game_id, start, end, filters)
-    game = b.game(game_id)
     app, ad = b.text(stability.APP_EVENT), b.text(AD_EVENT)
     state = param(b, "STATE")
     launch = f"events.name = {app} AND {state} = 'Launch'"
@@ -53,27 +85,7 @@ def report(
         FROM {scope.from_sql}
         WHERE {scope.where} AND (({launch}) OR events.name = {ad})"""
     seen = f"(SELECT player FROM ({found}) WHERE player != '')"
-    # Each seen player's latest device snapshot and session start with a device model, of all time
-    # and under no filter. A tuple keeps NULL values (argMax skips a bare NULL).
-    devices = f"""
-        SELECT events.player AS pid,
-               argMax((CAST(lower({_text(b, "TIER")}) AS Nullable(String)),
-                       {real(b, "RAM_MB")}), {KEY}) AS latest,
-               latest.1 AS tier, {_ram_band("latest.2")} AS ram_band
-        FROM events
-        WHERE events.game_id = {game} AND events.name = {b.text(stability.DEVICE_EVENT)}
-              AND if({has(b, "STATE")}, {state}, 'Snapshot') = 'Snapshot'
-              AND {IDENTIFIED} AND events.player IN {seen}
-        GROUP BY pid"""
-    models = f"""
-        SELECT events.player AS pid,
-               argMax((CAST({param(b, "device_model")} AS Nullable(String)),
-                       {_text(b, "os_version")}), {KEY}) AS latest,
-               latest.1 AS model, latest.2 AS os_version
-        FROM events
-        WHERE events.game_id = {game} AND events.name = {b.text(stability.SESSION_EVENT)}
-              AND {has(b, "device_model")} AND {IDENTIFIED} AND events.player IN {seen}
-        GROUP BY pid"""
+    devices, models = latest_devices(b, game_id, seen), latest_models(b, game_id, seen)
     joined = f"""
         SELECT r.kind AS kind, r.player AS player, r.country AS country, r.reason AS reason,
                r.state AS state, d.tier AS tier, d.ram_band AS ram_band, m.model AS model,

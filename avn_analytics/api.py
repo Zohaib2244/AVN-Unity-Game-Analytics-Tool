@@ -74,6 +74,7 @@ from .ch.pages import device_specs as ch_device_specs
 from .ch.pages import funnel as ch_funnel
 from .ch.pages import performance as ch_performance
 from .ch.pages import retention as ch_retention
+from .ch.pages import separators as ch_separators
 from .ch.pages import sessions as ch_sessions
 from .ch.pages import story as ch_story
 from .ch.pages import summary as ch_summary
@@ -1528,7 +1529,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "separators",
             (days, chosen, outcome, window_days),
-            lambda: separators.analyse(storage, str(game_id), *days, chosen, outcome, window_days),
+            ch_or_sqlite(
+                ch_separators.analyse,
+                separators.analyse,
+                str(game_id),
+                *days,
+                chosen,
+                outcome,
+                window_days,
+            ),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/acquisition")

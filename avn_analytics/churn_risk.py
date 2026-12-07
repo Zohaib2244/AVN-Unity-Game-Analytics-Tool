@@ -213,13 +213,13 @@ def _first_day_keys(storage, game_id, ids, keys):
         }
 
 
-def _missing_early(storage, game_id, rows, last_day=None, first_day_keys=None):
+def _missing_early(storage, game_id, rows, last_day=None, first_day_keys=None, analyse=None):
     """Adds `missing` (the event's name) and `note` (a sentence) to players who lack the first-day
     behaviour that goes with coming back (the strongest event facts from the separators over the
     last SEPARATOR_DAYS days). Returns those facts with their rates, or [].
 
-    `last_day()` (the data's last UTC day, text) and `first_day_keys(ids, keys)` read the events;
-    by default from SQLite."""
+    `last_day()` (the data's last UTC day, text), `first_day_keys(ids, keys)` and `analyse` (with
+    separators.analyse's arguments) read the events; by default from SQLite."""
     from . import separators
 
     last = (last_day or (lambda: _last_day(storage, game_id)))()
@@ -227,7 +227,7 @@ def _missing_early(storage, game_id, rows, last_day=None, first_day_keys=None):
         return []
     end = date.fromisoformat(last) + timedelta(days=1)
     start, stop = period_bounds("custom", end - timedelta(days=SEPARATOR_DAYS), end)
-    facts = separators.analyse(storage, game_id, start, stop, EXCLUDED, "day_7", 1)
+    facts = (analyse or separators.analyse)(storage, game_id, start, stop, EXCLUDED, "day_7", 1)
     if not facts.get("available"):
         return []
     wanted = [

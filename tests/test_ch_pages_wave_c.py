@@ -22,17 +22,21 @@ from avn_analytics import (
     acquisition_report,
     ad_report,
     ads,
+    churn_risk,
     cleanup,
     costs,
     device_specs,
     insights,
     journeys,
+    separators,
 )
 from avn_analytics.ch.pages import acquisition as ch_acquisition
 from avn_analytics.ch.pages import ads as ch_ads
+from avn_analytics.ch.pages import churn as ch_churn
 from avn_analytics.ch.pages import device_specs as ch_device_specs
 from avn_analytics.ch.pages import funnel as ch_funnel
 from avn_analytics.ch.pages import retention as ch_retention
+from avn_analytics.ch.pages import separators as ch_separators
 from avn_analytics.ch.pages import story as ch_story
 from avn_analytics.ch.pages import versions as ch_versions
 from avn_analytics.models import Batch, EventDefinition, GameCreate, timestamp
@@ -706,3 +710,130 @@ def test_story_route(ch_games, apps):
         apps, path, player=player, start="2026-08-20", end="2026-09-29", hidden="true"
     )
     assert not differences(sqlite, reads) and sqlite["chapters"]
+
+
+# --- Who stays ---------------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def planted(ch_games):
+    """tests/test_separators.py's game: a first-day fact planted to go with coming back and paying,
+    an ad that changes nothing, three countries, and ten players whose day 7 is not over."""
+    from ch_load import load_game
+    from test_separators import COUNTRIES
+    from test_separators import _events as planted_events
+
+    storage = ch_games.storage
+    game_id = _register(
+        storage, GameCreate(name="Planted", bundle_id="com.avn.chplanted", platform="android")
+    )
+    everything = planted_events()
+    for country in COUNTRIES:
+        events = [e for c, e in everything if c == country]
+        for first in range(0, len(events), 400):
+            batch = Batch.model_validate({"events": events[first : first + 400]})
+            storage.ingest(game_id, batch, country)
+    load_game(ch_games.clickhouse, storage, game_id)
+    return game_id
+
+
+SEPARATOR_WINDOWS = {
+    **AD_WINDOWS,
+    "planted": ("2026-10-01T00:00:00.000000Z", "2026-10-21T00:00:00.000000Z"),
+    "all": ("2020-01-01T00:00:00.000000Z", "2030-01-01T00:00:00.000000Z"),
+}
+SEPARATOR_QUESTIONS = [
+    ("day_7", 1),
+    ("day_1", 1),
+    ("day_3", 3),
+    ("day_7", 2),
+    ("pays", 1),
+    ("pays", 3),
+]
+
+
+@pytest.mark.parametrize("window", ["month", "odd", "all"])
+@pytest.mark.parametrize("label", ["none", "hide_test", "country"])
+@pytest.mark.parametrize("game", ["parity", "sdk", "ads", "planted"])
+def test_who_stays_matches(ch_games, ad_game, planted, game, window, label):
+    storage = ch_games.storage
+    game_id = planted if game == "planted" else _ad_game_id(ch_games, ad_game, game)
+    start, end = SEPARATOR_WINDOWS["planted" if game == "planted" and window == "month" else window]
+    chosen = AD_FILTERS[label]
+    for outcome, window_days in SEPARATOR_QUESTIONS:
+        expected = separators.analyse(storage, game_id, start, end, chosen, outcome, window_days)
+        actual = ch_separators.analyse(
+            ch_games.clickhouse, storage, game_id, start, end, chosen, outcome, window_days
+        )
+        assert not differences(expected, actual), (outcome, window_days)
+
+
+@pytest.mark.parametrize("window", ["month", "week", "all"])
+@pytest.mark.parametrize("label", ["none", "country"])
+@pytest.mark.parametrize("game", ["parity", "sdk", "ads"])
+def test_who_stays_matches_with_low_limits(ch_games, ad_game, monkeypatch, game, window, label):
+    """The test games have too few new players for the real limits: with tiny ones every kind of
+    fact (events, at least the usual count, sessions, each category) is reported or set aside as
+    a duplicate, so both paths must agree on all of them."""
+    monkeypatch.setattr(separators, "MIN_GROUP", 2)
+    monkeypatch.setattr(separators, "MIN_POINTS", 0.5)
+    monkeypatch.setattr(separators, "Z", 0.3)
+    monkeypatch.setattr(separators, "MAX_SHOWN", 1000)
+    storage, game_id = ch_games.storage, _ad_game_id(ch_games, ad_game, game)
+    start, end = SEPARATOR_WINDOWS[window]
+    found = 0
+    for outcome, window_days in SEPARATOR_QUESTIONS:
+        expected = separators.analyse(
+            storage, game_id, start, end, AD_FILTERS[label], outcome, window_days
+        )
+        actual = ch_separators.analyse(
+            ch_games.clickhouse,
+            storage,
+            game_id,
+            start,
+            end,
+            AD_FILTERS[label],
+            outcome,
+            window_days,
+        )
+        assert not differences(expected, actual), (outcome, window_days)
+        found += len(expected.get("more_likely", [])) + len(expected.get("less_likely", []))
+    assert found or window == "week"
+
+
+@pytest.mark.parametrize("game", ["sdk", "ads"])
+def test_churn_early_facts_come_from_clickhouse(ch_games, ad_game, monkeypatch, game):
+    """Churn risk's first-day notes rest on Who stays: with tiny limits it finds facts in the test
+    games, and both paths name the same missing behaviour for the same players."""
+    monkeypatch.setattr(separators, "MIN_GROUP", 2)
+    monkeypatch.setattr(separators, "MIN_POINTS", 0.5)
+    monkeypatch.setattr(separators, "Z", 0.3)
+    storage, game_id = ch_games.storage, _ad_game_id(ch_games, ad_game, game)
+    asked = []
+    real = ch_separators.analyse
+
+    def spied(*args):
+        asked.append(args[2])
+        return real(*args)
+
+    monkeypatch.setattr(ch_separators, "analyse", spied)
+    expected = churn_risk.at_risk(storage, game_id, "any", 100)
+    actual = ch_churn.at_risk(ch_games.clickhouse, storage, game_id, "any", 100)
+    assert not differences(expected, actual)
+    assert asked == [game_id]
+    assert any(row.get("note") for row in expected["players"])
+
+
+def test_who_stays_finds_the_planted_fact(ch_games, planted):
+    start, end = SEPARATOR_WINDOWS["planted"]
+    data = ch_separators.analyse(ch_games.clickhouse, ch_games.storage, planted, start, end, {})
+    assert data["players"] == 400 and data["more_likely"]
+
+
+def test_who_stays_route(ch_games, apps, planted):
+    path = f"/v1/games/{planted}/insights/separators"
+    for outcome in ("day_7", "pays"):
+        sqlite, reads = same_answer(
+            apps, path, start="2026-10-01", end="2026-10-20", outcome=outcome
+        )
+        assert not differences(sqlite, reads) and sqlite["available"]
