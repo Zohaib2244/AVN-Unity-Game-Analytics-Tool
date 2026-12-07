@@ -244,9 +244,6 @@ ties with others, which of them make the list can differ.
 
 ### Still answered from SQLite
 
-- Players list value columns (a parameter's latest, first or most common value) and the money
-  sorts (campaign, earned, paid back) work out each player's value in Python over every listed
-  player; the route keeps asking SQLite for those (`players_list.supports`).
 - Cost, paid-back and churn-risk chips name players found by the cost service join and Churn risk:
   `player_chips.resolve_costs` still finds them as today before ClickHouse counts or filters.
 
@@ -255,3 +252,67 @@ ties with others, which of them make the list can differ.
 The mappings verdict (does any recent event stand for a moment or match a rule) and the event
 names it reads read without `FINAL`: a duplicate cannot change whether something matched. Every
 count of a range reads with `FINAL`.
+
+## NutBot and MCP tools (phase 6)
+
+Every NutBot tool, and so every MCP read-only tool (`mcp_server.READ_ONLY_TOOLS`), reads events
+through `ch/tool_reads.py` when `AVN_READS=clickhouse` and ClickHouse is configured: the same
+functions as the pages, with the same answers and the same "this game doesn't send X"
+(`available: false`) replies. `tests/test_ch_tools.py` asks both stores the same tool questions
+on the test games, checks that no tool opens a SQLite event table, facts table or summary while
+reading ClickHouse (and that every read tool is listed there), and runs
+`scripts/nutbot_questions.py`'s questions through both stores. Besides the page entries above
+(legacy number versions, tie order of catalog values), they answer differently in these ways:
+
+### Bounds come from ClickHouse, not the tool layer
+
+On SQLite the tier-3 tools (`bounded.py`) cut a long range to `AVN_FREEFORM_MAX_DAYS` and run
+under the read budget (`AVN_READ_DEADLINE_SECONDS`). On ClickHouse the range is never cut and no
+read budget is spent: the query limits of the read user (`AVN_QUERY_SECONDS`, `AVN_QUERY_MEMORY`)
+bound every read, and a read they stop answers `available: false` with the reason ("ClickHouse
+stopped this read (timeout)") and a hint to narrow the range or add a filter, as the size
+refusals do. `find_players` keeps its cap on the money sorts (`MAX_VALUE_SORT_PLAYERS`) on both
+stores, because both work out every matching player's value before ranking.
+
+- Pinned by: `test_tool_limits_do_not_clamp_clickhouse`, `test_find_players_values`.
+
+### Behaviour sequences are never sampled (get_behaviour)
+
+SQLite replays each player's events in Python and, past `MAX_SEQUENCE_ROWS` events, uses a stated
+random sample of players for the pairs, triples and loops (`sequences_sample`). ClickHouse builds
+every player's sequence in SQL, so the answer counts everyone and has no `sequences_sample`. Among
+sequences, loops, dominant parameters and weekly movers that tie, ClickHouse lists them by name
+(SQLite in the order it met them).
+
+- Affected: tied rows' order; ranges big enough for SQLite to sample.
+- Pinned by: `test_tool_analysis` (tied rows sorted before comparing).
+
+### Parameter and state order (get_game_setup)
+
+An event's parameters and states are listed as Content lists them (see "Order of values that
+tie"), so their order can differ where SQLite's followed its sorter.
+
+- Pinned by: `test_setup` (each list sorted before comparing).
+
+### Value columns: the text of numbers in a text column (Players, find_players)
+
+A value column (a parameter's latest, first or most common value) with any text in it is text on
+every row, as on SQLite. Sorting such a column, ClickHouse writes a whole number as SQLite's
+`CAST` does (`7`, or `7.0` when it was sent as a decimal) but other decimals as ClickHouse writes
+them (SQLite writes 15 significant digits; `1e+20` and similar can differ too). The values shown
+are SQLite's exactly (worded in Python by `rules.metric_value` and `rules.sql_text`). Two events
+of one player at the same microsecond break a "latest" or "first" tie by the JSON text the game
+sent, as SQLite's keyed text does.
+
+- Affected: only the order of rows in a mixed text-and-decimal column sorted by that column.
+- Pinned by: `test_players_value_columns_and_money_sorts_match`, `test_find_players_values`.
+
+### Still answered from SQLite (until the remaining-pages branch is merged)
+
+The level tools (`get_level_progress`, `get_level_detail`, `get_exits`, `get_level_features`) and
+the player profile tools (`get_player_profile`, `get_player_raw_events`) call
+`journeys.level_progress` / `level_players` / `level_features` and `player_tools.profile` /
+`raw_events`, whose ClickHouse versions (`ch/pages/levels.py`, `ch/pages/player.py`) come with the
+remaining pages. `ch/tool_reads.PAGE_DEPENDENCIES` already sends them there once those modules
+exist; until then they read SQLite (listed as `pending` in `test_tools_never_open_sqlite_events`).
+
