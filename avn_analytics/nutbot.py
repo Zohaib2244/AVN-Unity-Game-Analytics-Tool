@@ -26,7 +26,15 @@ from typing import get_args
 
 from fastapi import HTTPException
 
-from . import bounded, insights, journeys, mcp_protocol, nutbot_commands, readbudget, usage
+from . import bounded, insights, mcp_protocol, nutbot_commands, usage
+from .ch.pages import catalog as ch_catalog
+from .ch.pages import facets as ch_facets
+from .ch.pages import funnel as ch_funnel
+from .ch.pages import journeys as ch_journeys
+from .ch.pages import levels as ch_levels
+from .ch.pages import players_list as ch_players_list
+from .ch.pages import story as ch_story
+from .ch.pages import summary as ch_summary
 from .ch.tool_reads import ToolReads
 from .exports import period_bounds
 from .models import (
@@ -357,9 +365,8 @@ TOOLS = [
         ["page", "title"],
     ),
 ]
-# Tools that change something (saved data, or a card or button added to the answer). Once one has
-# run, its change stands, so the read budget is not checked after it: a timeout reported then
-# would tell the agent it failed and it could make the change twice.
+# Tools that change something (saved data, or a card or button added to the answer); the others
+# only read.
 WRITING_TOOLS = frozenset(
     tool["name"]
     for tool in TOOLS
@@ -369,10 +376,9 @@ WRITING_TOOLS = frozenset(
 # Said once in the description of every tool that is bounded (see bounded.py). A tool that is only
 # sometimes bounded says when.
 BOUNDED_NOTE = (
-    "{lead} so it is bounded: a long range is cut to the last few days (the answer then has "
-    "range_cut), and when it can't finish it answers available=false with a reason and a hint "
-    "to narrow the range or add a filter. Pass that on in words and ask again narrower; don't "
-    "retry the same call."
+    "{lead} so it is bounded: when it can't finish it answers available=false with a reason and "
+    "a hint to narrow the range or add a filter. Pass that on in words and ask again narrower; "
+    "don't retry the same call."
 )
 for _spec in TOOLS:
     if _spec["name"] in bounded.ALWAYS:
@@ -790,14 +796,7 @@ Analysis guide
                 if run.calls > MAX_TOOL_CALLS:
                     usage.note(outcome="too_many")
                     return "Too many tool calls in one answer. Summarise what you have.", True
-                # The same budget MCP calls and pages have: AVN_READ_DEADLINE_SECONDS for this
-                # call, and it is spent as soon as the answer ends (the agent's own timeout does not
-                # stop a tool thread, and Python loops can't be interrupted from outside).
-                budget = readbudget.Budget(
-                    self.settings.read_deadline_seconds, run.ended, deadline=run.deadline
-                )
-                with readbudget.use(budget, f"nutbot {name}"):
-                    text, error = self._call(run, name, arguments)
+                text, error = self._call(run, name, arguments)
                 if error:
                     usage.note(outcome=usage.outcome_for(400, text))
                 return text, error
@@ -823,38 +822,14 @@ Analysis guide
         if handler is None or not isinstance(arguments, dict):
             return f"There is no tool called {name}.", True
         try:
-            if self._ch_reader() is None:
-                readbudget.check()
             game_id = arguments.get("game_id") or run.game_id
             if game_id != run.game_id and not self.accounts.can_see_game(
                 run.principal, str(game_id)
             ):
                 raise ToolError("You can't look at that game.")
             usage.note(game_id=str(game_id))
-            from . import history
-
-            bounds = (
-                history.for_game(self.storage, str(game_id))
-                if self._ch_reader() is None and bounded.freeform(name, arguments)
-                else None
-            )
-            result = history.answer(
-                lambda: bounded.answer(
-                    self.settings,
-                    name,
-                    arguments,
-                    run.defaults,
-                    lambda chosen: handler(run, str(game_id), chosen),
-                    history_bounds=bounds,
-                    clickhouse=self._ch_reader(),
-                )
-            )
-            writes = name in WRITING_TOOLS
-            if not writes and self._ch_reader() is None:
-                readbudget.check()
+            result = bounded.answer(lambda chosen: handler(run, str(game_id), chosen), arguments)
             text = json.dumps(result, ensure_ascii=False, default=str)
-            if not writes and self._ch_reader() is None:
-                readbudget.check()
         except ToolError as error:
             return str(error), True
         except HTTPException as error:
@@ -931,14 +906,14 @@ Analysis guide
             },
             "range_check": {"from": start[:10], "to_exclusive": end[:10]},
             "published_builds": self._read(
-                insights.published_builds, self.storage, game_id, start, end
+                ch_facets.published_builds, self.storage, game_id, start, end
             )[:5],
         }
 
     def tool_list_events(self, run, game_id, args):
         start, end = self._range(run, args)
         data = self._read(
-            insights.catalog, self.storage, game_id, start, end, self._filters(run, args)
+            ch_catalog.catalog, self.storage, game_id, start, end, self._filters(run, args)
         )
         for event in data["events"]:
             for param in event["params"]:
@@ -949,14 +924,14 @@ Analysis guide
     def tool_get_overview(self, run, game_id, args):
         start, end = self._range(run, args)
         filters = self._filters(run, args)
-        return self._read(insights.summary, self.storage, game_id, start, end, filters)
+        return self._read(ch_summary.summary, self.storage, game_id, start, end, filters)
 
     def tool_run_funnel(self, run, game_id, args):
         start, end, raw = self._funnel_query(args, run)
         query = FunnelQuery.model_validate(
             {**raw, "breakdown": args.get("breakdown"), "filters": self._filters(run, args)}
         ).model_dump()
-        result = self._read(insights.funnel, self.storage, game_id, start, end, query)
+        result = self._read(ch_funnel.funnel, self.storage, game_id, start, end, query)
         for step in result["steps"]:
             step.pop("dropped_sample", None)
             step.pop("time_from_previous", None) if not step.get("time_from_previous") else None
@@ -980,21 +955,21 @@ Analysis guide
 
     def tool_get_journeys(self, run, game_id, args):
         start, end, query = self._journey_query(run, args)
-        return self._read(journeys.journeys, self.storage, game_id, start, end, query)
+        return self._read(ch_journeys.journeys_page, self.storage, game_id, start, end, query)
 
     def tool_list_journey_players(self, run, game_id, args):
         from .models import JourneyTarget
 
         start, end, query = self._journey_query(run, args)
         query["target"] = JourneyTarget.model_validate(args.get("target") or {}).model_dump()
-        data = self._read(journeys.journey_players, self.storage, game_id, start, end, query)
+        data = self._read(ch_journeys.journey_players, self.storage, game_id, start, end, query)
         data["players"] = data["players"][:25]
         return data
 
     def tool_get_player_story(self, run, game_id, args):
         start, end = self._range(run, args)
         data = self._read(
-            journeys.player_story, self.storage, game_id, str(args["player"])[:128], start, end
+            ch_story.player_story, self.storage, game_id, str(args["player"])[:128], start, end
         )
         compact = []
         for chapter in data.pop("chapters"):
@@ -1026,7 +1001,7 @@ Analysis guide
         if sort in bounded.VALUE_SORTS:
             # These sorts work out every matching player's value before ranking: count them first.
             matching = self._read(
-                insights.players,
+                ch_players_list.players,
                 self.storage,
                 game_id,
                 start,
@@ -1039,7 +1014,7 @@ Analysis guide
             if matching > bounded.MAX_VALUE_SORT_PLAYERS:
                 return bounded.too_many_for_value_sort(matching)
         return self._read(
-            insights.players,
+            ch_players_list.players,
             self.storage,
             game_id,
             start,
@@ -1056,7 +1031,7 @@ Analysis guide
     def tool_get_level_progress(self, run, game_id, args):
         start, end = self._range(run, args)
         table = self._read(
-            journeys.level_progress, self.storage, game_id, start, end, self._filters(run, args)
+            ch_levels.level_progress, self.storage, game_id, start, end, self._filters(run, args)
         )
         return compact_levels(table, args.get("from_level"), args.get("to_level"))
 

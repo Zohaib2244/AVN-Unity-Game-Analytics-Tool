@@ -12,7 +12,6 @@ from datetime import UTC, date, datetime, timedelta
 
 from starlette.datastructures import QueryParams
 
-from . import readbudget
 from .ch import usage_records
 from .models import Filters, timestamp
 
@@ -80,7 +79,7 @@ class Call:
         self.outcome = None
         self.source = "unknown"
         self.fallback = "unknown"
-        self.rows_read = None  # SQLite VM steps of a budgeted read (readbudget.steps)
+        self.rows_read = None  # not measured since ClickHouse (kept in the records' shape)
         self.shape = {"range_days": None, "filters": [], "has_segment": False, "search": "none"}
 
     def read_source(self):
@@ -398,13 +397,23 @@ def _report(groups, daily, slow, actors, names, **period):
     }
 
 
+# The website's reads that are POSTs (their question is a body).
+READ_POSTS = (
+    "/insights/funnel",
+    "/insights/journeys",
+    "/insights/journeys/players",
+    "/insights/player-groups",
+    "/insights/events/activity",
+)
+
+
 def surface_of(scope):
     path, method = scope["path"], scope["method"]
     if method == "POST" and (path == "/mcp" or path.startswith("/mcp/")):
         return "mcp"
     if method == "GET" and path.startswith("/v1/") and path != "/v1/usage":
         surface = "export" if path.endswith("/export") else "page"
-    elif method == "POST" and readbudget.is_read(scope):
+    elif method == "POST" and path.startswith("/v1/games/") and path.endswith(READ_POSTS):
         surface = "page"
     else:
         return None
@@ -464,7 +473,6 @@ class UsageMiddleware:
                                 note(shape=argument_shape(json.loads(body)))
                             except (ValueError, RecursionError):
                                 pass
-                    call.rows_read = readbudget.steps()
                     if surface == "page" and route in ALWAYS_BACKGROUND:
                         surface = BACKGROUND
                     self.usage.record(

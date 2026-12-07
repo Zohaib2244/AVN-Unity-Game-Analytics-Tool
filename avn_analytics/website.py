@@ -4,14 +4,14 @@ from pathlib import Path
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import activity, event_stats, insights
-
 ASSETS = Path(__file__).parent / "static"
 
 
-def overview(storage, allowed=None, timezone_offset_minutes=0, *, totals=True, clickhouse=None):
-    """Workspace totals; `allowed` limits them to the games a team member can see. With a
-    `clickhouse` connection the per-game totals come from it in one query (ch/pages/games.py)."""
+def overview(storage, allowed=None, timezone_offset_minutes=0, *, totals=True, clickhouse):
+    """Workspace totals; `allowed` limits them to the games a team member can see. The per-game
+    totals come from ClickHouse in one query (ch/pages/games.py)."""
+    from .ch.pages import games as ch_games
+
     games = [game for game in storage.list_games() if allowed is None or game["id"] in allowed]
     offset = timedelta(minutes=timezone_offset_minutes)
     local_now = datetime.now(UTC) + offset
@@ -20,70 +20,20 @@ def overview(storage, allowed=None, timezone_offset_minutes=0, *, totals=True, c
     today = today_moment.isoformat(timespec="microseconds")
     yesterday = (today_moment - timedelta(days=1)).isoformat(timespec="microseconds")
     tomorrow = (today_moment + timedelta(days=1)).isoformat(timespec="microseconds")
-    real_players = {"exclude_environments": insights.TEST_ENVIRONMENTS}
-    if storage.records:
-        active_keys = storage.records.query(
-            "SELECT count() AS n FROM api_keys FINAL WHERE revoked_at IS NULL"
-        )[0]["n"]
-    else:
-        with storage.connect(storage.root / "registry.sqlite3") as registry:
-            active_keys = registry.execute(
-                "SELECT count(*) FROM api_keys WHERE revoked_at IS NULL"
-            ).fetchone()[0]
+    active_keys = storage.records.query(
+        "SELECT count() AS n FROM api_keys FINAL WHERE revoked_at IS NULL"
+    )[0]["n"]
+    # What each game's events take on disk: cheap (system tables), so it is there before the
+    # totals are.
+    sizes = ch_games.storage_bytes(clickhouse)
     for game in games:
-        # What the game's files take on disk: cheap (a stat), so it is there before the totals are.
-        game["storage_bytes"] = sum(
-            path.stat().st_size for path in storage.game_files(game["id"]) if path.exists()
-        )
-    if totals and clickhouse is not None:
-        from .ch.pages import games as ch_games
-
+        game["storage_bytes"] = sizes.get(game["id"], 0)
+    if totals:
         found = ch_games.totals(
             clickhouse, [game["id"] for game in games], today, yesterday, tomorrow
         )
         for game in games:
             game.update(found[game["id"]])
-    for game in games if totals and clickhouse is None else []:
-        with storage.connect(storage.game_path(game["id"])) as connection:
-            source = insights.read_source(storage, connection)
-            count = (
-                event_stats.total_events(connection)
-                if source.facts and event_stats.enabled(storage.settings)
-                else None
-            )
-            if count is None and source.facts and activity.SUMMARY.enabled(storage.settings):
-                count = activity.total_events(connection)
-            game["events"] = (
-                connection.execute("SELECT count(*) FROM events").fetchone()[0]
-                if count is None
-                else count
-            )
-            game["last_event"] = connection.execute("SELECT max(server_ts) FROM events").fetchone()[
-                0
-            ]
-            game["today"] = connection.execute(
-                "SELECT count(*) FROM events WHERE server_ts>=?", (today,)
-            ).fetchone()[0]
-            scoped = insights.scope_events(
-                connection,
-                yesterday,
-                tomorrow,
-                real_players,
-                source=source,
-                rollup=storage.settings.activity_rollup,
-                offset_minutes=timezone_offset_minutes,
-            )
-            daily = connection.execute(
-                f"SELECT count(DISTINCT CASE WHEN client_ts>=? THEN player END), "
-                f"count(DISTINCT CASE WHEN client_ts<? THEN player END) FROM {scoped}",
-                (today, today),
-            ).fetchone()
-            game["dau_today"], game["dau_yesterday"] = daily
-            game["anonymous_today"] = connection.execute(
-                f"SELECT count(*) FROM {source.table} WHERE {source.anonymous} "
-                f"AND {source.between()}",
-                (source.bound(today), source.bound(tomorrow)),
-            ).fetchone()[0]
     return {
         "games": games,
         "totals_ready": totals,

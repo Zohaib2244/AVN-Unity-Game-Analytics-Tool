@@ -24,6 +24,12 @@ from .nutbot_analysis import (
     summarise_player,
 )
 from .nutbot_base import RANGE_PROPS, ToolError, _tool
+from .ch.pages import events_page as ch_events_page
+from .ch.pages import insights as ch_insights
+from .ch.pages import levels as ch_levels
+from .ch.pages import players_list as ch_players_list
+from .ch.pages import retention as ch_retention
+from .ch.pages import sessions as ch_sessions
 
 LEVEL = {"type": "integer", "minimum": 0, "description": "The level number."}
 PLAYER = {"type": "string", "description": "Player ID as returned by the other tools."}
@@ -214,7 +220,7 @@ class AnalysisTools:
         events, snapshot, more = [], None, True
         while more and len(events) < MAX_PLAYER_EVENTS:
             data = self._read(
-                insights.journey,
+                ch_insights.journey,
                 self.storage,
                 game_id,
                 player,
@@ -269,7 +275,7 @@ class AnalysisTools:
         filters = self._filters(run, args)
         listing, sample = bounded.sample_listing(
             lambda limit, sort, below: self._read(
-                insights.players,
+                ch_players_list.players,
                 self.storage,
                 game_id,
                 start,
@@ -285,7 +291,7 @@ class AnalysisTools:
         # The asked player's own row, read exactly (one indexed read), whether or not they are
         # in the sample; they are ranked against the sample.
         own = self._read(
-            insights.players,
+            ch_players_list.players,
             self.storage,
             game_id,
             start,
@@ -350,7 +356,7 @@ class AnalysisTools:
         level = int(args["level"])
         group = args.get("group", "left")
         table = self._read(
-            journeys.level_progress, self.storage, game_id, start, end, filters, scope
+            ch_levels.level_progress, self.storage, game_id, start, end, filters, scope
         )
         rows = {row["level"]: row for row in table["levels"]}
         if level not in rows:
@@ -364,7 +370,7 @@ class AnalysisTools:
         for row in near:
             row["transition"] = _short_transition(row.get("transition"))
         detail = self._read(
-            journeys.level_players,
+            ch_levels.level_players,
             self.storage,
             game_id,
             start,
@@ -399,7 +405,7 @@ class AnalysisTools:
     def tool_get_exits(self, run, game_id, args):
         start, end = self._range(run, args)
         table = self._read(
-            journeys.level_progress, self.storage, game_id, start, end, self._filters(run, args)
+            ch_levels.level_progress, self.storage, game_id, start, end, self._filters(run, args)
         )
         limit = _within(int(args.get("limit") or 8), 1, 15)
         enough = [row for row in table["levels"] if not row["low_sample"] and row["quit"]]
@@ -446,7 +452,7 @@ class AnalysisTools:
             conditions = [item.model_dump() for item in parsed.conditions]
             listing, sample = bounded.sample_listing(
                 lambda limit, sort, below: self._read(
-                    insights.players,
+                    ch_players_list.players,
                     self.storage,
                     game_id,
                     start,
@@ -535,7 +541,7 @@ class AnalysisTools:
     def tool_get_level_features(self, run, game_id, args):
         start, end = self._range(run, args)
         table = self._read(
-            journeys.level_features,
+            ch_levels.level_features,
             self.storage,
             game_id,
             start,
@@ -560,7 +566,7 @@ class AnalysisTools:
                 {"match": "all", "conditions": [test]}
             ).model_dump()
         data = self._read(
-            event_reads.activity,
+            ch_events_page.activity,
             self.storage,
             game_id,
             name,
@@ -589,14 +595,14 @@ class AnalysisTools:
     def tool_get_sessions(self, run, game_id, args):
         start, end = self._range(run, args)
         data = self._read(
-            session_report.report, self.storage, game_id, start, end, self._filters(run, args)
+            ch_sessions.report, self.storage, game_id, start, end, self._filters(run, args)
         )
         return {key: value for key, value in data.items() if key != "days"}
 
     def tool_get_retention(self, run, game_id, args):
         start, end = self._range(run, args)
         data = self._read(
-            insights.retention, self.storage, game_id, start, end, self._filters(run, args)
+            ch_retention.retention, self.storage, game_id, start, end, self._filters(run, args)
         )
         return {
             "days": data["days"],

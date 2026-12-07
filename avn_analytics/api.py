@@ -44,7 +44,6 @@ from . import (
     ingest_meter,
     insights,
     level_difficulty,
-    live_tail,
     materialize,
     nutbot_commands,
     sdk_package,
@@ -1419,10 +1418,10 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         game_id: UUID,
         after: Annotated[int | None, Query(ge=0)] = None,
         player: Annotated[str, Query(max_length=128)] = "",
-        limit: Annotated[int, Query(ge=1, le=live_tail.MAX_EVENTS)] = 100,
+        limit: Annotated[int, Query(ge=1, le=ch_setup.MAX_EVENTS)] = 100,
         exclude_player: Annotated[list[str] | None, Query()] = None,
     ):
-        """What the game is sending now (live_tail.py); never cached."""
+        """What the game is sending now (ch/pages/setup.py); never cached."""
         return on_ch(
             ch_setup.tail,
             str(game_id),

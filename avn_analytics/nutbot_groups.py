@@ -14,6 +14,7 @@ from . import group_library, player_groups
 from .models import PlayerGroupsQuery, SavedPlayerGroup
 from .nutbot_base import RANGE_PROPS, STEP_SCHEMA, ToolError, _tool
 from .nutbot_proposals import TITLE, WHY
+from .ch.pages import player_groups as ch_player_groups
 
 BEHAVIOR = {
     "type": "object",
@@ -138,7 +139,7 @@ class GroupTools:
         )
         start, end = self._range(run, args)
         result = self._read(
-            player_groups.compare, self.storage, game_id, start, end, body.model_dump(mode="json")
+            ch_player_groups.compare, self.storage, game_id, start, end, body.model_dump(mode="json")
         )
         result.pop("definition", None)
         for group in result["groups"]:

@@ -3,6 +3,7 @@
 from . import acquisition
 from .nutbot_base import RANGE_PROPS, _tool
 from .segments import SEGMENT_SCHEMA, SegmentedTools
+from .ch.pages import acquisition as ch_acquisition
 
 LIMIT = {
     "type": "integer",
@@ -50,7 +51,7 @@ class AcquisitionTools(SegmentedTools):
     def tool_get_acquisition(self, run, game_id, args):
         start, end = self._range(run, args)
         return self._read(
-            acquisition.acquisition,
+            ch_acquisition.acquisition,
             self.storage,
             game_id,
             start,
@@ -63,7 +64,7 @@ class AcquisitionTools(SegmentedTools):
     def tool_get_ltv(self, run, game_id, args):
         start, end = self._range(run, args)
         return self._read(
-            acquisition.ltv,
+            ch_acquisition.ltv,
             self.storage,
             game_id,
             start,

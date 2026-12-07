@@ -56,3 +56,14 @@ def totals(clickhouse, game_ids, today, yesterday, tomorrow):
         game = str(row.pop("game"))
         answer[game] = {**row, "last_event": time_text(row["last_event"])}
     return answer
+
+
+def storage_bytes(clickhouse):
+    """{game ID: bytes its events take on disk}: the active parts of each game's partitions
+    (system.parts, no event is read)."""
+    found = clickhouse.read(
+        """SELECT extract(partition, '[0-9a-f-]{36}') AS game, sum(bytes_on_disk) AS bytes
+           FROM system.parts WHERE database = currentDatabase() AND table = 'events' AND active
+           GROUP BY game"""
+    ).result_rows
+    return dict(found)

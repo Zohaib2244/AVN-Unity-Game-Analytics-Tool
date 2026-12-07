@@ -4,6 +4,13 @@ counting.py)."""
 from . import churn_risk, counting, level_attempts, level_difficulty, player_tools, separators
 from .nutbot_base import RANGE_PROPS, STEP_SCHEMA, ToolError, _tool
 from .segments import SEGMENT_SCHEMA, SegmentedTools
+from .ch.pages import churn as ch_churn
+from .ch.pages import counting as ch_counting
+from .ch.pages import levels_difficulty as ch_levels_difficulty
+from .ch.pages import player as ch_player
+from .ch.pages import separators as ch_separators
+from .ch.tool_reads import level_attempts
+from .ch.tool_reads import level_designs
 
 PLAYER_ONLY_RANGE = {key: RANGE_PROPS[key] for key in ("start", "end")}
 PLAYER = {
@@ -224,7 +231,7 @@ class PlayerTools(SegmentedTools):
         level = _need(args, "level", "the level number.")
         start, end = self._range(run, args)
         return self._read(
-            level_attempts.attempts,
+            level_attempts,
             self.storage,
             game_id,
             start,
@@ -238,7 +245,7 @@ class PlayerTools(SegmentedTools):
     def tool_get_level_designs(self, run, game_id, args):
         start, end = self._range(run, args)
         return self._read(
-            level_attempts.designs,
+            level_designs,
             self.storage,
             game_id,
             start,
@@ -252,7 +259,7 @@ class PlayerTools(SegmentedTools):
     def tool_get_level_outliers(self, run, game_id, args):
         start, end = self._range(run, args)
         return self._read(
-            level_difficulty.find,
+            ch_levels_difficulty.find,
             self.storage,
             game_id,
             start,
@@ -264,7 +271,7 @@ class PlayerTools(SegmentedTools):
     def tool_get_who_stays(self, run, game_id, args):
         start, end = self._range(run, args)
         return self._read(
-            separators.analyse,
+            ch_separators.analyse,
             self.storage,
             game_id,
             start,
@@ -276,7 +283,7 @@ class PlayerTools(SegmentedTools):
 
     def tool_get_churn_risk(self, run, game_id, args):
         return self._read(
-            churn_risk.at_risk,
+            ch_churn.at_risk,
             self.storage,
             game_id,
             args.get("state") or "any",
@@ -286,13 +293,13 @@ class PlayerTools(SegmentedTools):
     def tool_get_player_profile(self, run, game_id, args):
         player = _need(args, "player", "the player id.")
         start, end = self._range(run, args)
-        return self._read(player_tools.profile, self.storage, game_id, str(player), start, end)
+        return self._read(ch_player.profile, self.storage, game_id, str(player), start, end)
 
     def tool_get_player_raw_events(self, run, game_id, args):
         player = _need(args, "player", "the player id.")
         start, end = self._range(run, args)
         return self._read(
-            player_tools.raw_events,
+            ch_player.raw_events,
             self.storage,
             game_id,
             str(player),
@@ -309,7 +316,7 @@ class PlayerTools(SegmentedTools):
         event = _need(args, "event", "the exact event name.")
         start, end = self._range(run, args)
         return self._read(
-            counting.count_events,
+            ch_counting.count_events,
             self.storage,
             game_id,
             start,

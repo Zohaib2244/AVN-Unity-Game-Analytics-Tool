@@ -3,6 +3,8 @@
 from . import compare, game_setup, group_library, highlights, insights
 from .nutbot_base import RANGE_PROPS, ToolError, _tool
 from .segments import SegmentedTools
+from .ch.pages import compare as ch_compare
+from .ch.pages import game_setup as ch_game_setup
 
 SAVED_KINDS = ("funnels", "groups", "highlights", "reports")
 MAX_SAVED = 40
@@ -96,10 +98,10 @@ class ExtraTools(SegmentedTools):
 
     def tool_get_game_setup(self, run, game_id, args):
         start, end = self._range(run, args)
-        return self._read(game_setup.setup, self.storage, game_id, start, end)
+        return self._read(ch_game_setup.setup, self.storage, game_id, start, end)
 
     def tool_get_data_health(self, run, game_id, args):
-        return self._read(game_setup.data_health, self.storage, game_id, args.get("days"))
+        return self._read(ch_game_setup.data_health, self.storage, game_id, args.get("days"))
 
     def tool_get_analysis_guide(self, run, game_id, args):
         return game_setup.guide(args.get("topic"))
@@ -107,7 +109,7 @@ class ExtraTools(SegmentedTools):
     def tool_compare_versions(self, run, game_id, args):
         start, end = self._range(run, args)
         return self._read(
-            compare.versions,
+            ch_compare.versions,
             self.storage,
             game_id,
             start,

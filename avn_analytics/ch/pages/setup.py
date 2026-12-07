@@ -1,9 +1,38 @@
-"""Live SDK inspection and the standard-version badge from ClickHouse receipts."""
+"""Live SDK inspection and the standard-version badge from ClickHouse receipts.
+
+Live events (`tail`): what a game is sending right now, newest last, for checking an SDK
+integration. Every event is shown, editor and development builds included, since those are what
+an integration test sends. With player filters, the first look reads only the newest SCAN_ROWS
+receipts, so it stays quick on a large game; later looks only read what arrived since.
+"""
 
 import json
 
-from ... import live_tail
 from ..filters import Binder
+
+MAX_EVENTS = 200
+SCAN_ROWS = 50_000
+
+
+def _event(row):
+    try:
+        payload = json.loads(row["payload"])
+    except ValueError:
+        payload = {}
+    params = payload.get("params")
+    return {
+        "cursor": row["rowid"],
+        "event_id": row["event_id"],
+        "name": row["name"],
+        "client_ts": row["client_ts"],
+        "server_ts": row["server_ts"],
+        "user_id": payload.get("user_id"),
+        "device_id": payload.get("device_id"),
+        "session_id": payload.get("session_id"),
+        "app_version": payload.get("app_version"),
+        "environment": payload.get("environment"),
+        "params": params if isinstance(params, dict) else {},
+    }
 
 
 def game_version(clickhouse, storage, game_id, recent=5000):
@@ -20,7 +49,7 @@ def game_version(clickhouse, storage, game_id, recent=5000):
 
 
 def tail(clickhouse, storage, game_id, after=None, player=None, limit=100, *, excluded=None):
-    """live_tail.tail from ClickHouse: events received after the `after` cursor (or the newest
+    """Events received after the `after` cursor (or the newest
     `limit`), oldest first.
 
     The cursor is the receipt time in microseconds since the epoch (a JSON-safe integer), and each
@@ -31,7 +60,7 @@ def tail(clickhouse, storage, game_id, after=None, player=None, limit=100, *, ex
     events, like the live meter, without FINAL: a duplicate is shown once (`LIMIT 1 BY`).
     """
     storage.get_game(game_id)
-    limit = max(1, min(int(limit), live_tail.MAX_EVENTS))
+    limit = max(1, min(int(limit), MAX_EVENTS))
     player = (player or "").strip() or None
     b = Binder()
     received = "toUnixTimestamp64Micro(events.server_time)"
@@ -47,7 +76,7 @@ def tail(clickhouse, storage, game_id, after=None, player=None, limit=100, *, ex
         # The newest SCAN_ROWS events only: everything received after the next older one.
         older = clickhouse.read(
             f"""SELECT {received} FROM events WHERE {game}
-                ORDER BY events.server_time DESC LIMIT 1 OFFSET {live_tail.SCAN_ROWS}""",
+                ORDER BY events.server_time DESC LIMIT 1 OFFSET {SCAN_ROWS}""",
             b.values,
         ).result_rows
         scanned_from = older[0][0] if older else 0
@@ -91,7 +120,7 @@ def tail(clickhouse, storage, game_id, after=None, player=None, limit=100, *, ex
     for received_us, event_id in keys:
         envelope = json.loads(envelopes[event_id])
         events.append(
-            live_tail._event(
+            _event(
                 {
                     "payload": envelopes[event_id],
                     "event_id": event_id,

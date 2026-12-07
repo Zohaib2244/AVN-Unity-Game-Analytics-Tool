@@ -17,7 +17,7 @@ from collections import defaultdict, deque
 
 from fastapi import HTTPException
 
-from . import mcp_protocol, readbudget, usage
+from . import mcp_protocol, usage
 from .nutbot import TOOLS, Run
 from .nutbot_extras import EXTRA_READ_ONLY
 from .nutbot_playertools import PLAYER_READ_ONLY
@@ -172,9 +172,6 @@ class McpServer:
                 self._query_slots.release()
 
     def _run_tool(self, key, name, arguments):
-        readbudget.name(f"mcp {name}")
-        if self.nutbot._ch_reader() is None:
-            readbudget.check()
         if not self._within_rate(key["id"]):
             return "Too many calls this minute. Wait a little and try again.", True
         self.keys.used(key["id"])
@@ -198,10 +195,7 @@ class McpServer:
             can_write=False,
             defaults=self.nutbot._defaults({}),
         )
-        result = self.nutbot._answer_tool(run, name, {**arguments, "game_id": game_id})
-        if self.nutbot._ch_reader() is None:
-            readbudget.check()
-        return result
+        return self.nutbot._answer_tool(run, name, {**arguments, "game_id": game_id})
 
     def _list_games(self, games):
         names = self.accounts.workspace_names()

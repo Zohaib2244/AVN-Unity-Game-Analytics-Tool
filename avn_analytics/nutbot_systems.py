@@ -7,6 +7,10 @@ five honour `segment`; so does get_where_it_breaks (segment_performance.py).
 from . import ads, segment_performance, stability, systems
 from .nutbot_base import RANGE_PROPS, _tool
 from .segments import SEGMENT_SCHEMA, SegmentedTools
+from .ch.pages import ads as ch_ads
+from .ch.pages import performance as ch_performance
+from .ch.pages import stability as ch_stability
+from .ch.pages import systems as ch_systems
 
 LIMIT = {
     "type": "integer",
@@ -95,13 +99,13 @@ class SystemTools(SegmentedTools):
     def tool_get_ad_impact(self, run, game_id, args):
         start, end = self._range(run, args)
         return self._read(
-            ads.impact, self.storage, game_id, start, end, self._segment_filters(run, args)
+            ch_ads.impact, self.storage, game_id, start, end, self._segment_filters(run, args)
         )
 
     def tool_get_stability(self, run, game_id, args):
         start, end = self._range(run, args)
         return self._read(
-            stability.stability,
+            ch_stability.stability,
             self.storage,
             game_id,
             start,
@@ -114,7 +118,7 @@ class SystemTools(SegmentedTools):
     def tool_get_where_it_breaks(self, run, game_id, args):
         start, end = self._range(run, args)
         return self._read(
-            segment_performance.report,
+            ch_performance.report,
             self.storage,
             game_id,
             start,
@@ -126,7 +130,7 @@ class SystemTools(SegmentedTools):
     def tool_get_economy(self, run, game_id, args):
         start, end = self._range(run, args)
         return self._read(
-            systems.economy,
+            ch_systems.economy,
             self.storage,
             game_id,
             start,
@@ -139,13 +143,13 @@ class SystemTools(SegmentedTools):
     def tool_get_onboarding(self, run, game_id, args):
         start, end = self._range(run, args)
         return self._read(
-            systems.onboarding, self.storage, game_id, start, end, self._segment_filters(run, args)
+            ch_systems.onboarding, self.storage, game_id, start, end, self._segment_filters(run, args)
         )
 
     def tool_get_store(self, run, game_id, args):
         start, end = self._range(run, args)
         return self._read(
-            systems.store,
+            ch_systems.store,
             self.storage,
             game_id,
             start,
