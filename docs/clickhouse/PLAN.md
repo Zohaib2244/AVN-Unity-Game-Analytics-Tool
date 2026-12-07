@@ -347,6 +347,10 @@ projection, or as a last resort a duplicate-safe view), never a new summary subs
 
 Problems found after cutover are fixed forward; there is no switch back.
 
+Versioning: every release before cutover stays 0.1.x (additive, off by default). The cutover-and-
+removal release is **v0.2.0** (`scripts/deploy.sh --release minor`): ClickHouse becomes required and
+a 0.1.x release can no longer run on the same data.
+
 ### Phase 8 — Measure, then cap (≈ 2 weeks of normal running, then ½ day)
 
 - Record ClickHouse memory and CPU (`system.asynchronous_metric_log`, `docker stats`) through
