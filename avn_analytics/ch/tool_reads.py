@@ -57,6 +57,8 @@ class ToolReads:
     clickhouse = None
 
     def _ch_reader(self):
+        if self.clickhouse is None:
+            return None
         return reader(self.settings, self.clickhouse)
 
     def _read(self, function, *args, **kwargs):
