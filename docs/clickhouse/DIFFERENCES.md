@@ -106,3 +106,50 @@ place); ClickHouse orders them by LEVEL_ID.
 A level number that does not fit a 64-bit integer (`1e20`) is not a level number in SQL; Python
 read it as one (pinned by `_Labeler` in `tests/test_ch_levels.py`). Like the funnel step
 numbers, Python's underscore spelling (`1_000`) is not read as a number either.
+
+## Pages, wave B (`ch/pages/`, phase 5)
+
+Filter menus, the mappings verdict, Events and one event's detail, Content / catalog, one
+player's summary, the Players list, its chip options, saved-group counts and listed players'
+values, and Level difficulty are asked the same questions as their SQLite functions, directly and
+through their routes with `AVN_READS` set either way (`tests/test_ch_pages_wave_b.py`), and
+answer identically on the test games except:
+
+### Envelope values that were numbers, shown (filter menus, event detail, Players)
+
+The parity fixture's old row with `"app_version": 7` (see "Envelope values that were numbers"
+above) is shown as the text `"7"`: in the version filter menu and the newest published build, in
+an event's versions and newest version, and as a player's newest version. SQLite showed the
+number `7`, and in the filter menu sorted it before every text value among values with as many
+players and events.
+
+- Affected: legacy rows only.
+- Pinned by: `_texted` and `_menus_settled` in `tests/test_ch_pages_wave_b.py` (the SQLite answer
+  with that number written as text must equal the ClickHouse one; without the legacy row, the
+  SDK game's menus must match in order too).
+
+### Order of values that tie (Content / catalog)
+
+Content lists each event's parameters, most sent first, and up to 50 of each parameter's values,
+most common first. Among values (and parameters) sent equally often SQLite returned them in its
+sorter's order, which follows no rule a reader can see (neither the value nor the order sent);
+ClickHouse orders them by value, numbers by size, and parameters by name. When the 50th value
+ties with others, which of them make the list can differ.
+
+- Affected: the order of tied values and parameters, and which tied values fill the last places.
+- Pinned by: `_catalog_settled` in `tests/test_ch_pages_wave_b.py` (ties ordered by text, the
+  values tying with the 50th left out, every count and the order of events must match).
+
+### Still answered from SQLite
+
+- Players list value columns (a parameter's latest, first or most common value) and the money
+  sorts (campaign, earned, paid back) work out each player's value in Python over every listed
+  player; the route keeps asking SQLite for those (`players_list.supports`).
+- Cost, paid-back and churn-risk chips name players found by the cost service join and Churn risk:
+  `player_chips.resolve_costs` still finds them as today before ClickHouse counts or filters.
+
+### Reads without FINAL
+
+The mappings verdict (does any recent event stand for a moment or match a rule) and the event
+names it reads read without `FINAL`: a duplicate cannot change whether something matched. Every
+count of a range reads with `FINAL`.

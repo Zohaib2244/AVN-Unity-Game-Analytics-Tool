@@ -167,11 +167,13 @@ def players(
                l.total_play_seconds AS total_play_seconds,
                {version_key_sql("p.app_version")} AS version_sort
         FROM ({grouped}) AS p LEFT JOIN ({lengths}) AS l ON l.player = p.player"""
-    (counted,) = rows(
+    # Two plain reads rather than one with two scalar subqueries: each subquery would carry the
+    # environment join and its own pipeline under FINAL.
+    (total,) = rows(clickhouse, f"SELECT count() AS total FROM ({grouped})", b.values)
+    (anonymous,) = rows(
         clickhouse,
-        f"""SELECT (SELECT count() FROM ({grouped})) AS total,
-                   (SELECT count() FROM {scope.from_sql}
-                    WHERE {scope.where} AND NOT {IDENTIFIED}) AS anonymous_events""",
+        f"""SELECT count() AS events FROM {scope.from_sql}
+            WHERE {scope.where} AND NOT {IDENTIFIED}""",
         b.values,
     )
     found = rows(
@@ -203,7 +205,7 @@ def players(
         page.append(item)
     highest, last_events = _progress(clickhouse, scope, [item["player"] for item in page])
     return insights.player_listing_answer(
-        page, counted["total"], counted["anonymous_events"], metrics, highest, last_events
+        page, total["total"], anonymous["events"], metrics, highest, last_events
     )
 
 
