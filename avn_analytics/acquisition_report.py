@@ -172,7 +172,9 @@ def _rows(players, group_by, state, cost_rows, last_day):
             if has_cost
             else _with_cost(row, None, None, value)
         )
-    rows.sort(key=lambda row: (-row["installs"], str(row["value"])))
+    # One campaign name can run on several media sources: the source settles their order, so it
+    # doesn't depend on the order the players were read in.
+    rows.sort(key=lambda row: (-row["installs"], str(row["value"]), str(row.get("source") or "")))
     return rows
 
 
