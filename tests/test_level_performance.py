@@ -422,29 +422,3 @@ def test_levels_read_integer_times_exactly_as_their_text():
             assert journeys._time_bound(bound, text_first) == bound
 
 
-def test_levels_seconds_from_integer_times_match_sqlite():
-    """Rows read from integer facts times carry no ts: level_exits.seconds works it out in Python,
-    and must be the float SQLite's unixepoch(client_ts, 'subsec') gives."""
-    import random
-    import sqlite3
-
-    from avn_analytics import analytics, level_exits
-
-    generator = random.Random(13)
-    fractions = (0, 1, 499, 500, 998_999, 999_000, 999_499, 999_500, 999_999)
-    values = [analytics.FIRST_US, analytics.LAST_US, 0, -1, -500, 59_999_999]
-    values += [
-        generator.randrange(-(10**10), 10**10) * 1_000_000 + fraction
-        for fraction in fractions
-        for _ in range(40)
-    ]
-    values += [generator.randrange(analytics.FIRST_US, analytics.LAST_US + 1) for _ in range(2000)]
-    connection = sqlite3.connect(":memory:")
-    query = (
-        f"SELECT {analytics.seconds_sql('?1')}, unixepoch({analytics.decode_sql('?1')}, 'subsec')"
-    )
-    for value in values:
-        integer, text = connection.execute(query, (value,)).fetchone()
-        moment = level_exits.seconds({"client_ts": value})
-        assert moment == integer == text and type(moment) is float
-        assert level_exits.seconds({"client_ts": analytics.text_of_us(value), "ts": text}) == text

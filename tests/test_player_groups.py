@@ -18,7 +18,7 @@ NOW = datetime(2026, 10, 6, 12, tzinfo=UTC)
 BASE = datetime(2026, 10, 4, 10, tzinfo=UTC)
 
 
-@pytest.fixture(params=["legacy", "facts"])
+@pytest.fixture
 def backend(tmp_path, monkeypatch, request):
     class Clock(datetime):
         @classmethod
@@ -32,8 +32,8 @@ def backend(tmp_path, monkeypatch, request):
         lan_admin=False,
         access_team_domain="example.cloudflareaccess.com",
         access_audience="test-audience",
-        analytics_read_mode=request.param,
-        read_cache_seconds=0,
+        
+        
     )
     with TestClient(create_app(settings, admin=True, access_keys={})) as client:
         yield client

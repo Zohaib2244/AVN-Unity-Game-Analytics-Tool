@@ -36,7 +36,7 @@ def tally(clickhouse):
 
 
 def test_dual_write_round_trips_every_field(clickhouse, clickhouse_settings):
-    app = create_app(replace(clickhouse_settings, events_store="both"))
+    app = create_app(replace(clickhouse_settings))
     with TestClient(app) as ingest:
         game = register(app)
         incoming = event(
@@ -103,7 +103,7 @@ def test_dual_write_round_trips_every_field(clickhouse, clickhouse_settings):
 
 
 def test_clickhouse_concurrent_retries_and_game_scope(clickhouse, clickhouse_settings, monkeypatch):
-    app = create_app(replace(clickhouse_settings, events_store="clickhouse"))
+    app = create_app(replace(clickhouse_settings))
     clickhouse.writer.command("SYSTEM STOP MERGES events")
     incoming = event()
     barrier = Barrier(2)
@@ -146,7 +146,7 @@ def test_clickhouse_unreachable_at_startup(tmp_path, caplog, mode, status, nrows
         reserved.bind(("127.0.0.1", 0))
         settings = Settings(
             data_dir=tmp_path,
-            events_store=mode,
+            
             clickhouse_url=f"http://127.0.0.1:{reserved.getsockname()[1]}",
         )
         app = create_app(settings)
@@ -161,7 +161,7 @@ def test_clickhouse_unreachable_at_startup(tmp_path, caplog, mode, status, nrows
 
 
 def test_dual_write_retry_uses_original_receipt(clickhouse, clickhouse_settings, monkeypatch):
-    app = create_app(replace(clickhouse_settings, events_store="both"))
+    app = create_app(replace(clickhouse_settings))
     incoming = event(client_ts="1850-01-01T00:00:00Z")
     with TestClient(app) as ingest:
         game = register(app)

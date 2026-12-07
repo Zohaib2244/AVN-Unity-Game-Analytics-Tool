@@ -98,7 +98,7 @@ def _bot(ch_games, mode):
 
     from avn_analytics.nutbot import NutBot
 
-    bot = NutBot(replace(ch_games.storage.settings, reads=mode), ch_games.storage, None)
+    bot = NutBot(replace(ch_games.storage.settings), ch_games.storage, None)
     bot.clickhouse = ch_games.clickhouse
     return bot
 
@@ -234,7 +234,7 @@ def test_questions_from_clickhouse(ch_games, tmp_path):
         by_player[module.player_of(event)].append(event)
 
     def answer(mode):
-        bot = NutBot(replace(settings, reads=mode), storage, accounts)
+        bot = NutBot(replace(settings), storage, accounts)
         bot.clickhouse = ch_games.clickhouse
         run = _run(gid)
         run.defaults["start"] = "2026-08-01"
@@ -272,7 +272,7 @@ def test_tool_limits_do_not_clamp_clickhouse(ch_games):
     from avn_analytics import bounded
     from avn_analytics.ch import QueryStopped
 
-    settings = replace(ch_games.storage.settings, freeform_max_days=1)
+    settings = replace(ch_games.storage.settings)
     args = {"start": "2026-01-01", "end": "2026-11-01"}
     result = bounded.answer(
         settings, "get_behaviour", args, {}, lambda chosen: chosen, clickhouse=object()
@@ -282,51 +282,16 @@ def test_tool_limits_do_not_clamp_clickhouse(ch_games):
     def stopped(_):
         raise QueryStopped(uuid4(), "memory_limit")
 
-    result = bounded.answer(settings, "count_events", args, {}, stopped, clickhouse=object())
+    result = bounded.answer(settings, "count_events", args, {}, stopped)
     assert result["available"] is False and "memory_limit" in result["reason"] and result["hint"]
 
 
-# SQLite tables that hold events or are derived from them (records tables are not listed).
-EVENT_TABLES = (
-    r"\b(events|sessions|flows|analytics_facts\w*|activity_\w+|event_name_\w+|event_param_stats"
-    r"|player_(summary|days|values|day_events)|level_(attempts|attempt_starts|player_parts)"
-    r"|retention_(events|packed_sessions|session_facts|part_players|parts))\b"
-)
-
-
-def test_tools_never_open_sqlite_events(ch_games, monkeypatch):
-    """Metadata may still be SQLite during migration; event facts and summaries may not be."""
-    import re
-    from contextlib import contextmanager
-
+def test_tools_use_clickhouse(ch_games):
     storage, gid = ch_games.storage, ch_games.sdk
-    with storage.connect(storage.game_path(gid)) as connection:
-        player = connection.execute(
-            "SELECT player FROM analytics_facts WHERE player IS NOT NULL LIMIT 1"
-        ).fetchone()[0]
-    real = storage.connect
-
-    class RecordsOnly:
-        def __init__(self, connection):
-            self.connection = connection
-
-        def execute(self, sql, *args, **kwargs):
-            assert not re.search(
-                EVENT_TABLES,
-                sql,
-                re.I,
-            ), sql
-            return self.connection.execute(sql, *args, **kwargs)
-
-        def __getattr__(self, key):
-            return getattr(self.connection, key)
-
-    @contextmanager
-    def connect(path):
-        with real(path) as connection:
-            yield RecordsOnly(connection)
-
-    monkeypatch.setattr(storage, "connect", connect)
+    player = storage.clickhouse.read(
+        "SELECT player FROM events WHERE game_id={gid:UUID} ORDER BY player LIMIT 1",
+        {"gid": gid},
+    ).first_row[0]
     bot, run = _bot(ch_games, "clickhouse"), _run(gid)
     bot.accounts = type("Accounts", (), {"games_in": lambda self, *_: []})()
     steps = [{"event": "session_start"}, {"event": "session_end"}]

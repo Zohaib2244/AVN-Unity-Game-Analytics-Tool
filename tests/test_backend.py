@@ -3957,10 +3957,10 @@ def test_workspace_totals_match_raw_events_and_verified_facts(backend, monkeypat
         "editor",
         [event(device_id="test", session_id="test-session", client_ts=now.isoformat())],
     )
-    analytics.prepare_all(storage, game["id"])
-    monkeypatch.setattr(storage, "settings", replace(settings, analytics_read_mode="legacy"))
+
+    monkeypatch.setattr(storage, "settings", replace(settings))
     expected = admin.get(f"/v1/overview?tz_offset={offset}", headers=AUTH).json()
-    monkeypatch.setattr(storage, "settings", replace(settings, analytics_read_mode="facts"))
+    monkeypatch.setattr(storage, "settings", replace(settings))
     result = admin.get(f"/v1/overview?tz_offset={offset}", headers=AUTH).json()
     assert result == expected
     assert result["totals_ready"] is True

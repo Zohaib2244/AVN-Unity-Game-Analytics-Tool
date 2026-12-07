@@ -1,3 +1,4 @@
+from avn_analytics.ch.pages.levels_difficulty import find as ch_level_difficulty_find
 """Level difficulty finder: pure flagging, and a small game with one planted hard level."""
 
 import pytest
@@ -5,7 +6,7 @@ from fastapi.testclient import TestClient
 from test_backend import TOKEN, register, send
 from test_playertools import END, NO_FILTERS, START, level, started
 
-from avn_analytics import analytics, level_difficulty
+from avn_analytics import level_difficulty
 from avn_analytics.api import create_app
 from avn_analytics.config import Settings
 
@@ -69,10 +70,10 @@ def _events():
     return events
 
 
-@pytest.fixture(params=["legacy", "facts"])
+@pytest.fixture
 def hard_game(tmp_path, request):
     settings = Settings(
-        data_dir=tmp_path / "data", admin_token=TOKEN, analytics_read_mode=request.param
+        data_dir=tmp_path / "data", admin_token=TOKEN
     )
     with TestClient(create_app(settings, admin=True)) as admin:
         game = register(admin)
@@ -81,14 +82,12 @@ def hard_game(tmp_path, request):
             for first in range(0, len(events), 400):
                 assert send(ingest, game, events[first : first + 400]).status_code == 200
         storage = admin.app.state.storage
-        if request.param == "facts":
-            analytics.prepare_all(storage, game["id"])
         yield admin, game, storage
 
 
 def test_the_planted_hard_level_is_found(hard_game):
     admin, game, storage = hard_game
-    data = level_difficulty.find(storage, game["id"], START, END, NO_FILTERS, min_attempts=20)
+    data = ch_level_difficulty_find(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, min_attempts=20)
     assert data["available"] is True
     assert [item["level"] for item in data["levels"]] == [5]
     assert data["levels"][0]["fail_rate"] == 0.75
@@ -109,7 +108,7 @@ def test_a_game_without_level_events_gets_a_sentence(tmp_path):
     settings = Settings(data_dir=tmp_path / "data", admin_token=TOKEN)
     with TestClient(create_app(settings, admin=True)) as admin:
         game = register(admin)
-        data = level_difficulty.find(admin.app.state.storage, game["id"], START, END, NO_FILTERS)
+        data = ch_level_difficulty_find(admin.app.state.storage.clickhouse, admin.app.state.storage, game["id"], START, END, NO_FILTERS)
     assert data["available"] is False and data["note"]
 
 
@@ -136,5 +135,5 @@ def test_a_level_with_few_tries_is_not_flagged_but_the_same_rate_with_many_is():
 
 def test_the_answer_counts_the_levels_that_stand_out(hard_game):
     admin, game, storage = hard_game
-    data = level_difficulty.find(storage, game["id"], START, END, NO_FILTERS, min_attempts=20)
+    data = ch_level_difficulty_find(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, min_attempts=20)
     assert data["levels_flagged"] == 1 and "stand out in all" not in data["summary"]

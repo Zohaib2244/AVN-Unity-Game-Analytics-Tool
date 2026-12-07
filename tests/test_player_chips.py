@@ -138,7 +138,7 @@ def test_cost_memberships_are_not_truncated_or_limited_by_sql_variables(tmp_path
     from avn_analytics.models import GameCreate
     from avn_analytics.storage import Storage
 
-    storage = Storage(Settings(data_dir=tmp_path, read_cache_seconds=0))
+    storage = Storage(Settings(data_dir=tmp_path))
     storage.initialize()
     game = storage.register_game(
         GameCreate(name="Synthetic", bundle_id="com.example.synthetic", platform="android")

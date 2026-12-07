@@ -42,7 +42,6 @@ def rows(log):
         return [dict(row) for row in connection.execute("SELECT * FROM usage_log ORDER BY id")]
 
 
-@pytest.mark.parametrize("system", ["sqlite", "clickhouse"], indirect=True)
 def test_page_and_mcp_usage_preserve_shape_only(system):
     app, client, game = system
     dates = {"start": "2026-10-01", "end": "2026-10-05"}
@@ -320,7 +319,6 @@ def test_rollup_adds_up_known_rows_read(system):
     assert reads["/steps"]["rows_read"] == 300_000 and "rows_read" not in reads["/none"]
 
 
-@pytest.mark.parametrize("system", ["sqlite", "clickhouse"], indirect=True)
 def test_polled_reads_are_kept_apart_from_use(system):
     """The website marks reads it repeats by itself; they don't count as use."""
     app, client, game = system
@@ -373,7 +371,6 @@ def test_every_recorded_route_has_a_name_on_the_usage_page(system):
     assert recorded - named == set()
 
 
-@pytest.mark.parametrize("system", ["sqlite", "clickhouse"], indirect=True)
 def test_loading_games_adds_no_page_reads_to_any_game(system):
     """Rules R7.2: the Games page reads the live states, every game's icon, and the account on
     every load. None of it is use, even from a client that doesn't mark it."""

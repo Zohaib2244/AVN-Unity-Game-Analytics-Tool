@@ -1,3 +1,4 @@
+from avn_analytics.ch.pages.performance import report as ch_segment_performance_report
 """Where it breaks: pure flagging, and a small game with a planted low-end device cluster."""
 
 import pytest
@@ -5,7 +6,7 @@ from fastapi.testclient import TestClient
 from test_backend import AUTH, TOKEN, event, register
 from test_playertools import END, NO_FILTERS, START
 
-from avn_analytics import analytics, segment_performance
+from avn_analytics import segment_performance
 from avn_analytics.api import create_app
 from avn_analytics.config import Settings
 
@@ -117,10 +118,10 @@ def _events():
     return sent
 
 
-@pytest.fixture(params=["legacy", "facts"])
+@pytest.fixture
 def game(tmp_path, request):
     settings = Settings(
-        data_dir=tmp_path / "data", admin_token=TOKEN, analytics_read_mode=request.param
+        data_dir=tmp_path / "data", admin_token=TOKEN
     )
     with TestClient(create_app(settings, admin=True)) as admin:
         game = register(admin)
@@ -136,14 +137,12 @@ def game(tmp_path, request):
                     )
                     assert response.status_code == 200, response.text
         storage = admin.app.state.storage
-        if request.param == "facts":
-            analytics.prepare_all(storage, game["id"])
         yield admin, game, storage
 
 
 def test_the_planted_low_end_cluster_is_found_in_every_dimension(game):
     admin, game, storage = game
-    data = segment_performance.report(storage, game["id"], START, END, NO_FILTERS)
+    data = ch_segment_performance_report(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS)
     assert data["available"] is True
     assert data["everyone"]["exit_total"] == 210
     assert data["everyone"]["exit_bad"] == 30 + 4
@@ -208,8 +207,7 @@ def test_players_without_a_device_snapshot_are_unknown_not_dropped(tmp_path):
             assert (
                 ingest.post("/v1/events", headers=key, json={"events": events}).status_code == 200
             )
-        data = segment_performance.report(
-            admin.app.state.storage, game["id"], START, END, NO_FILTERS
+        data = ch_segment_performance_report(admin.app.state.storage.clickhouse, admin.app.state.storage, game["id"], START, END, NO_FILTERS
         )
         tier = data["dimensions"]["device_tier"]
         assert tier["available"] is False and tier["unknown_players"] == 1
@@ -222,8 +220,7 @@ def test_a_game_without_launches_or_ads_gets_a_sentence(tmp_path):
     settings = Settings(data_dir=tmp_path / "data", admin_token=TOKEN)
     with TestClient(create_app(settings, admin=True)) as admin:
         game = register(admin)
-        data = segment_performance.report(
-            admin.app.state.storage, game["id"], START, END, NO_FILTERS
+        data = ch_segment_performance_report(admin.app.state.storage.clickhouse, admin.app.state.storage, game["id"], START, END, NO_FILTERS
         )
         assert data["available"] is False and "may not send" in data["note"]
 

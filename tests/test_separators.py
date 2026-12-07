@@ -1,3 +1,4 @@
+from avn_analytics.ch.pages.separators import analyse as ch_separators_analyse
 """What separates players who stay or pay: the pure comparison, and a game with planted facts."""
 
 from datetime import date
@@ -7,7 +8,7 @@ from fastapi.testclient import TestClient
 from test_backend import AUTH, TOKEN, event, register
 from test_playertools import NO_FILTERS
 
-from avn_analytics import analytics, separators
+from avn_analytics import separators
 from avn_analytics.api import create_app
 from avn_analytics.config import Settings
 from avn_analytics.exports import period_bounds
@@ -114,10 +115,10 @@ def _events():
     return sent
 
 
-@pytest.fixture(params=["legacy", "facts"])
+@pytest.fixture
 def game(tmp_path, request):
     settings = Settings(
-        data_dir=tmp_path / "data", admin_token=TOKEN, analytics_read_mode=request.param
+        data_dir=tmp_path / "data", admin_token=TOKEN
     )
     with TestClient(create_app(settings, admin=True)) as admin:
         game = register(admin)
@@ -134,8 +135,6 @@ def game(tmp_path, request):
                     )
                     assert response.status_code == 200, response.text
         storage = admin.app.state.storage
-        if request.param == "facts":
-            analytics.prepare_all(storage, game["id"])
         yield admin, game, storage
 
 
@@ -145,7 +144,7 @@ def labels(items):
 
 def test_the_planted_first_day_fact_is_found_and_the_noise_is_not(game):
     admin, game, storage = game
-    data = separators.analyse(storage, game["id"], START, END, NO_FILTERS, "day_7")
+    data = ch_separators_analyse(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "day_7")
     assert data["available"] is True
     assert data["players"] == 400  # the ten who opened on Oct 19 have no day 7 yet
     assert "had “Level · Completed” on their first day" in labels(data["more_likely"])
@@ -177,7 +176,7 @@ def test_the_planted_first_day_fact_is_found_and_the_noise_is_not(game):
 
 def test_paying_leaves_out_the_purchases_and_still_finds_the_fact(game):
     _, game, storage = game
-    data = separators.analyse(storage, game["id"], START, END, NO_FILTERS, "pays")
+    data = ch_separators_analyse(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "pays")
     assert data["available"] is True and data["outcome_label"] == "paid in their first 7 days"
     everything = labels(data["more_likely"] + data["less_likely"])
     assert not any("IAP" in label for label in everything)
@@ -187,17 +186,17 @@ def test_paying_leaves_out_the_purchases_and_still_finds_the_fact(game):
 def test_asking_for_what_cannot_be_answered_says_so(game):
     admin, game, storage = game
     with pytest.raises(ValueError, match="outcome is one of"):
-        separators.analyse(storage, game["id"], START, END, NO_FILTERS, "day_9")
+        ch_separators_analyse(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "day_9")
     with pytest.raises(ValueError, match="window_days is a whole number"):
-        separators.analyse(storage, game["id"], START, END, NO_FILTERS, "day_7", 9)
+        ch_separators_analyse(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "day_7", 9)
     with pytest.raises(ValueError, match="day 3 or later"):
-        separators.analyse(storage, game["id"], START, END, NO_FILTERS, "day_1", 3)
+        ch_separators_analyse(storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, "day_1", 3)
     nobody = period_bounds("custom", date(2026, 9, 1), date(2026, 9, 5))
-    data = separators.analyse(storage, game["id"], *nobody, NO_FILTERS)
+    data = ch_separators_analyse(storage.clickhouse, storage, game["id"], *nobody, NO_FILTERS)
     assert data["available"] is False and "first time" in data["note"]
     # the Oct 19 players alone are too few and their day 7 is not over
     late = period_bounds("custom", date(2026, 10, 19), date(2026, 10, 20))
-    data = separators.analyse(storage, game["id"], *late, NO_FILTERS)
+    data = ch_separators_analyse(storage.clickhouse, storage, game["id"], *late, NO_FILTERS)
     assert data["available"] is False and "Too few players" in data["note"]
 
 
@@ -205,7 +204,6 @@ def test_a_game_that_sends_no_purchases_gets_a_sentence(tmp_path):
     settings = Settings(data_dir=tmp_path / "data", admin_token=TOKEN)
     with TestClient(create_app(settings, admin=True)) as admin:
         game = register(admin)
-        data = separators.analyse(
-            admin.app.state.storage, game["id"], START, END, NO_FILTERS, "pays"
+        data = ch_separators_analyse(admin.app.state.storage.clickhouse, admin.app.state.storage, game["id"], START, END, NO_FILTERS, "pays"
         )
         assert data["available"] is False and "IAP_ANALYSIS Purchased" in data["note"]

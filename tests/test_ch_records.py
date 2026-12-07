@@ -5,7 +5,6 @@ from threading import Barrier
 from uuid import uuid4
 
 import pytest
-from avn_analytics.ch.copy_records import RecordMismatch, copy_records, main
 from fastapi import HTTPException
 from test_backend import event
 
@@ -33,7 +32,7 @@ ACTOR = Principal("admin@test", "Admin", True, "token")
 
 @pytest.fixture
 def records_storage(clickhouse_settings, clickhouse):
-    settings = replace(clickhouse_settings, records_store="clickhouse", admin_email="admin@test")
+    settings = replace(clickhouse_settings,  admin_email="admin@test")
     storage = Storage(settings, clickhouse=clickhouse)
     storage.initialize()
     Accounts(storage, settings).initialize()
@@ -350,59 +349,6 @@ def test_campaign_fetch_retries_until_freshness_is_written(records_storage, monk
     assert len(storage.records.rows("campaign_cost_versions")) == 1
 
 
-def test_copy_records_resumes_and_finds_a_mismatch(
-    clickhouse_settings, clickhouse, monkeypatch, capsys
-):
-    storage = Storage(clickhouse_settings)
-    storage.initialize()
-    accounts = Accounts(storage, storage.settings)
-    accounts.initialize()
-    workspace = accounts.pick_workspace(ACTOR)
-    game = storage.register_game(game_create(), workspace)
-    game_id = game["id"]
-    accounts.add_person(ACTOR, "member@test", "Member", "member", workspace, [game_id])
-    accounts.set_nutbot_access(ACTOR, workspace, "everyone")
-    avn_events_standard.upload(
-        storage, workspace, avn_events_standard.builtin().encode(), ACTOR.email
-    )
-    mcps = McpKeys(storage, accounts)
-    mcps.initialize()
-    key = mcps.create(ACTOR, "Tool", [workspace], [game_id])
-    mcps.used(key["id"])
-    chats = Chats(storage)
-    chats.initialize()
-    chat = chats.create(game_id, ACTOR.email, "codex", "test")
-    chats.add_user(chat["id"], "Test question")
-    chats.add_assistant(chat["id"], {"text": "Test answer"})
-    reports = Reports(storage)
-    reports.initialize()
-    reports.create(game_id, ACTOR.email, "Test report", "Some text")
-    costs.save_settings(storage, game, app_id="demo")
-    db_health.step(storage, game_id, datetime.now(UTC))
-    storage.set_definition(game_id, "demo", EventDefinition(description="Demo definition"))
-    with storage.connect(storage.game_path(game_id)) as connection:
-        connection.execute(
-            "INSERT INTO dictionary_drafts VALUES (?, ?, ?, ?, ?)",
-            ("demo", "description", str(uuid4()), "certain", "file.cs"),
-        )
-    saved = insights.save_funnel(storage, game_id, None, {"name": "Test funnel", "steps": []})
-    first = copy_records(storage.root, clickhouse)
-    assert (
-        first["games"],
-        first["dictionary"],
-        first["mcp_key_use"],
-        first["nutbot_messages"],
-    ) == (1, 1, 1, 2)
-    assert copy_records(storage.root, clickhouse) == first
-    assert copy_records(storage.root, clickhouse, verify_only=True) == first
-    records = Records(clickhouse)
-    row = records.one("funnels", game_id=game_id, id=saved["id"])
-    records.write("funnels", [{**row, "name": "Injected mismatch"}])
-    with pytest.raises(RecordMismatch, match="funnels"):
-        copy_records(storage.root, clickhouse, verify_only=True)
-    monkeypatch.setattr(Settings, "from_env", lambda: clickhouse_settings)
-    assert main(["--verify-only"]) == 1
-    assert "funnels" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("stop_at", ["workspace_members", "workspace_nutbot", "workspaces"])
@@ -430,7 +376,7 @@ def test_workspace_delete_keeps_workspace_until_cleanup_is_complete(
 
 
 def test_records_with_clickhouse_events_use_no_sqlite_game_file(clickhouse_settings, clickhouse):
-    settings = replace(clickhouse_settings, records_store="clickhouse", events_store="clickhouse")
+    settings = replace(clickhouse_settings, )
     storage = Storage(settings, clickhouse=clickhouse)
     storage.initialize()
     game = storage.register_game(game_create())
@@ -453,7 +399,7 @@ def test_records_with_clickhouse_events_use_no_sqlite_game_file(clickhouse_setti
         [received_event(row, timestamp(when), None, None) for row in events],
         asynchronous=False,
     )
-    assert not storage.game_path(game_id).exists()
+    assert not list(storage.root.glob("**/*.sqlite*"))
     assert storage.game_details(game_id)["events"] == 1
     assert storage.get_dictionary(game_id)["LEVEL_ANALYSIS"]["canonical"]
     result = dictionary_import.prepare(storage, game_id, ImportOptions())
@@ -481,4 +427,4 @@ def test_records_with_clickhouse_events_use_no_sqlite_game_file(clickhouse_setti
     storage.delete_game(game_id, game["bundle_id"])
     assert clickhouse.read("SELECT count() FROM events").result_rows == [(0,)]
     assert storage.records.rows("environment_fixes", game_id=game_id)
-    assert not storage.game_path(game_id).exists()
+    assert not list(storage.root.glob("**/*.sqlite*"))

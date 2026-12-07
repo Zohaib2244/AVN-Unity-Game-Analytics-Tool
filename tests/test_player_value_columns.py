@@ -19,7 +19,7 @@ DAY = {"start": "2026-10-04", "end": "2026-10-04"}
 
 @pytest.fixture(params=["facts", "legacy"])
 def backend(tmp_path, request):
-    settings = Settings(data_dir=tmp_path, admin_token=TOKEN, analytics_read_mode=request.param)
+    settings = Settings(data_dir=tmp_path, admin_token=TOKEN)
     with TestClient(create_app(settings, admin=True)) as admin:
         with TestClient(create_app(settings)) as ingest:
             response = admin.post(

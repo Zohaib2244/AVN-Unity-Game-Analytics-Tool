@@ -1,3 +1,5 @@
+from avn_analytics.ch.pages.churn import at_risk as ch_churn_risk_at_risk
+from avn_analytics.ch.pages.churn import members as ch_churn_risk_members
 """Churn risk: the pure habit comparison, and a small game with every kind of player."""
 
 from datetime import date, timedelta
@@ -6,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from test_backend import AUTH, TOKEN, event, register, send
 
-from avn_analytics import analytics, churn_risk, player_chips, separators
+from avn_analytics import churn_risk, player_chips, separators
 from avn_analytics.api import create_app
 from avn_analytics.config import Settings
 
@@ -99,24 +101,22 @@ def _events():
     return events
 
 
-@pytest.fixture(params=["legacy", "facts"])
+@pytest.fixture
 def game(tmp_path, request):
     settings = Settings(
-        data_dir=tmp_path / "data", admin_token=TOKEN, analytics_read_mode=request.param
+        data_dir=tmp_path / "data", admin_token=TOKEN
     )
     with TestClient(create_app(settings, admin=True)) as admin:
         game = register(admin)
         with TestClient(create_app(settings)) as ingest:
             assert send(ingest, game, _events()).status_code == 200
         storage = admin.app.state.storage
-        if request.param == "facts":
-            analytics.prepare_all(storage, game["id"])
         yield admin, game, storage
 
 
 def test_everyone_is_sorted_into_their_state_and_ranked(game):
     _, game, storage = game
-    data = churn_risk.at_risk(storage, game["id"])
+    data = ch_churn_risk_at_risk(storage.clickhouse, storage, game["id"])
     assert data["available"] is True and data["as_of"] == "2026-11-09"
     assert data["counts"] == {
         "measured": 5,  # not the newcomer; not the editor build
@@ -136,14 +136,14 @@ def test_everyone_is_sorted_into_their_state_and_ranked(game):
     first = data["players"][0]
     assert first["days_played"] == 7 and first["usual_gap"] == 2.0 and first["days_away"] == 8
     assert first["words"].startswith("Usually plays every 2 days (7 days played)")
-    only_gone = churn_risk.at_risk(storage, game["id"], "gone")
+    only_gone = ch_churn_risk_at_risk(storage.clickhouse, storage, game["id"], "gone")
     assert [row["player"] for row in only_gone["players"]] == ["gone"]
-    assert churn_risk.at_risk(storage, game["id"], "any", 1)["listed"] == 1
+    assert ch_churn_risk_at_risk(storage.clickhouse, storage, game["id"], "any", 1)["listed"] == 1
 
 
 def test_the_chip_holds_exactly_those_players(game):
     _, game, storage = game
-    assert churn_risk.members(storage, game["id"], "slipping") == ["slipping_a", "slipping_b"]
+    assert ch_churn_risk_members(storage.clickhouse, storage, game["id"], "slipping") == ["slipping_a", "slipping_b"]
     found = player_chips.resolved(storage, game["id"], [{"kind": "churn_risk", "value": "any"}])
     assert found == [{"players": ["gone", "slipping_a", "slipping_b"]}]
     assert player_chips.resolved(storage, game["id"], [{"kind": "churn_risk"}]) == found
@@ -167,7 +167,7 @@ def test_players_lacking_the_early_behaviour_get_a_note(game, monkeypatch):
         ],
     }
     monkeypatch.setattr(separators, "analyse", lambda *a, **k: fake)
-    data = churn_risk.at_risk(storage, game["id"])
+    data = ch_churn_risk_at_risk(storage.clickhouse, storage, game["id"])
     notes = {row["player"]: row.get("note") for row in data["players"]}
     missing = {row["player"]: row.get("missing") for row in data["players"]}
     assert missing["slipping_a"] == "Tutorial · Completed" and missing["gone"] is None
@@ -183,7 +183,7 @@ def test_players_lacking_the_early_behaviour_get_a_note(game, monkeypatch):
 
 def test_the_csv_is_text_and_never_a_formula(game):
     admin, game, storage = game
-    data = churn_risk.at_risk(storage, game["id"])
+    data = ch_churn_risk_at_risk(storage.clickhouse, storage, game["id"])
     data["players"][0]["player"] = "=HYPERLINK(1)"
     text = churn_risk.csv_text(data)
     assert text.splitlines()[0].startswith("player_id,state,last_played,days_away")
@@ -202,9 +202,9 @@ def test_a_game_with_no_rhythms_yet_gets_a_sentence(tmp_path):
     with TestClient(create_app(settings, admin=True)) as admin:
         game = register(admin)
         storage = admin.app.state.storage
-        assert "No sessions yet" in churn_risk.at_risk(storage, game["id"])["note"]
+        assert "No sessions yet" in ch_churn_risk_at_risk(storage.clickhouse, storage, game["id"])["note"]
         with TestClient(create_app(settings)) as ingest:
             assert send(ingest, game, sessions("a", [0, 1])).status_code == 200
         storage.scans.clear() if hasattr(storage.scans, "clear") else None
-        data = churn_risk.at_risk(storage, game["id"])
+        data = ch_churn_risk_at_risk(storage.clickhouse, storage, game["id"])
         assert data["available"] is False and "3 different days" in data["note"]

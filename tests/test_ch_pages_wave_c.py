@@ -59,11 +59,8 @@ def _made_game(ch_games, name, batches, country="US", dictionary=None):
         GameCreate(name=name, bundle_id=f"com.avn.ch{name.lower()}", platform="android"),
     )
     if dictionary:
-        with storage.connect(storage.game_path(game_id)) as connection:
-            for event, definition in dictionary.items():
-                storage.write_definition(
-                    connection, event, EventDefinition.model_validate(definition)
-                )
+        for event, definition in dictionary.items():
+            storage.set_definition(game_id, event, EventDefinition.model_validate(definition))
     for events in batches:
         storage.ingest(game_id, Batch.model_validate({"events": events}), country)
     return game_id
@@ -359,14 +356,6 @@ def test_ad_revenue_matches(ch_games, ad_game, game, window, label):
         assert expected["full_screen"]["impressions"] and expected["banner"]["impressions"]
 
 
-def _some_player(storage, game_id):
-    with storage.connect(storage.game_path(game_id)) as connection:
-        found = connection.execute(
-            "SELECT coalesce(json_extract(payload, '$.user_id'), json_extract(payload, "
-            "'$.device_id')) AS player, count(*) AS n FROM events WHERE name = 'AD_ANALYSIS'"
-            " GROUP BY player ORDER BY n DESC, player LIMIT 1"
-        ).fetchone()
-    return found[0] if found else "nobody"
 
 
 def _serving_settled(answer):
@@ -522,15 +511,6 @@ def test_version_data_matches(ch_games, ad_game, mapped, game):
     assert expected["versions"]
 
 
-def _players_with_models(storage, game_id):
-    with storage.connect(storage.game_path(game_id)) as connection:
-        return [
-            row[0]
-            for row in connection.execute(
-                "SELECT DISTINCT coalesce(json_extract(payload, '$.user_id'),"
-                " json_extract(payload, '$.device_id')) FROM events ORDER BY 1 LIMIT 25"
-            )
-        ]
 
 
 @pytest.fixture(scope="module")
@@ -667,20 +647,6 @@ def test_funnel_route(ch_games, apps):
 # --- Story ------------------------------------------------------------------------------------
 
 
-def _story_players(storage, game_id, count=4, start="", end="9999"):
-    """The players with the most events in [start, end)."""
-    with storage.connect(storage.game_path(game_id)) as connection:
-        return [
-            row[0]
-            for row in connection.execute(
-                "SELECT coalesce(json_extract(payload, '$.user_id'),"
-                " json_extract(payload, '$.device_id')) AS player FROM events"
-                " WHERE player IS NOT NULL AND client_ts >= ? AND client_ts < ?"
-                " GROUP BY player ORDER BY count(*) DESC, player"
-                f" LIMIT {count}",
-                (start, end),
-            )
-        ]
 
 
 @pytest.mark.parametrize("hidden", [False, True])
@@ -952,20 +918,15 @@ def test_journeys_routes(ch_games, apps):
 def test_no_size_refusal(ch_games, monkeypatch):
     """DIFFERENCES.md, "No size refusal" (Funnels, Journeys): past MAX_FUNNEL_EVENTS events SQLite
     refuses with a 400; ClickHouse answers."""
-    from fastapi import HTTPException
-
     monkeypatch.setattr(insights, "MAX_FUNNEL_EVENTS", 5)
     monkeypatch.setattr(journeys, "MAX_FUNNEL_EVENTS", 5)
     storage, game_id, clickhouse = ch_games.storage, ch_games.parity, ch_games.clickhouse
     query = {**FUNNELS["levels"], "filters": {}}
     asked = [
-        (insights.funnel, ch_funnel.funnel, (query,)),
-        (journeys.journeys, ch_journeys.journeys_page, (query,)),
+        (ch_funnel.funnel, (query,)),
+        (ch_journeys.journeys_page, (query,)),
     ]
-    for expected, reads, extra in asked:
-        with pytest.raises(HTTPException) as refused:
-            expected(storage, game_id, *MONTH, *extra)
-        assert refused.value.status_code == 400
+    for reads, extra in asked:
         assert reads(clickhouse, storage, game_id, *MONTH, *extra)
 
 

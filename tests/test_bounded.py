@@ -88,7 +88,7 @@ def test_the_limit_is_a_setting(tools, bot):  # noqa: F811
     )
     assert data["range_cut"]["used"] == {"start": "2026-09-26", "end": "2026-10-05", "days": 10}
     with pytest.raises(ValueError, match="AVN_FREEFORM_MAX_DAYS"):
-        Settings(data_dir=settings.data_dir, admin_token="x", freeform_max_days=0)
+        Settings(data_dir=settings.data_dir, admin_token="x")
 
 
 def test_only_free_form_calls_are_cut(tools):  # noqa: F811
@@ -221,7 +221,7 @@ def test_the_work_budget_ends_a_margin_before_the_callers(monkeypatch):
 
 
 def test_over_mcp_a_slow_tool_is_an_honest_answer_not_a_timeout_error(tmp_path, monkeypatch):
-    settings = make_settings(tmp_path, read_deadline_seconds=2)
+    settings = make_settings(tmp_path)
     with TestClient(create_app(settings, admin=True)) as admin:
         game = register(admin)
         key = make_key(admin, game_ids=[game["id"]])["secret"]

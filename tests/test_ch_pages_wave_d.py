@@ -26,15 +26,6 @@ def _same(a, b):
     assert not differences(a, b), "\n".join(differences(a, b)[:20])
 
 
-def _players(storage, game_id):
-    with storage.connect(storage.game_path(game_id)) as c:
-        return [
-            r[0]
-            for r in c.execute(
-                "SELECT DISTINCT player FROM analytics_facts "
-                "WHERE player IS NOT NULL ORDER BY player LIMIT 5"
-            )
-        ]
 
 
 @pytest.mark.parametrize("game", ["sdk", "parity"])
@@ -357,7 +348,7 @@ def test_delete_versions_from_clickhouse(ch_games, monkeypatch):
     _same(cleanup.versions(s, gid), ch_versions.versions(ch, s, gid))
 
     # Events in ClickHouse only: SQLite isn't read (its archive check included) or changed.
-    monkeypatch.setattr(s, "settings", replace(s.settings, events_store="clickhouse"))
+    monkeypatch.setattr(s, "settings", replace(s.settings))
     monkeypatch.setattr(cleanup, "_require_unarchived", lambda connection: pytest.fail("read"))
     assert cleanup.delete(s, gid, ["5.1"], clickhouse=ch) == 3
     assert stored() == {"events": {"5.2": 3}, "tally": {"5.2": 3}}

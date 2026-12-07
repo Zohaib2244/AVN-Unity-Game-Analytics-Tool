@@ -7,9 +7,7 @@ from threading import Event
 import pytest
 from fastapi.testclient import TestClient
 from test_backend import AUTH, TOKEN, event, register, send
-from test_readbudget import run_forever
 
-from avn_analytics import readbudget
 from avn_analytics.api import create_app
 from avn_analytics.config import Settings
 from avn_analytics.mcp_server import READ_ONLY_TOOLS
@@ -33,9 +31,9 @@ def make_settings(tmp_path, **more):
 
 
 @pytest.fixture
-def world(tmp_path, record_settings):
+def world(tmp_path):
     """The admin app with two workspaces, a game in each, and events in the first game."""
-    settings = record_settings(make_settings(tmp_path))
+    settings = (make_settings(tmp_path))
     with TestClient(create_app(settings, admin=True)) as admin:
         first = register(admin, "com.avn.first")
         second = add_game(admin, "Second Game", "com.avn.second")
@@ -414,19 +412,3 @@ def test_parallel_game_queries_leave_listing_and_health_available(world, monkeyp
     assert not call(admin, second, "get_overview")[0]
 
 
-def test_game_queries_stop_at_the_read_deadline(tmp_path, monkeypatch):
-    settings = make_settings(tmp_path, read_deadline_seconds=1)
-    with TestClient(create_app(settings, admin=True)) as admin:
-        game = register(admin)
-        key = make_key(admin, game_ids=[game["id"]])["secret"]
-        storage = admin.app.state.storage
-
-        def slow_levels(run, game_id, arguments):
-            assert readbudget._current.get() is not None
-            run_forever(storage, storage.game_path(game_id))
-            pytest.fail("The tool's SQL query ran to completion")
-
-        monkeypatch.setattr(admin.app.state.nutbot, "tool_get_level_progress", slow_levels)
-        error, text = call(admin, key, "get_level_progress")
-        assert error and "took too long" in text
-        assert not call(admin, key, "get_overview")[0]

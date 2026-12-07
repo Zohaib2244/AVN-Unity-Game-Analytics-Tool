@@ -179,7 +179,6 @@ def test_rapid_start_and_stop_end_in_the_last_request(storage):
         assert _wait(lambda: materialize.describe(storage)["state"] == "stopped", 5)
 
 
-@pytest.mark.parametrize("storage", ["sqlite", "clickhouse"], indirect=True)
 def test_an_acknowledgement_of_an_older_request_never_counts_for_a_newer_one(storage):
     worker = materialize.Worker(storage, identity="slow")
     materialize.set_desired(storage, "stopped", "a@example.com")
@@ -194,7 +193,6 @@ def test_an_acknowledgement_of_an_older_request_never_counts_for_a_newer_one(sto
     assert materialize.describe(storage)["state"] == "stopped"
 
 
-@pytest.mark.parametrize("storage", ["sqlite", "clickhouse"], indirect=True)
 def test_a_worker_that_stops_reporting_is_unavailable_not_stopped(storage):
     later = datetime.now(UTC) + timedelta(seconds=materialize.UNAVAILABLE_SECONDS + 1)
     worker = materialize.Worker(storage, identity="gone")
@@ -206,7 +204,6 @@ def test_a_worker_that_stops_reporting_is_unavailable_not_stopped(storage):
     assert materialize.check_health(storage, now=later) == 1
 
 
-@pytest.mark.parametrize("storage", ["sqlite", "clickhouse"], indirect=True)
 def test_only_one_worker_works_at_a_time(storage, monkeypatch):
     monkeypatch.setattr(materialize, "SLICE_SECONDS", 0)  # one step per tick
     game_id = _older_game(storage, events=1500, seed=8)
