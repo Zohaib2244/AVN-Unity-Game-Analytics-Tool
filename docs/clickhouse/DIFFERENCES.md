@@ -255,3 +255,33 @@ ties with others, which of them make the list can differ.
 The mappings verdict (does any recent event stand for a moment or match a rule) and the event
 names it reads read without `FINAL`: a duplicate cannot change whether something matched. Every
 count of a range reads with `FINAL`.
+
+## Exports and maintenance (phase 6)
+
+### Native Parquet JSON whitespace
+
+The ZIP keeps the same members, columns, parameter types, event ordering and dictionary/analysis
+text. `params_json` in native ClickHouse Parquet uses the raw parameter object's JSON spacing;
+SQLite's PyArrow writer re-serialized it with Python's default spaces. The JSON object is the
+same. JSONL preserves each stored raw envelope, including fields unknown to the current server;
+its whitespace/Unicode escapes can likewise differ from SQLite's serialization. The manifest's
+`uncompressed_bytes` measures the bytes actually written, so it may differ for those envelopes.
+
+- Pinned by: `tests/test_ch_exports.py` (compare decoded rows, Parquet types, decoded parameter
+  objects, manifests apart from export time/byte length, and byte-identical documentation).
+- Events whose client time ClickHouse could not represent keep their original text in JSONL;
+  the typed Parquet `client_ts` is the effective client time (receipt time), like every typed
+  ClickHouse time read. This follows the event-time rule in PLAN.md §2.1.
+
+### Worker and storage report without SQLite event files
+
+With ClickHouse as the event store, worker status has no per-game facts progress rows and no
+facts backlog: ClickHouse has neither facts backfills nor derived-summary workers. Control,
+heartbeat and the daily database-health samples still run. The read-only `storage_report` CLI
+reports `bytes_on_disk`, `compressed_bytes`, `uncompressed_bytes` and `active_parts` from active
+ClickHouse event parts, alongside the exact event count and bytes per event. SQLite file/WAL/free
+page and per-index sizes have no ClickHouse equivalent; SQLite maintenance flags return an
+error before opening any event files. The SQLite command remains available for SQLite stores
+until cutover.
+
+- Pinned by: `tests/test_ch_worker_report.py`, with every SQLite connection forbidden.
