@@ -1,33 +1,35 @@
 <clickhouse>
-    <trace_log remove="remove"/>
-    <query_log><ttl>event_date + INTERVAL 7 DAY</ttl></query_log>
-    <query_thread_log><ttl>event_date + INTERVAL 7 DAY</ttl></query_thread_log>
-    <query_views_log><ttl>event_date + INTERVAL 7 DAY</ttl></query_views_log>
-    <part_log><ttl>event_date + INTERVAL 7 DAY</ttl></part_log>
-    <background_schedule_pool_log><ttl>event_date + INTERVAL 7 DAY</ttl></background_schedule_pool_log>
-    <text_log><ttl>event_date + INTERVAL 7 DAY</ttl></text_log>
-    <metric_log><ttl>event_date + INTERVAL 7 DAY</ttl></metric_log>
-    <error_log><ttl>event_date + INTERVAL 7 DAY</ttl></error_log>
-    <instrumentation_trace_log><ttl>event_date + INTERVAL 7 DAY</ttl></instrumentation_trace_log>
-    <query_metric_log><ttl>event_date + INTERVAL 7 DAY</ttl></query_metric_log>
-    <asynchronous_metric_log><ttl>event_date + INTERVAL 7 DAY</ttl></asynchronous_metric_log>
-    <iceberg_metadata_log><ttl>event_date + INTERVAL 7 DAY</ttl></iceberg_metadata_log>
-    <delta_lake_metadata_log><ttl>event_date + INTERVAL 7 DAY</ttl></delta_lake_metadata_log>
+    <!-- ClickHouse's own logs, kept about three days so they never wear the disk (TTL only;
+         nothing here caps memory or CPU). -->
+    <trace_log><ttl>event_date + INTERVAL 3 DAY</ttl></trace_log>
+    <query_log><ttl>event_date + INTERVAL 3 DAY</ttl></query_log>
+    <query_thread_log><ttl>event_date + INTERVAL 3 DAY</ttl></query_thread_log>
+    <query_views_log><ttl>event_date + INTERVAL 3 DAY</ttl></query_views_log>
+    <part_log><ttl>event_date + INTERVAL 3 DAY</ttl></part_log>
+    <background_schedule_pool_log><ttl>event_date + INTERVAL 3 DAY</ttl></background_schedule_pool_log>
+    <text_log><ttl>event_date + INTERVAL 3 DAY</ttl></text_log>
+    <metric_log><ttl>event_date + INTERVAL 3 DAY</ttl></metric_log>
+    <error_log><ttl>event_date + INTERVAL 3 DAY</ttl></error_log>
+    <instrumentation_trace_log><ttl>event_date + INTERVAL 3 DAY</ttl></instrumentation_trace_log>
+    <query_metric_log><ttl>event_date + INTERVAL 3 DAY</ttl></query_metric_log>
+    <asynchronous_metric_log><ttl>event_date + INTERVAL 3 DAY</ttl></asynchronous_metric_log>
+    <iceberg_metadata_log><ttl>event_date + INTERVAL 3 DAY</ttl></iceberg_metadata_log>
+    <delta_lake_metadata_log><ttl>event_date + INTERVAL 3 DAY</ttl></delta_lake_metadata_log>
     <opentelemetry_span_log>
         <engine replace="replace">
             ENGINE = MergeTree
             PARTITION BY toYYYYMM(finish_date)
             ORDER BY (finish_date, finish_time_us)
-            TTL finish_date + INTERVAL 7 DAY
+            TTL finish_date + INTERVAL 3 DAY
         </engine>
     </opentelemetry_span_log>
-    <crash_log><ttl>event_date + INTERVAL 7 DAY</ttl></crash_log>
-    <processors_profile_log><ttl>event_date + INTERVAL 7 DAY</ttl></processors_profile_log>
-    <asynchronous_insert_log><ttl>event_date + INTERVAL 7 DAY</ttl></asynchronous_insert_log>
-    <backup_log><ttl>event_date + INTERVAL 7 DAY</ttl></backup_log>
-    <s3queue_log><ttl>event_date + INTERVAL 7 DAY</ttl></s3queue_log>
-    <blob_storage_log><ttl>event_date + INTERVAL 7 DAY</ttl></blob_storage_log>
-    <aggregated_zookeeper_log><ttl>event_date + INTERVAL 7 DAY</ttl></aggregated_zookeeper_log>
-    <zookeeper_log><ttl>event_date + INTERVAL 7 DAY</ttl></zookeeper_log>
-    <zookeeper_connection_log><ttl>event_date + INTERVAL 7 DAY</ttl></zookeeper_connection_log>
+    <crash_log><ttl>event_date + INTERVAL 3 DAY</ttl></crash_log>
+    <processors_profile_log><ttl>event_date + INTERVAL 3 DAY</ttl></processors_profile_log>
+    <asynchronous_insert_log><ttl>event_date + INTERVAL 3 DAY</ttl></asynchronous_insert_log>
+    <backup_log><ttl>event_date + INTERVAL 3 DAY</ttl></backup_log>
+    <s3queue_log><ttl>event_date + INTERVAL 3 DAY</ttl></s3queue_log>
+    <blob_storage_log><ttl>event_date + INTERVAL 3 DAY</ttl></blob_storage_log>
+    <aggregated_zookeeper_log><ttl>event_date + INTERVAL 3 DAY</ttl></aggregated_zookeeper_log>
+    <zookeeper_log><ttl>event_date + INTERVAL 3 DAY</ttl></zookeeper_log>
+    <zookeeper_connection_log><ttl>event_date + INTERVAL 3 DAY</ttl></zookeeper_connection_log>
 </clickhouse>

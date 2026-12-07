@@ -1,5 +1,15 @@
 <clickhouse>
     <profiles>
+        <!-- The app's writer (ingest, admin, worker). Asynchronous inserts (the ingest app's
+             event batches) are flushed about every 1.5 s, instead of the adaptive default that
+             starts near 50 ms: fewer, larger parts for the same events. The ingest request still
+             answers only after its flush (wait_for_async_insert=1). Records are synchronous
+             inserts and are not affected. -->
+        <avn_app>
+            <profile>default</profile>
+            <async_insert_use_adaptive_busy_timeout>0</async_insert_use_adaptive_busy_timeout>
+            <async_insert_busy_timeout_max_ms>1500</async_insert_busy_timeout_max_ms>
+        </avn_app>
         <avn_read>
             <readonly>1</readonly>
             <max_execution_time from_env="AVN_QUERY_SECONDS"/>
@@ -36,7 +46,7 @@
         <avn_app>
             <password from_env="AVN_CLICKHOUSE_PASSWORD"/>
             <networks><ip>0.0.0.0/0</ip></networks>
-            <profile>default</profile>
+            <profile>avn_app</profile>
             <quota>default</quota>
         </avn_app>
         <avn_read>
