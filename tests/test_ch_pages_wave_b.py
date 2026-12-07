@@ -6,6 +6,7 @@ and the routes are asked through two admin apps, one per AVN_READS value (tests/
 Where the answers differ on purpose, docs/clickhouse/DIFFERENCES.md says why and a test pins it.
 """
 
+from collections import defaultdict
 from datetime import timedelta
 
 import pytest
@@ -14,6 +15,7 @@ from parity import FILTERS, ranges
 from synthetic import ANCHOR
 
 from avn_analytics import insights
+from avn_analytics.ch.pages import catalog as ch_catalog
 from avn_analytics.ch.pages import facets as ch_facets
 from avn_analytics.models import timestamp
 
@@ -254,3 +256,69 @@ def test_events_routes(ch_games, apps):
             exclude_environments="editor",
         )
         _same(_texted(sqlite), reads)
+
+
+# --- Content / catalog ------------------------------------------------------------------------
+
+
+def _catalog_counts(storage, game_id, start, end, filters):
+    """{(name, parameter): {value as the page shows it: events}} of the range, from SQLite."""
+    found = defaultdict(dict)
+    with storage.connect(storage.game_path(game_id)) as connection:
+        source = insights.read_source(storage, connection)
+        condition, args = insights.where(start, end, filters, source=source)
+        for row in connection.execute(
+            f"""SELECT name, p.key AS key, p.value AS value, count(*) AS count
+                FROM analytics_facts, json_each(analytics_facts.params) AS p
+                WHERE {condition} GROUP BY name, p.key, p.value""",
+            args,
+        ):
+            found[row["name"], row["key"]][str(row["value"])] = row["count"]
+    return found
+
+
+def _catalog_settled(answer, counts):
+    """The catalog with rows that tie in a stable order: parameters by key among equal counts,
+    values by text among equal counts, and the values that tie with the 50th (where the cut
+    falls among them) left out. SQLite returns ties in its sorter's order (DIFFERENCES.md,
+    "Order of rows that tie (Content, Events)")."""
+    events = []
+    for event in answer["events"]:
+        params = []
+        for param in sorted(event["params"], key=lambda item: (-item["count"], item["key"])):
+            seen = counts[event["name"], param["key"]]
+            values = sorted(param["values"], key=lambda value: (-seen[value], value))
+            if len(values) == ch_catalog.VALUES_SHOWN:
+                last = seen[values[-1]]
+                values = [value for value in values if seen[value] > last]
+            params.append({**param, "values": values, "shown": len(param["values"])})
+        events.append({**event, "params": params})
+    return {"events": events}
+
+
+@pytest.mark.parametrize("game, window, start, end, label", list(_cases()))
+def test_catalog_matches(ch_games, game, window, start, end, label):
+    storage, game_id = ch_games.storage, getattr(ch_games, game)
+    chosen = FILTERS[label]
+    expected = insights.catalog(storage, game_id, start, end, chosen)
+    actual = ch_catalog.catalog(ch_games.clickhouse, storage, game_id, start, end, chosen)
+    counts = _catalog_counts(storage, game_id, start, end, chosen)
+    _same(_catalog_settled(expected, counts), _catalog_settled(actual, counts))
+    # The order of events and of parameters with different counts is the page's own.
+    assert [item["name"] for item in actual["events"]] == [
+        item["name"] for item in expected["events"]
+    ]
+
+
+def test_catalog_route(ch_games, apps):
+    start, end = ANCHOR.date() - timedelta(days=30), ANCHOR.date()
+    for game in (ch_games.parity, ch_games.sdk):
+        sqlite, reads = same_answer(
+            apps, f"/v1/games/{game}/insights/catalog", start=start, end=end
+        )
+        after = end + timedelta(days=1)
+        counts = _catalog_counts(
+            ch_games.storage, game, f"{start}T00:00:00+00:00", f"{after}T00:00:00+00:00", {}
+        )
+        _same(_catalog_settled(sqlite, counts), _catalog_settled(reads, counts))
+        assert sqlite["events"]

@@ -67,6 +67,7 @@ from . import (
 from .auth import AccessVerifier, Accounts, Principal
 from .ch import pages as ch_pages
 from .ch.ingest import EventIngest
+from .ch.pages import catalog as ch_catalog
 from .ch.pages import events_page as ch_events
 from .ch.pages import facets as ch_facets
 from .ch.pages import mappings_status as ch_mappings_status
@@ -1572,7 +1573,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "catalog",
             (days, chosen),
-            lambda: insights.catalog(storage, str(game_id), *days, chosen),
+            ch_or_sqlite(ch_catalog.catalog, insights.catalog, str(game_id), *days, chosen),
         )
 
     @admin_api.post("/v1/games/{game_id}/insights/funnel")
