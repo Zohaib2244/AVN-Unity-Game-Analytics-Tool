@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AcquisitionReport, AcquisitionRow } from '@/lib/types';
-import { answer, cleanGoals, costWords, judgedGoal, settledDay, tone, splitTracked } from './model';
+import { ALL_PAID, answer, cleanGoals, cleanPick, costWords, foldSmall, judgedGoal, pickedRow, pickText, settledDay, tone, splitTracked } from './model';
 
 const row = (value: string, installs: number, perPlayer: Record<number, [number, number]>, cpi: number | null): AcquisitionRow => ({
   value, installs, paid: value !== 'Organic', retention: {},
@@ -47,4 +47,24 @@ describe('splitTracked', () => {
   it('puts everything before when nobody was seen', () => {
     expect(splitTracked([{ installs: 0 }])).toEqual({ before: [{ installs: 0 }], tracked: [] });
   });
+
+  it('keeps campaigns under their media source', () => {
+    const d7 = { ...row('D7 WW', 60, { 1: [60, 0.1] }, 0.5), source: 'unityads_int' };
+    const tiny = (name: string) => ({ ...row(name, 3, {}, null), source: 'unityads_int' });
+    const unity = { ...row('unityads_int', 66, { 1: [66, 0.1] }, 0.5), campaigns: [d7, tiny('a'), tiny('b')] };
+    const report = { available: true, group_by: 'media_source', installs: 100, rows: [unity, row('Organic', 34, {}, null)], all_paid: row(ALL_PAID, 66, {}, null) } as unknown as AcquisitionReport;
+    expect(answer(report, () => [])).toBe('Unity Ads brought 66% of installs; a player from it earned $0.10 by day 1, 20% of their cost. Its biggest campaign is D7 WW (91% of its installs).');
+    expect(pickedRow(report, { source: 'unityads_int', campaign: 'D7 WW' })).toBe(d7);
+    expect(pickedRow(report, { source: 'unityads_int', campaign: ALL_PAID })).toBe(unity);
+    expect(pickedRow(report, { source: null, campaign: ALL_PAID })).toBe(report.all_paid);
+    expect(pickText({ source: 'unityads_int', campaign: 'D7 WW' })).toBe('Unity Ads › D7 WW');
+    expect(foldSmall(unity.campaigns).folded.map((item) => item.value)).toEqual(['a', 'b']);
+    expect(foldSmall([d7, tiny('a')]).folded).toEqual([]);  // one small campaign is just listed
+  });
+
+  it('forgets a cohort picked before campaigns had a media source', () => {
+    expect(cleanPick('D7 WW')).toEqual({ source: null, campaign: ALL_PAID });
+    expect(cleanPick({ source: 'applovin_int', campaign: 'WW_CPM ROAS' })).toEqual({ source: 'applovin_int', campaign: 'WW_CPM ROAS' });
+  });
 });
+

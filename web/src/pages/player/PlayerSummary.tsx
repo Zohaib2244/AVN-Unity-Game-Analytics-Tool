@@ -1,6 +1,7 @@
 // The Player tab's first half: what this player has done, at a glance. Ads seen by type, levels cleared and how
 // fast, coins and powerups, sessions and habits, counted by the server from the AVN events standard over everything
 // the player ever sent (not the date range above). A section the game sends no events for says so.
+import { campaignText } from '@/lib/sources';
 import { Share } from '@/components/Share';
 import { useState, type ReactElement } from 'react';
 import { AdWidgets, type AdScope } from '@/components/AdWidgets';
@@ -30,7 +31,7 @@ function ValueCard({ data }: { data: PlayerSummaryData }): ReactElement | null {
   if (!money) return null;
   const days = money.per_day.slice(-30);
   const share = cost?.state === 'ok' ? cost.paid_back_share ?? 0 : null;
-  const where = data.install?.campaign ? data.install.campaign : data.install?.attributed ? plain(String(data.install.media_source ?? 'organic')) : 'no install record';
+  const where = data.install?.campaign ? campaignText(data.install.media_source, data.install.campaign) : data.install?.attributed ? plain(String(data.install.media_source ?? 'organic')) : 'no install record';
   return (
     <section className="ps-card ps-value">
       <h3>Earned and cost <small>{where}{cost?.install_day ? ` · installed ${dayText(cost.install_day)}` : ''}</small></h3>
