@@ -137,8 +137,8 @@ class GroupTools:
             {**self._group_population(run, args), "outcome": self._group_outcome(args)}
         )
         start, end = self._range(run, args)
-        result = player_groups.compare(
-            self.storage, game_id, start, end, body.model_dump(mode="json")
+        result = self._read(
+            player_groups.compare, self.storage, game_id, start, end, body.model_dump(mode="json")
         )
         result.pop("definition", None)
         for group in result["groups"]:

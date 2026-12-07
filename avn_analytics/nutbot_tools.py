@@ -213,8 +213,15 @@ class AnalysisTools:
         player = str(args["player"])[:128]
         events, snapshot, more = [], None, True
         while more and len(events) < MAX_PLAYER_EVENTS:
-            data = insights.journey(
-                self.storage, game_id, player, start, end, offset=len(events), snapshot=snapshot
+            data = self._read(
+                insights.journey,
+                self.storage,
+                game_id,
+                player,
+                start,
+                end,
+                offset=len(events),
+                snapshot=snapshot,
             )
             events += data["events"]
             snapshot, more = data["snapshot"], data["truncated"]
@@ -261,7 +268,8 @@ class AnalysisTools:
         start, end = self._range(run, args)
         filters = self._filters(run, args)
         listing, sample = bounded.sample_listing(
-            lambda limit, sort, below: insights.players(
+            lambda limit, sort, below: self._read(
+                insights.players,
                 self.storage,
                 game_id,
                 start,
@@ -276,8 +284,15 @@ class AnalysisTools:
         rows = listing["players"]
         # The asked player's own row, read exactly (one indexed read), whether or not they are
         # in the sample; they are ranked against the sample.
-        own = insights.players(
-            self.storage, game_id, start, end, filters, limit=1, only_player=player
+        own = self._read(
+            insights.players,
+            self.storage,
+            game_id,
+            start,
+            end,
+            filters,
+            limit=1,
+            only_player=player,
         )["players"]
         me = own[0] if own else None
         if me is None:
@@ -334,7 +349,9 @@ class AnalysisTools:
         filters, scope = self._filters(run, args), args.get("scope", "all")
         level = int(args["level"])
         group = args.get("group", "left")
-        table = journeys.level_progress(self.storage, game_id, start, end, filters, scope)
+        table = self._read(
+            journeys.level_progress, self.storage, game_id, start, end, filters, scope
+        )
         rows = {row["level"]: row for row in table["levels"]}
         if level not in rows:
             raise ToolError(
@@ -346,8 +363,17 @@ class AnalysisTools:
         near = [rows[n] for n in numbers[max(0, at - 1) : at + 2]]
         for row in near:
             row["transition"] = _short_transition(row.get("transition"))
-        detail = journeys.level_players(
-            self.storage, game_id, start, end, filters, level, group, limit=6, scope=scope
+        detail = self._read(
+            journeys.level_players,
+            self.storage,
+            game_id,
+            start,
+            end,
+            filters,
+            level,
+            group,
+            limit=6,
+            scope=scope,
         )
         return {
             "level": level,
@@ -372,7 +398,9 @@ class AnalysisTools:
 
     def tool_get_exits(self, run, game_id, args):
         start, end = self._range(run, args)
-        table = journeys.level_progress(self.storage, game_id, start, end, self._filters(run, args))
+        table = self._read(
+            journeys.level_progress, self.storage, game_id, start, end, self._filters(run, args)
+        )
         limit = _within(int(args.get("limit") or 8), 1, 15)
         enough = [row for row in table["levels"] if not row["low_sample"] and row["quit"]]
         few = [row for row in table["levels"] if row["low_sample"] and row["quit"]]
@@ -417,7 +445,8 @@ class AnalysisTools:
             search = str(cohort.get("search") or "")[:128]
             conditions = [item.model_dump() for item in parsed.conditions]
             listing, sample = bounded.sample_listing(
-                lambda limit, sort, below: insights.players(
+                lambda limit, sort, below: self._read(
+                    insights.players,
                     self.storage,
                     game_id,
                     start,
@@ -440,6 +469,10 @@ class AnalysisTools:
         start, end = self._range(run, args)
         filters = self._filters(run, args)
         limit = _within(int(args.get("limit") or 8), 3, 15)
+        if self._ch_reader() is not None:
+            from .ch.pages.behaviour import behaviour
+
+            return behaviour(self._ch_reader(), self.storage, game_id, start, end, filters, limit)
         self.storage.get_game(game_id)
         with self.storage.connect(self.storage.game_path(game_id)) as connection:
             source = insights.read_source(self.storage, connection)
@@ -487,33 +520,8 @@ class AnalysisTools:
                     GROUP BY name""",
                 (recent, recent, earlier, *values, earlier),
             ).fetchall()
-        usable = [row for row in usage if row["name"] not in SDK_NOISE]
-        features = sorted(usable, key=lambda row: -row["players"])
-        data = {
-            "players": players,
-            "events": {
-                "most_used": [
-                    {
-                        "event": row["name"],
-                        "players_percent": round(100 * row["players"] / players, 1),
-                        "times_per_player": round(row["times"] / row["players"], 1),
-                    }
-                    for row in sorted(usable, key=lambda r: -r["times"] / r["players"])[:limit]
-                ],
-                "rare_but_present": [
-                    {
-                        "event": row["name"],
-                        "players_percent": round(100 * row["players"] / players, 1),
-                        "times": row["times"],
-                    }
-                    for row in features[::-1]
-                    if row["players"] / players < 0.1 and row["times"] >= 5
-                ][:limit],
-            },
-            **_sequences(rows, limit),
-            "last_7_days_vs_the_7_before": _movers(weekly, limit),
-        }
-        data["dominant_parameters"] = self._dominant_params(game_id, start, end, filters, limit)
+        dominant = self._dominant_params(game_id, start, end, filters, limit)
+        data = behaviour_answer(usage, players, _sequences(rows, limit), weekly, limit, dominant)
         if below:
             data["sequences_sample"] = {
                 **bounded.sample_note(below, len({row["player"] for row in rows}), players),
@@ -526,7 +534,8 @@ class AnalysisTools:
 
     def tool_get_level_features(self, run, game_id, args):
         start, end = self._range(run, args)
-        table = journeys.level_features(
+        table = self._read(
+            journeys.level_features,
             self.storage,
             game_id,
             start,
@@ -550,8 +559,15 @@ class AnalysisTools:
             tree = EventConditionGroup.model_validate(
                 {"match": "all", "conditions": [test]}
             ).model_dump()
-        data = event_reads.activity(
-            self.storage, game_id, name, start, end, self._filters(run, args), tree
+        data = self._read(
+            event_reads.activity,
+            self.storage,
+            game_id,
+            name,
+            start,
+            end,
+            self._filters(run, args),
+            tree,
         )
         days = [item for item in data["days"] if item["events"]]
         active = data["active_players"]
@@ -572,12 +588,16 @@ class AnalysisTools:
 
     def tool_get_sessions(self, run, game_id, args):
         start, end = self._range(run, args)
-        data = session_report.report(self.storage, game_id, start, end, self._filters(run, args))
+        data = self._read(
+            session_report.report, self.storage, game_id, start, end, self._filters(run, args)
+        )
         return {key: value for key, value in data.items() if key != "days"}
 
     def tool_get_retention(self, run, game_id, args):
         start, end = self._range(run, args)
-        data = insights.retention(self.storage, game_id, start, end, self._filters(run, args))
+        data = self._read(
+            insights.retention, self.storage, game_id, start, end, self._filters(run, args)
+        )
         return {
             "days": data["days"],
             "retention": data["aggregate"],
@@ -594,6 +614,20 @@ class AnalysisTools:
         limit = _within(int(args.get("limit") or 4), 2, 6)
         chosen = [str(value)[:128] for value in args.get("values") or []][:6]
         self.storage.get_game(game_id)
+        if self._ch_reader() is not None:
+            from .ch.pages.behaviour import compare_segments
+
+            return compare_segments(
+                self._ch_reader(),
+                self.storage,
+                game_id,
+                start,
+                end,
+                filters,
+                dimension,
+                limit,
+                chosen,
+            )
         if self.storage.settings.activity_rollup:
             activity.refreshed(self.storage, game_id)
         with self.storage.connect(self.storage.game_path(game_id)) as connection:
@@ -908,3 +942,34 @@ def _movers(rows, limit):
             )
     moved.sort(key=lambda item: -abs(item["last_7_days"] - item["previous_7_days"]))
     return moved[:limit]
+
+
+def behaviour_answer(usage, players, sequences, weekly, limit, dominant):
+    usable = [row for row in usage if row["name"] not in SDK_NOISE]
+    features = sorted(usable, key=lambda row: -row["players"])
+    data = {
+        "players": players,
+        "events": {
+            "most_used": [
+                {
+                    "event": row["name"],
+                    "players_percent": round(100 * row["players"] / players, 1),
+                    "times_per_player": round(row["times"] / row["players"], 1),
+                }
+                for row in sorted(usable, key=lambda r: -r["times"] / r["players"])[:limit]
+            ],
+            "rare_but_present": [
+                {
+                    "event": row["name"],
+                    "players_percent": round(100 * row["players"] / players, 1),
+                    "times": row["times"],
+                }
+                for row in features[::-1]
+                if row["players"] / players < 0.1 and row["times"] >= 5
+            ][:limit],
+        },
+        **sequences,
+        "last_7_days_vs_the_7_before": _movers(weekly, limit),
+    }
+    data["dominant_parameters"] = dominant
+    return data

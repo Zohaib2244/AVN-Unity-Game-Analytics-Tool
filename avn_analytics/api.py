@@ -271,6 +271,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             if admin or settings.events_store == "sqlite" or settings.records_store == "clickhouse":
                 app.state.clickhouse = connections.enter_context(ch.connect(settings))
             storage.bind_records(app.state.clickhouse)
+            nutbot.clickhouse = app.state.clickhouse
             app.state.event_ingest = EventIngest(storage, connections)
             storage.initialize()
             if admin and storage.records:
@@ -1586,12 +1587,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         end: DateParam,
         chosen: Filtered,
         cohort: Annotated[str, Query(max_length=200)] = "",
+        cohort_source: Annotated[str, Query(max_length=200)] = "",
     ):
+        # cohort: a campaign name or "All paid"; cohort_source: its media source (or, with "All
+        # paid", every campaign of that source).
         days = day_range(start, end)
         return cached(
             game_id,
             "acquisition-cohorts",
-            (days, chosen, cohort),
+            (days, chosen, cohort, cohort_source),
             lambda: _readable(
                 ch_or_sqlite(
                     ch_acquisition.cohorts,
@@ -1602,6 +1606,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
                     start,
                     end,
                     cohort or None,
+                    cohort_source or None,
                 )
             ),
         )

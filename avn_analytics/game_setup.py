@@ -60,10 +60,12 @@ def _sends(events, requirement):
     return state is None or state in found["states"]
 
 
-def setup(storage, game_id, start, end):
+def setup(
+    storage, game_id, start, end, *, catalog_read=insights.catalog, versions_read=cleanup.versions
+):
     """The game, the events it sent in the range, and which tools have data to read."""
     game = storage.get_game(game_id)
-    catalog = insights.catalog(storage, game_id, start, end)
+    catalog = catalog_read(storage, game_id, start, end)
     events = {}
     for item in catalog["events"]:
         states = []
@@ -89,7 +91,7 @@ def setup(storage, game_id, start, end):
             "last_seen": row["last_seen"],
         }
         for row in sorted(
-            cleanup.versions(storage, game_id)["versions"],
+            versions_read(storage, game_id)["versions"],
             key=lambda row: row["last_seen"] or "",
             reverse=True,
         )[:6]
@@ -174,6 +176,10 @@ def data_health(storage, game_id, days=14):
                 "SELECT DISTINCT name FROM events WHERE server_ts>=?", (recent,)
             )
         }
+    return data_health_answer(now, days, newest, per_day, lags, environments, earlier, latest)
+
+
+def data_health_answer(now, days, newest, per_day, lags, environments, earlier, latest):
     if not newest:
         return {"available": False, "note": "This game has not received any events yet."}
     quiet_hours = round((now - datetime.fromisoformat(newest)).total_seconds() / 3600, 1)

@@ -261,6 +261,10 @@ def activity(storage, game_id, name, start, end, filters, tree=None, timezone_of
                 bound,
             )
         }
+    return activity_answer(totals, active_players, days, start, end, timezone_offset_minutes)
+
+
+def activity_answer(totals, active_players, days, start, end, timezone_offset_minutes=0):
     return {
         **totals,
         "active_players": active_players,

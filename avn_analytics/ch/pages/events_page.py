@@ -250,3 +250,41 @@ def detail(clickhouse, storage, game_id, name, start, end, filters, timezone_off
         params=params,
         samples=samples,
     )
+
+
+def activity(
+    clickhouse, storage, game_id, name, start, end, filters, tree=None, timezone_offset_minutes=0
+):
+    from ... import events as old
+    from ..filters import condition_sql
+
+    storage.get_game(game_id)
+    clickhouse = exact(clickhouse)
+    b = Binder()
+    scope = Scope(b, game_id, start, end, filters)
+    active = rows(
+        clickhouse,
+        f"""SELECT uniqExactIf(events.player, events.player != '') AS n
+                    FROM {scope.from_sql} WHERE {scope.where}""",
+        b.values,
+    )[0]["n"]
+    predicate = condition_sql(b, tree) if tree else "1"
+    where = f"{scope.where} AND events.name={b.text(name)} AND ({predicate})"
+    totals = rows(
+        clickhouse,
+        f"""SELECT count() AS events,uniqExactIf(events.player, events.player != '') AS players,
+                    countIf(events.player != '') AS identified_events
+                    FROM {scope.from_sql} WHERE {where}""",
+        b.values,
+    )[0]
+    found = rows(
+        clickhouse,
+        f"""SELECT toString({local_day(b, timezone_offset_minutes)}) AS day,
+                            count() AS events,uniqExactIf(events.player, events.player != '')
+                AS players
+                    FROM {scope.from_sql} WHERE {where} GROUP BY day""",
+        b.values,
+    )
+    return old.activity_answer(
+        totals, active, {v["day"]: v for v in found}, start, end, timezone_offset_minutes
+    )

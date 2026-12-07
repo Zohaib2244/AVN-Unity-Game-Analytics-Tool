@@ -148,6 +148,10 @@ def _killed_levels(storage, connection, source, start, end, filters):
                                                      AND recovered=1), 0) AS recovered
            FROM level_exits"""
     ).fetchone()
+    return killed_answer(row)
+
+
+def killed_answer(row):
     if not row["left_events"]:
         return {"available": False, "note": "No level exits (LEVEL_ANALYSIS Left) in this range."}
     return {
@@ -240,6 +244,10 @@ def stability(storage, game_id, start, end, filters, group_by=None, limit=15):
                 }
                 for row in rows
             ]
+    return stability_answer(total, by_reason, by_exit, killed, group_by, groups)
+
+
+def stability_answer(total, by_reason, by_exit, killed, group_by, groups):
     known = total["known"]
     result = {
         "available": True,

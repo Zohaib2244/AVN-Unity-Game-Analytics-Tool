@@ -514,12 +514,32 @@ def test_players_rules_and_search_match(ch_games, game, window, start, end, labe
         _ask_players(ch_games, game, start, end, chosen, search=search)
 
 
-def test_players_value_questions_stay_on_sqlite():
-    from avn_analytics.ch.pages import players_list as ch_players
-
-    assert ch_players.supports(sort="events", metrics=[{"event": "x", "agg": "max", "of": "y"}])
-    assert not ch_players.supports(sort="earned")
-    assert not ch_players.supports(metrics=[{"event": "x", "agg": "value_last", "of": "y"}])
+@pytest.mark.parametrize("game", ["parity", "sdk"])
+def test_players_value_columns_and_money_sorts_match(ch_games, game):
+    """Value columns (latest, first, most common value of a parameter) and the money sorts."""
+    storage, game_id = ch_games.storage, getattr(ch_games, game)
+    start, end = timestamp(ANCHOR - timedelta(days=41)), timestamp(ANCHOR + timedelta(days=1))
+    catalog = insights.catalog(storage, game_id, start, end)
+    pairs = [
+        (event["name"], param["key"]) for event in catalog["events"] for param in event["params"]
+    ]
+    assert pairs
+    for event, param in pairs[:12]:
+        metrics = [
+            {"event": event, "agg": agg, "of": param}
+            for agg in ("value_last", "value_first", "value_common")
+        ]
+        for sort in ("metric0", "metric1", "metric2", "events"):
+            for order in ("desc", "asc") if sort != "events" else ("desc",):
+                _ask_players(
+                    ch_games, game, start, end, {}, sort=sort, order=order, metrics=metrics
+                )
+    for sort in insights.VALUE_SORTS:
+        for order in ("desc", "asc"):
+            for offset in (0, 5):
+                _ask_players(
+                    ch_games, game, start, end, {}, sort=sort, order=order, offset=offset, limit=10
+                )
 
 
 def test_players_route(ch_games, apps):
@@ -532,7 +552,7 @@ def test_players_route(ch_games, apps):
             {"sort": "last_seen"},
             {"sort": "version", "order": "asc", "offset": 3},
             {"sort": "metric1", "rules": rules},
-            {"sort": "earned"},  # answered from SQLite on both
+            {"sort": "earned"},
         ):
             sqlite, reads = same_answer(
                 apps, f"/v1/games/{game}/insights/players", start=start, end=end, **params

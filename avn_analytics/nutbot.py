@@ -27,6 +27,7 @@ from typing import get_args
 from fastapi import HTTPException
 
 from . import bounded, insights, journeys, mcp_protocol, nutbot_commands, readbudget, usage
+from .ch.tool_reads import ToolReads
 from .exports import period_bounds
 from .models import (
     EventDefinition,
@@ -419,6 +420,7 @@ def merge_fetches(log, fetches):
 
 
 class NutBot(
+    ToolReads,
     AnalysisTools,
     AdTools,
     AcquisitionTools,
@@ -821,7 +823,8 @@ Analysis guide
         if handler is None or not isinstance(arguments, dict):
             return f"There is no tool called {name}.", True
         try:
-            readbudget.check()
+            if self._ch_reader() is None:
+                readbudget.check()
             game_id = arguments.get("game_id") or run.game_id
             if game_id != run.game_id and not self.accounts.can_see_game(
                 run.principal, str(game_id)
@@ -832,7 +835,7 @@ Analysis guide
 
             bounds = (
                 history.for_game(self.storage, str(game_id))
-                if bounded.freeform(name, arguments)
+                if self._ch_reader() is None and bounded.freeform(name, arguments)
                 else None
             )
             result = history.answer(
@@ -843,13 +846,14 @@ Analysis guide
                     run.defaults,
                     lambda chosen: handler(run, str(game_id), chosen),
                     history_bounds=bounds,
+                    clickhouse=self._ch_reader(),
                 )
             )
             writes = name in WRITING_TOOLS
-            if not writes:
+            if not writes and self._ch_reader() is None:
                 readbudget.check()
             text = json.dumps(result, ensure_ascii=False, default=str)
-            if not writes:
+            if not writes and self._ch_reader() is None:
                 readbudget.check()
         except ToolError as error:
             return str(error), True
@@ -926,12 +930,16 @@ Analysis guide
                 for name, definition in list(definitions.items())[:60]
             },
             "range_check": {"from": start[:10], "to_exclusive": end[:10]},
-            "published_builds": insights.published_builds(self.storage, game_id, start, end)[:5],
+            "published_builds": self._read(
+                insights.published_builds, self.storage, game_id, start, end
+            )[:5],
         }
 
     def tool_list_events(self, run, game_id, args):
         start, end = self._range(run, args)
-        data = insights.catalog(self.storage, game_id, start, end, self._filters(run, args))
+        data = self._read(
+            insights.catalog, self.storage, game_id, start, end, self._filters(run, args)
+        )
         for event in data["events"]:
             for param in event["params"]:
                 param["values"] = param["values"][:8]
@@ -941,14 +949,14 @@ Analysis guide
     def tool_get_overview(self, run, game_id, args):
         start, end = self._range(run, args)
         filters = self._filters(run, args)
-        return insights.summary(self.storage, game_id, start, end, filters)
+        return self._read(insights.summary, self.storage, game_id, start, end, filters)
 
     def tool_run_funnel(self, run, game_id, args):
         start, end, raw = self._funnel_query(args, run)
         query = FunnelQuery.model_validate(
             {**raw, "breakdown": args.get("breakdown"), "filters": self._filters(run, args)}
         ).model_dump()
-        result = insights.funnel(self.storage, game_id, start, end, query)
+        result = self._read(insights.funnel, self.storage, game_id, start, end, query)
         for step in result["steps"]:
             step.pop("dropped_sample", None)
             step.pop("time_from_previous", None) if not step.get("time_from_previous") else None
@@ -972,20 +980,22 @@ Analysis guide
 
     def tool_get_journeys(self, run, game_id, args):
         start, end, query = self._journey_query(run, args)
-        return journeys.journeys(self.storage, game_id, start, end, query)
+        return self._read(journeys.journeys, self.storage, game_id, start, end, query)
 
     def tool_list_journey_players(self, run, game_id, args):
         from .models import JourneyTarget
 
         start, end, query = self._journey_query(run, args)
         query["target"] = JourneyTarget.model_validate(args.get("target") or {}).model_dump()
-        data = journeys.journey_players(self.storage, game_id, start, end, query)
+        data = self._read(journeys.journey_players, self.storage, game_id, start, end, query)
         data["players"] = data["players"][:25]
         return data
 
     def tool_get_player_story(self, run, game_id, args):
         start, end = self._range(run, args)
-        data = journeys.player_story(self.storage, game_id, str(args["player"])[:128], start, end)
+        data = self._read(
+            journeys.player_story, self.storage, game_id, str(args["player"])[:128], start, end
+        )
         compact = []
         for chapter in data.pop("chapters"):
             lines = []
@@ -1014,8 +1024,9 @@ Analysis guide
         parsed = player_rules(args.get("conditions"), args.get("metrics"))
         sort = str(args.get("sort") or "last_seen")
         if sort in bounded.VALUE_SORTS:
-            # These sorts read every matching player's history one by one: count them first.
-            matching = insights.players(
+            # These sorts work out every matching player's value before ranking: count them first.
+            matching = self._read(
+                insights.players,
                 self.storage,
                 game_id,
                 start,
@@ -1027,7 +1038,8 @@ Analysis guide
             )["total"]
             if matching > bounded.MAX_VALUE_SORT_PLAYERS:
                 return bounded.too_many_for_value_sort(matching)
-        return insights.players(
+        return self._read(
+            insights.players,
             self.storage,
             game_id,
             start,
@@ -1043,7 +1055,9 @@ Analysis guide
 
     def tool_get_level_progress(self, run, game_id, args):
         start, end = self._range(run, args)
-        table = journeys.level_progress(self.storage, game_id, start, end, self._filters(run, args))
+        table = self._read(
+            journeys.level_progress, self.storage, game_id, start, end, self._filters(run, args)
+        )
         return compact_levels(table, args.get("from_level"), args.get("to_level"))
 
     def _need_write(self, run, args, summary):

@@ -1,7 +1,7 @@
 """Acquisition (`insights/acquisition` and `insights/acquisition/cohorts`, acquisition_report.py)
 from ClickHouse.
 
-Both pages are built on acquisition._load: the players whose first open (under the filters) is
+Both pages are built on legacy._load: the players whose first open (under the filters) is
 in the range, each with their install record and, per UTC day of their whole history, the ad and
 banner money they earned, plus the highest level they completed and whether they clicked a store
 button. `load` gives the same in two queries (the cohort with its install records, then one row
@@ -13,7 +13,8 @@ Read with FINAL: the money is a sum, which a duplicate event would change.
 
 from functools import partial
 
-from ... import acquisition, acquisition_report
+from ... import acquisition as legacy
+from ... import acquisition_report
 from ..filters import Binder, has, param, real
 from ..players import KEY, first_open_cohort_sql, sqlite_integer
 from . import exact, rows
@@ -37,7 +38,7 @@ def _text(b, key):
 
 
 def load(clickhouse, storage, game_id, start, end, filters):
-    """acquisition._load from ClickHouse: {"players", "last_day", "first_day"} or the sentence
+    """legacy._load from ClickHouse: {"players", "last_day", "first_day"} or the sentence
     to give when the game doesn't have the data."""
     storage.get_game(game_id)
     clickhouse = exact(clickhouse)
@@ -45,7 +46,7 @@ def load(clickhouse, storage, game_id, start, end, filters):
     game = b.game(game_id)
     (sends,) = clickhouse.read(
         f"""SELECT count() > 0 FROM (SELECT 1 FROM events WHERE events.game_id = {game}
-            AND events.name = {b.text(acquisition.ATTRIBUTION)} LIMIT 1)""",
+            AND events.name = {b.text(legacy.ATTRIBUTION)} LIMIT 1)""",
         b.values,
     ).result_rows[0]
     if not sends:
@@ -59,19 +60,19 @@ def load(clickhouse, storage, game_id, start, end, filters):
     # keeps the values that were not sent (argMin skips a bare NULL).
     b = Binder()
     game = b.game(game_id)
-    unattributed = b.text(acquisition.UNATTRIBUTED)
+    unattributed = b.text(legacy.UNATTRIBUTED)
     sent = ", ".join(_text(b, key) for _, key in SOURCES)
     picked = ", ".join(
         f"coalesce(installs.record.{i + 1}, {unattributed}) AS {name}"
         for i, (name, _) in enumerate(SOURCES)
     )
     install = (
-        f"events.name = {b.text(acquisition.ATTRIBUTION)} AND {has(b, 'STATE')}"
+        f"events.name = {b.text(legacy.ATTRIBUTION)} AND {has(b, 'STATE')}"
         f" AND {param(b, 'STATE')} = 'Install'"
     )
     first_opens = f"""SELECT pid, cday, first_time
         FROM ({first_open_cohort_sql(b, game_id, start, end, filters)})
-        ORDER BY first_time, pid LIMIT {acquisition.MAX_PLAYERS}"""
+        ORDER BY first_time, pid LIMIT {legacy.MAX_PLAYERS}"""
     cohort = rows(
         clickhouse,
         f"""SELECT cohort.pid AS pid, toString(cohort.cday) AS cday, {picked},
@@ -93,7 +94,7 @@ def load(clickhouse, storage, game_id, start, end, filters):
 
     # What each cohort player did, per UTC day of all their events.
     state = f"if({has(b, 'STATE')}, {param(b, 'STATE')}, NULL)"
-    ad, level = b.text(acquisition.AD_EVENT), b.text(acquisition.LEVEL_EVENT)
+    ad, level = b.text(legacy.AD_EVENT), b.text(legacy.LEVEL_EVENT)
     completed = f"if({has(b, 'LEVEL_NUMBER')}, {sqlite_integer(param(b, 'LEVEL_NUMBER'))}, NULL)"
     money = (
         f"if(events.name = {ad} AND {state} = 'Revenue', ifNull({real(b, 'REVENUE')}, 0), 0)"
@@ -108,7 +109,7 @@ def load(clickhouse, storage, game_id, start, end, filters):
                          sum({money}) AS money,
                          maxOrNullIf({completed}, events.name = {level}
                                      AND {state} = 'Completed') AS level,
-                         max(events.name = {b.text(acquisition.IAP_EVENT)}
+                         max(events.name = {b.text(legacy.IAP_EVENT)}
                              AND {state} = 'Clicked') AS clicked
                   FROM events
                   WHERE events.game_id = {game}
@@ -151,7 +152,18 @@ def report(clickhouse, storage, game_id, start, end, filters, start_day, end_day
     )
 
 
-def cohorts(clickhouse, storage, game_id, start, end, filters, start_day, end_day, campaign=None):
+def cohorts(
+    clickhouse,
+    storage,
+    game_id,
+    start,
+    end,
+    filters,
+    start_day,
+    end_day,
+    campaign=None,
+    source=None,
+):
     return acquisition_report.cohorts(
         storage,
         game_id,
@@ -161,5 +173,26 @@ def cohorts(clickhouse, storage, game_id, start, end, filters, start_day, end_da
         start_day,
         end_day,
         campaign,
+        source,
+        loader=partial(load, clickhouse),
+    )
+
+
+def acquisition(clickhouse, storage, game_id, start, end, filters, group_by=None, limit=15):
+    return legacy.acquisition(
+        storage, game_id, start, end, filters, group_by, limit, loader=partial(load, clickhouse)
+    )
+
+
+def ltv(clickhouse, storage, game_id, start, end, filters, group_by=None, days=None, limit=15):
+    return legacy.ltv(
+        storage,
+        game_id,
+        start,
+        end,
+        filters,
+        group_by,
+        days,
+        limit,
         loader=partial(load, clickhouse),
     )

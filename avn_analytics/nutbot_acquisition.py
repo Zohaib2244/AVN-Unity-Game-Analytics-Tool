@@ -20,7 +20,7 @@ COHORT = "start and end are the dates players opened the game for the first time
 ACQUISITION_TOOLS = [
     _tool(
         "get_acquisition",
-        "Where players came from: installs by media source, campaign, channel, creative or site, from the game's attribution events, with what each group did afterwards: day 1, 3 and 7 retention (only players whose day is over), the share who completed a level and the median highest level, and the share who clicked a store button. Players with no attribution record are 'Unattributed', separate from 'organic'. "
+        "Where players came from: installs by media source, campaign, channel, creative or site, from the game's attribution events, with what each group did afterwards: day 1, 3 and 7 retention (only players whose day is over), the share who completed a level and the median highest level, and the share who clicked a store button. Players with no attribution record are 'Unattributed', separate from 'organic'. A campaign, channel, creative or site row is one value under one media source (its media_source field): always name the source with it, e.g. 'unityads_int › D7 WW', and group campaigns under their source when presenting them. "
         + COHORT
         + " Says so when the game sends no attribution.",
         {**RANGE_PROPS, "group_by": GROUP_BY, "segment": SEGMENT_SCHEMA, "limit": LIMIT},
@@ -49,7 +49,8 @@ class AcquisitionTools(SegmentedTools):
 
     def tool_get_acquisition(self, run, game_id, args):
         start, end = self._range(run, args)
-        return acquisition.acquisition(
+        return self._read(
+            acquisition.acquisition,
             self.storage,
             game_id,
             start,
@@ -61,7 +62,8 @@ class AcquisitionTools(SegmentedTools):
 
     def tool_get_ltv(self, run, game_id, args):
         start, end = self._range(run, args)
-        return acquisition.ltv(
+        return self._read(
+            acquisition.ltv,
             self.storage,
             game_id,
             start,
