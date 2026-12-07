@@ -70,8 +70,10 @@ from .ch.ingest import EventIngest
 from .ch.pages import catalog as ch_catalog
 from .ch.pages import events_page as ch_events
 from .ch.pages import facets as ch_facets
+from .ch.pages import levels_difficulty as ch_levels_difficulty
 from .ch.pages import mappings_status as ch_mappings_status
 from .ch.pages import players_chips as ch_players_chips
+from .ch.pages import players_list as ch_players_list
 from .ch.pages import players_summary as ch_players_summary
 from .config import Settings
 from .exports import build_export, period_bounds
@@ -1748,7 +1750,14 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "level-difficulty",
             (days, chosen, min_attempts),
-            lambda: level_difficulty.find(storage, str(game_id), *days, chosen, min_attempts),
+            ch_or_sqlite(
+                ch_levels_difficulty.find,
+                level_difficulty.find,
+                str(game_id),
+                *days,
+                chosen,
+                min_attempts,
+            ),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/levels/features")
@@ -1840,24 +1849,29 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         days = day_range(start, end, tz_offset)
         conditions = [item.model_dump() for item in parsed.conditions]
         metrics = [item.model_dump() for item in parsed.metrics]
+        question = {
+            "game_id": str(game_id),
+            "start": days[0],
+            "end": days[1],
+            "filters": chosen,
+            "search": search,
+            "offset": offset,
+            "sort": sort,
+            "order": order,
+            "conditions": conditions,
+            "metrics": metrics,
+        }
         return cached(
             game_id,
             "players",
             (days, chosen, search, offset, sort, order, conditions, metrics),
             lambda: _with_values(
                 game_id,
-                insights.players(
-                    storage,
-                    str(game_id),
-                    *days,
-                    chosen,
-                    search=search,
-                    offset=offset,
-                    sort=sort,
-                    order=order,
-                    conditions=conditions,
-                    metrics=metrics,
-                ),
+                (
+                    ch_or_sqlite(ch_players_list.players, insights.players, **question)
+                    if ch_players_list.supports(**question)
+                    else lambda: insights.players(storage, **question)
+                )(),
             ),
         )
 

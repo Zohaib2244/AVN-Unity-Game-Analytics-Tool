@@ -184,15 +184,20 @@ def rule_test_sql(b, key, op, value):
         if number is None:
             raise ValueError("Compare with a number")
         symbol = {"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[op]
-        # rules._is_number: a JSON number, or text made only of digits, '.' and '-'.
-        digits = f"match({text}, '^[0-9.\\\\-]+$')"
-        value_sql = (
-            f"multiIf(NOT {present}, NULL, {digits}, {sqlite_real(text)},"
-            f" isNotNull(toFloat64OrNull({text})) AND {typed_number(b, key)},"
-            f" toFloat64OrNull({text}), NULL)"
-        )
-        return f"ifNull({value_sql} {symbol} {b.number(number)}, 0)"
+        return f"ifNull({rule_number(b, key)} {symbol} {b.number(number)}, 0)"
     raise ValueError(f"Unknown operator {op}")
+
+
+def rule_number(b, key):
+    """SQL: the parameter as rules.py reads a number (CAST(... AS REAL) behind rules._is_number):
+    a JSON number, or text made only of digits, '.' and '-'; NULL otherwise."""
+    text, present = param(b, key), has(b, key)
+    digits = f"match({text}, '^[0-9.\\\\-]+$')"
+    return (
+        f"multiIf(NOT {present}, NULL, {digits}, {sqlite_real(text)},"
+        f" isNotNull(toFloat64OrNull({text})) AND {typed_number(b, key)},"
+        f" toFloat64OrNull({text}), NULL)"
+    )
 
 
 def rule_sql(b, rule):

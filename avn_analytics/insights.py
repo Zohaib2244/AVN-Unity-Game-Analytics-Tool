@@ -1392,14 +1392,18 @@ def _player_progress(connection, source, condition, args, ids):
             WHERE position = 1""",
         (*args, *ids),
     ):
-        values = json.loads(row["params"] or "{}")
-        level = values.get("LEVEL_NUMBER")
-        last_events[row["player"]] = {
-            "name": row["name"],
-            "state": values.get("STATE") if isinstance(values.get("STATE"), str) else None,
-            "level": int(level) if isinstance(level, int | float) else None,
-        }
+        last_events[row["player"]] = last_event(row["name"], json.loads(row["params"] or "{}"))
     return highest, last_events
+
+
+def last_event(name, values):
+    """A listed player's last event as the Players page shows it (values: its parameters)."""
+    level = values.get("LEVEL_NUMBER")
+    return {
+        "name": name,
+        "state": values.get("STATE") if isinstance(values.get("STATE"), str) else None,
+        "level": int(level) if isinstance(level, int | float) else None,
+    }
 
 
 def player_functions(connection):
@@ -1927,6 +1931,12 @@ def _player_listing(connection, source, condition, args, rows, total, anonymous_
     highest, last_events = _player_progress(
         connection, source, condition, args, [row["player"] for row in rows]
     )
+    return player_listing_answer(rows, total, anonymous_events, metrics, highest, last_events)
+
+
+def player_listing_answer(rows, total, anonymous_events, metrics, highest, last_events):
+    """The Players answer from its listed rows and each one's highest level and last event
+    (shared with ch/pages/players_list.py)."""
     result = []
     for row in rows:
         item = dict(row)

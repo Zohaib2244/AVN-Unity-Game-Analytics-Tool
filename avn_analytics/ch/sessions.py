@@ -91,7 +91,9 @@ def events_sql(b, game_id, start, end, chosen=None):
         WHERE {scope.where} AND {IDENTIFIED} AND events.session_id != ''"""
 
 
-def sessions_sql(b, game_id, start, end, chosen=None, now=None, *, everything=False):
+def sessions_sql(
+    b, game_id, start, end, chosen=None, now=None, *, everything=False, by_player=False
+):
     """One row per session that started in [start, end) (every session read when `everything`),
     with SessionState.summary's values as of `now` and what the report adds up."""
     now = now or session_state.clock()
@@ -122,8 +124,8 @@ def sessions_sql(b, game_id, start, end, chosen=None, now=None, *, everything=Fa
                arraySort(groupArrayIf((ct, eid, cause),
                                       name = 'APP_ANALYSIS' AND app_state = 'Background'))
                    AS trips_all
-        FROM ({events_sql(b, game_id, start, end, chosen)})
-        GROUP BY sid"""
+        FROM ({events_sql(b, game_id, start, end, chosen)}) AS session_events
+        GROUP BY sid{", session_events.player" if by_player else ""}"""
     timeout = f"if(timeouts > 0, last_timeout, toFloat64({session_state.DEFAULT_TIMEOUT}))"
     ended_last = (
         "ends > 0 AND multiIf(isNull(last_end.1), last_time <= last_end.2,"

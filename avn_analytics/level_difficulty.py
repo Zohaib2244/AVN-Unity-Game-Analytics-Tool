@@ -128,6 +128,12 @@ def find(storage, game_id, start, end, filters, min_attempts=MIN_ATTEMPTS, limit
                    GROUP BY furthest"""
             )
         }
+    return answer(rows, stopped, min_attempts, limit)
+
+
+def answer(rows, stopped, min_attempts, limit):
+    """The finder's answer from each level number's tries ({level, attempts, players, completed,
+    failed}, by level) and {furthest level: players} (shared with ch/pages/levels_difficulty)."""
     if not rows:
         return level_attempts._absent("The level starts in this range carry no LEVEL_NUMBER.")
     levels = []

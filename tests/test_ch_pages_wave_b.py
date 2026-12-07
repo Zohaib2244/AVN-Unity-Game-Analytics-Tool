@@ -423,3 +423,191 @@ def test_chip_routes(ch_games, apps):
             apps, f"/v1/games/{game}/insights/player-group-counts", start=start, end=end
         )
         _same(sqlite, reads)
+
+
+# --- Players list -----------------------------------------------------------------------------
+
+PLAYER_SORTS = [
+    "last_seen",
+    "first_seen",
+    "events",
+    "sessions",
+    "session_length",
+    "playtime",
+    "version",
+    "country",
+    "level",
+    "player",
+]
+SDK_RULES = [
+    {
+        "conditions": [{"event": "LEVEL_ANALYSIS", "does": "did", "min_times": 3}],
+        "metrics": [
+            {"event": "LEVEL_ANALYSIS", "agg": "count", "param": "STATE", "value": "Failed"},
+            {"event": "AD_ANALYSIS", "agg": "sum", "of": "REVENUE"},
+            {"event": "LEVEL_ANALYSIS", "agg": "last"},
+        ],
+    },
+    {
+        "conditions": [
+            {"event": "IAP_ANALYSIS", "does": "didnt"},
+            {"event": "LEVEL_ANALYSIS", "param": "LEVEL_NUMBER", "op": "gte", "value": "4"},
+        ],
+        "metrics": [{"event": "LEVEL_ANALYSIS", "agg": "max", "of": "LEVEL_NUMBER"}],
+    },
+]
+
+
+def _ask_players(ch_games, game, start, end, chosen, **question):
+    from avn_analytics.ch.pages import players_list as ch_players
+
+    storage, game_id = ch_games.storage, getattr(ch_games, game)
+    expected = insights.players(storage, game_id, start, end, chosen, **question)
+    actual = ch_players.players(
+        ch_games.clickhouse, storage, game_id, start, end, chosen, **question
+    )
+    _same(_texted(expected), actual)
+    return expected
+
+
+@pytest.mark.parametrize("game, window, start, end, label", list(_cases()))
+def test_players_sorts_match(ch_games, game, window, start, end, label):
+    chosen = FILTERS[label]
+    for sort in PLAYER_SORTS:
+        for order in (
+            ("desc", "asc") if sort in ("version", "level", "session_length") else ("desc",)
+        ):
+            # Paging is the same LIMIT/OFFSET whatever the sort: one sort asks a later page.
+            for offset in (0, 7) if sort == "last_seen" else (0,):
+                _ask_players(
+                    ch_games,
+                    game,
+                    start,
+                    end,
+                    chosen,
+                    sort=sort,
+                    order=order,
+                    offset=offset,
+                    limit=20,
+                )
+
+
+@pytest.mark.parametrize("game, window, start, end, label", list(_cases(("none",))))
+def test_players_rules_and_search_match(ch_games, game, window, start, end, label):
+    from parity import PLAYER_RULES
+
+    chosen = FILTERS[label]
+    for rules in PLAYER_RULES if game == "parity" else SDK_RULES:
+        for sort in ("metric0", f"metric{len(rules['metrics']) - 1}", "events"):
+            expected = _ask_players(
+                ch_games,
+                game,
+                start,
+                end,
+                chosen,
+                sort=sort,
+                conditions=rules["conditions"],
+                metrics=rules["metrics"],
+            )
+    assert expected["players"] or window == "week"
+    for search in ("0", "U00", "%0_", "nobody"):
+        _ask_players(ch_games, game, start, end, chosen, search=search)
+
+
+def test_players_value_questions_stay_on_sqlite():
+    from avn_analytics.ch.pages import players_list as ch_players
+
+    assert ch_players.supports(sort="events", metrics=[{"event": "x", "agg": "max", "of": "y"}])
+    assert not ch_players.supports(sort="earned")
+    assert not ch_players.supports(metrics=[{"event": "x", "agg": "value_last", "of": "y"}])
+
+
+def test_players_route(ch_games, apps):
+    import json
+
+    start, end = ANCHOR.date() - timedelta(days=30), ANCHOR.date()
+    rules = json.dumps(SDK_RULES[0])
+    for game in (ch_games.parity, ch_games.sdk):
+        for params in (
+            {"sort": "last_seen"},
+            {"sort": "version", "order": "asc", "offset": 3},
+            {"sort": "metric1", "rules": rules},
+            {"sort": "earned"},  # answered from SQLite on both
+        ):
+            sqlite, reads = same_answer(
+                apps, f"/v1/games/{game}/insights/players", start=start, end=end, **params
+            )
+            _same(_texted(sqlite), reads)
+
+
+# --- Level difficulty -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("game, window, start, end, label", list(_cases()))
+def test_level_difficulty_matches(ch_games, game, window, start, end, label):
+    from avn_analytics import level_difficulty
+    from avn_analytics.ch.pages import levels_difficulty as ch_difficulty
+
+    storage, game_id = ch_games.storage, getattr(ch_games, game)
+    for min_attempts in (1, 5, level_difficulty.MIN_ATTEMPTS):
+        expected = level_difficulty.find(storage, game_id, start, end, FILTERS[label], min_attempts)
+        actual = ch_difficulty.find(
+            ch_games.clickhouse, storage, game_id, start, end, FILTERS[label], min_attempts
+        )
+        _same(expected, actual)
+    if game == "sdk":
+        assert expected["available"]
+
+
+def test_level_difficulty_flags_the_same_levels(ch_games, monkeypatch):
+    """With the thresholds lowered the SDK game's levels are flagged: the reasons must match."""
+    from avn_analytics import level_difficulty
+    from avn_analytics.ch.pages import levels_difficulty as ch_difficulty
+
+    monkeypatch.setattr(level_difficulty, "MIN_PLAYERS", 1)
+    monkeypatch.setattr(level_difficulty, "MIN_EXCESS", 0.01)
+    monkeypatch.setattr(level_difficulty, "MIN_RATIO", 1.01)
+    monkeypatch.setattr(level_difficulty, "Z", 0.01)
+    storage, game_id = ch_games.storage, ch_games.sdk
+    start, end = timestamp(ANCHOR - timedelta(days=30)), timestamp(ANCHOR + timedelta(days=1))
+    expected = level_difficulty.find(storage, game_id, start, end, {}, 1)
+    _same(expected, ch_difficulty.find(ch_games.clickhouse, storage, game_id, start, end, {}, 1))
+    assert expected["levels"]
+
+
+def test_level_difficulty_route(ch_games, apps):
+    start, end = ANCHOR.date() - timedelta(days=30), ANCHOR.date()
+    for game in (ch_games.parity, ch_games.sdk):
+        sqlite, reads = same_answer(
+            apps,
+            f"/v1/games/{game}/insights/levels/difficulty",
+            start=start,
+            end=end,
+            min_attempts=3,
+        )
+        _same(sqlite, reads)
+
+
+# --- Server comparison entries ----------------------------------------------------------------
+
+
+def test_compare_entries_answer_on_both_paths(ch_games):
+    """Every page of compare_wave_b.ENTRIES runs on both paths (the server script registers them),
+    and the pages whose order is fully defined give the same answer."""
+    from types import SimpleNamespace
+
+    from avn_analytics.ch.pages import compare_wave_b
+
+    start, end = timestamp(ANCHOR - timedelta(days=30)), timestamp(ANCHOR + timedelta(days=1))
+    case = SimpleNamespace(
+        games=(ch_games.sdk,), game=ch_games.sdk, start=start, end=end, filters={}, offset=0
+    )
+    names = []
+    for name, label, sqlite, clickhouse, ranged, ignore in compare_wave_b.ENTRIES:
+        expected = sqlite(ch_games.storage, case)
+        actual = clickhouse(ch_games.clickhouse, ch_games.storage, case)
+        assert label and isinstance(ranged, bool) and isinstance(ignore, tuple)
+        if name != "catalog":  # ties settled in test_catalog_matches
+            _same(expected, actual)
+        names.append(name)
+    assert len(names) == len(set(names))
