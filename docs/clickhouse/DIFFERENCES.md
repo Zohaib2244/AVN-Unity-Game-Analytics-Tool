@@ -77,4 +77,32 @@ platform; which of two ends with the same `seq`, or two ends without `seq` at th
 time, counts; the order of sums and of ties in "most common" lists), SQLite's order was the
 facts' insertion order among events with the same client time. ClickHouse uses the event ID
 there (the events table's own order). Only events that share a client time to the microsecond
-can be affected; none do in the test games.
+can be affected, and only when their order changes the answer: the synthetic games send such
+events and every answer still matches.
+
+## Levels (`ch/levels.py`)
+
+Every event's level moment (`stories.Labeler.level_info`, under the game's dictionary and under a
+crafted one with version rules, a non-level rule first, numbers that are missing, text or
+fractions, and case-insensitive parameter names), the attempt blocks and the ATTEMPT_ID answers
+(`level_attempts.attempts` / `designs`, every result, choices, attempt ads, moves, banner money,
+flags, designs and reasons sent as text and as numbers, a range that cuts through tries) are
+identical on the test games, except:
+
+### Attempt blocks have no size limit
+
+`level_rows` also cuts a block after 512 events or 256 KiB of parameters. Those limits only keep
+SQLite rows small; the blocks here are worked out when asked, so a long run of events between
+two level starts in one hour stays one block. No block in the test games reaches the limits.
+
+### Designs used equally often
+
+The "most-used designs" list of a level (`level_ids`, at most five) is sorted by use. SQLite
+left designs used equally often in no set order (and so could cut a different one at the fifth
+place); ClickHouse orders them by LEVEL_ID.
+
+### Level numbers past 2^63
+
+A level number that does not fit a 64-bit integer (`1e20`) is not a level number in SQL; Python
+read it as one (pinned by `_Labeler` in `tests/test_ch_levels.py`). Like the funnel step
+numbers, Python's underscore spelling (`1_000`) is not read as a number either.
