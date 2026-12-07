@@ -10,17 +10,15 @@ touches fields it was not asked to (labels, hidden, mappings) and can be undone.
 
 import hashlib
 import json
-from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from fastapi import HTTPException
 
-from . import analytics, event_stats
 from .ch.per_game_records import dictionary_row
 from .ch.records import game_lock
-from .events import HIDDEN_PARAMS, _observed_params, _simple
-from .insights import FACTS, LEGACY, SDK_EVENTS
+from .events import HIDDEN_PARAMS, _simple
+from .insights import SDK_EVENTS
 from .models import EventDefinition, ImportFile, ImportOptions, timestamp
 
 FORMAT = "avn-events/1"
@@ -45,50 +43,8 @@ def _field_param(key):
     return f"param:{key}"
 
 
-def _read(connection, *, use_totals):
+def _state(storage, game_id):
     """The live state an import is judged against."""
-    definitions = {
-        row["name"]: json.loads(row["definition"])
-        for row in connection.execute("SELECT * FROM dictionary ORDER BY name")
-    }
-    drafts = {}
-    for row in connection.execute("SELECT * FROM dictionary_drafts"):
-        drafts.setdefault(row["name"], {})[row["field"]] = {
-            "batch_id": row["batch_id"],
-            "confidence": row["confidence"],
-            "source": row["source"],
-        }
-    totals = (
-        event_stats.name_totals(connection)
-        if use_totals and analytics.facts_ready(connection)
-        else None
-    )
-    if totals is not None:  # the kept all-time totals (event_stats.py): same numbers, no scan
-        ever = {
-            name: {"events": item["events"], "last_seen": item["last_server"]}
-            for name, item in totals.items()
-        }
-    else:
-        from . import history
-
-        # Raw events alone hold only live history once some are archived.
-        history.require_lifetime(connection)
-        ever = {
-            row["name"]: {"events": row["events"], "last_seen": row["last_seen"]}
-            for row in connection.execute(
-                "SELECT name, count(*) AS events, max(server_ts) AS last_seen FROM events"
-                " GROUP BY name"
-            )
-        }
-    return {
-        "definitions": definitions,
-        "drafts": drafts,
-        "ever": ever,
-        "params": _observed_params(connection, source=FACTS if totals is not None else LEGACY),
-    }
-
-
-def _read_clickhouse(storage, game_id):
     records = storage.records
     dictionary = records.rows("dictionary", game_id=game_id)
     all_time = records.query(
@@ -128,18 +84,6 @@ def _read_clickhouse(storage, game_id):
         },
         "params": params,
     }
-
-
-def _event_inputs(storage, game_id):
-    if storage.records and storage.settings.events_store == "clickhouse":
-        return nullcontext(None)
-    return storage.connect(storage.game_path(game_id))
-
-
-def _state(storage, game_id, connection):
-    if connection is None:
-        return _read_clickhouse(storage, game_id)
-    return _read(connection, use_totals=event_stats.enabled(storage.settings))
 
 
 def _open_fields(definition, seen_params):
@@ -201,10 +145,7 @@ def _template_events(state, options):
 def prepare(storage, game_id, options: ImportOptions, *, state_loader=None):
     """The template file and the agent prompt for a set of import options."""
     game = storage.get_game(game_id)
-    with _event_inputs(storage, game_id) as connection:
-        state = (
-            state_loader(storage, game_id) if state_loader else _state(storage, game_id, connection)
-        )
+    state = (state_loader or _state)(storage, game_id)
     names = _template_events(state, options)
     truncated = len(names) > MAX_TEMPLATE_EVENTS
     events = {}
@@ -552,15 +493,8 @@ def run(storage, game_id, request, actor, *, state_loader=None):
     storage.get_game(game_id)
     options = request.options or request.file.options
     records = storage.records
-    with (
-        game_lock(game_id) if records else nullcontext(),
-        _event_inputs(storage, game_id) as connection,
-    ):
-        if not records:
-            connection.execute("BEGIN IMMEDIATE")
-        state = (
-            state_loader(storage, game_id) if state_loader else _state(storage, game_id, connection)
-        )
+    with game_lock(game_id):
+        state = (state_loader or _state)(storage, game_id)
         result = plan(state, game_id, request.file, options, request.exclude)
         if request.preview is None:
             return result | {"applied": False, "batch_id": None}
@@ -601,22 +535,13 @@ def run(storage, game_id, request, actor, *, state_loader=None):
                 for change in items
                 if options.status == "draft"
             }
-            if records:
-                row = dictionary_row(
-                    game_id, name, definition, previous, state["drafts"].get(name, {})
-                )
-                row["drafts"] = json.dumps(json.loads(row["drafts"]) | drafted)
-                changed_rows.append(row)
-            else:
-                storage.write_definition(connection, name, definition)
-                _sqlite_draft(connection, name, drafted)
-        if records:
-            records.write("dictionary_imports", [{"game_id": game_id, **batch}])
-            records.write("dictionary", changed_rows)
-        else:
-            connection.execute(
-                "INSERT INTO dictionary_imports VALUES (?, ?, ?, ?, ?, ?, ?)", tuple(batch.values())
+            row = dictionary_row(
+                game_id, name, definition, previous, state["drafts"].get(name, {})
             )
+            row["drafts"] = json.dumps(json.loads(row["drafts"]) | drafted)
+            changed_rows.append(row)
+        records.write("dictionary_imports", [{"game_id": game_id, **batch}])
+        records.write("dictionary", changed_rows)
     return result | {"applied": True, "batch_id": batch_id}
 
 
@@ -627,30 +552,14 @@ def _by_event(changes):
     return grouped
 
 
-def _sqlite_draft(connection, name, fields):
-    connection.executemany(
-        "INSERT OR REPLACE INTO dictionary_drafts VALUES (?, ?, ?, ?, ?)",
-        [
-            (name, field, item["batch_id"], item["confidence"], item["source"])
-            for field, item in fields.items()
-        ],
-    )
-
-
 def history(storage, game_id):
     storage.get_game(game_id)
-    if storage.records:
-        rows = storage.records.query(
-            """SELECT id, created_at, actor, summary, options, undone_at
-               FROM dictionary_imports FINAL WHERE game_id = %s
-               ORDER BY created_at DESC, id LIMIT 100""",
-            [game_id],
-        )
-    else:
-        with storage.connect(storage.game_path(game_id)) as connection:
-            rows = connection.execute(
-                "SELECT * FROM dictionary_imports ORDER BY created_at DESC, id LIMIT 100"
-            ).fetchall()
+    rows = storage.records.query(
+        """SELECT id, created_at, actor, summary, options, undone_at
+           FROM dictionary_imports FINAL WHERE game_id = %s
+           ORDER BY created_at DESC, id LIMIT 100""",
+        [game_id],
+    )
     return [
         {
             "id": row["id"],
@@ -700,23 +609,11 @@ def undo(storage, game_id, batch_id):
     """Put back what an import wrote, except where someone has edited the text since."""
     storage.get_game(game_id)
     records = storage.records
-    with (
-        game_lock(game_id) if records else nullcontext(),
-        nullcontext(None) if records else storage.connect(storage.game_path(game_id)) as connection,
-    ):
-        if records:
-            row = records.one("dictionary_imports", game_id=game_id, id=batch_id)
-            definitions = {
-                item["name"]: item for item in records.rows("dictionary", game_id=game_id)
-            }
-        else:
-            connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute(
-                "SELECT * FROM dictionary_imports WHERE id=?", (batch_id,)
-            ).fetchone()
-            definitions = {
-                item["name"]: dict(item) for item in connection.execute("SELECT * FROM dictionary")
-            }
+    with game_lock(game_id):
+        row = records.one("dictionary_imports", game_id=game_id, id=batch_id)
+        definitions = {
+            item["name"]: item for item in records.rows("dictionary", game_id=game_id)
+        }
         if row is None:
             raise HTTPException(404, "Import not found")
         if row["undone_at"]:
@@ -737,11 +634,7 @@ def undo(storage, game_id, batch_id):
                 continue
             reverted += len(restored)
             if not items[0]["event_existed"] and _is_empty(data):
-                if records:
-                    removed_rows.append(current)
-                else:
-                    connection.execute("DELETE FROM dictionary WHERE name=?", (name,))
-                    connection.execute("DELETE FROM dictionary_drafts WHERE name=?", (name,))
+                removed_rows.append(current)
                 continue
             definition = EventDefinition.model_validate(data)
             drafted = {
@@ -749,21 +642,12 @@ def undo(storage, game_id, batch_id):
                 for change in restored
                 if change["before_draft"]
             }
-            if records:
-                changed = dictionary_row(
-                    game_id, name, definition, previous, json.loads(current["drafts"])
-                )
-                changed["drafts"] = json.dumps(json.loads(changed["drafts"]) | drafted)
-                changed_rows.append(changed)
-            else:
-                storage.write_definition(connection, name, definition)
-                _sqlite_draft(connection, name, drafted)
-        undone_at = timestamp()
-        if records:
-            records.write("dictionary", changed_rows, tombstones=removed_rows)
-            records.write("dictionary_imports", [{**row, "undone_at": undone_at}])
-        else:
-            connection.execute(
-                "UPDATE dictionary_imports SET undone_at=? WHERE id=?", (undone_at, batch_id)
+            changed = dictionary_row(
+                game_id, name, definition, previous, json.loads(current["drafts"])
             )
+            changed["drafts"] = json.dumps(json.loads(changed["drafts"]) | drafted)
+            changed_rows.append(changed)
+        undone_at = timestamp()
+        records.write("dictionary", changed_rows, tombstones=removed_rows)
+        records.write("dictionary_imports", [{**row, "undone_at": undone_at}])
     return {"reverted": reverted, "kept": kept}

@@ -114,14 +114,7 @@ def init(connection):
 
 
 def _uploaded(storage, workspace_id):
-    if storage.records:
-        return storage.records.one("workspace_standard", workspace_id=workspace_id)
-    with storage.connect(storage.root / "registry.sqlite3") as registry:
-        init(registry)
-        row = registry.execute(
-            "SELECT * FROM workspace_standard WHERE workspace_id=?", (workspace_id,)
-        ).fetchone()
-    return dict(row) if row else None
+    return storage.records.one("workspace_standard", workspace_id=workspace_id)
 
 
 def text_for(storage, workspace_id):
@@ -146,40 +139,26 @@ def describe(storage, workspace_id):
 
 def upload(storage, workspace_id, raw, who):
     text = check(raw)
-    if storage.records:
-        with registry_lock:
-            storage.records.write(
-                "workspace_standard",
-                [
-                    {
-                        "workspace_id": workspace_id,
-                        "text": text,
-                        "uploaded_at": timestamp(),
-                        "uploaded_by": who,
-                    }
-                ],
-            )
-        return version_of(text)
-    with storage.connect(storage.root / "registry.sqlite3") as registry:
-        init(registry)
-        registry.execute(
-            "INSERT INTO workspace_standard VALUES (?, ?, ?, ?) ON CONFLICT(workspace_id) "
-            "DO UPDATE SET text=excluded.text, uploaded_at=excluded.uploaded_at, "
-            "uploaded_by=excluded.uploaded_by",
-            (workspace_id, text, timestamp(), who),
+    with registry_lock:
+        storage.records.write(
+            "workspace_standard",
+            [
+                {
+                    "workspace_id": workspace_id,
+                    "text": text,
+                    "uploaded_at": timestamp(),
+                    "uploaded_by": who,
+                }
+            ],
         )
     return version_of(text)
 
 
 def reset(storage, workspace_id):
-    if storage.records:
-        with registry_lock:
-            rows = storage.records.rows("workspace_standard", workspace_id=workspace_id)
-            storage.records.write("workspace_standard", rows, deleted=True)
-        return
-    with storage.connect(storage.root / "registry.sqlite3") as registry:
-        init(registry)
-        registry.execute("DELETE FROM workspace_standard WHERE workspace_id=?", (workspace_id,))
+    with registry_lock:
+        rows = storage.records.rows("workspace_standard", workspace_id=workspace_id)
+        storage.records.write("workspace_standard", rows, deleted=True)
+    return
 
 
 def prompt():

@@ -1,4 +1,4 @@
-"""Best-effort, admin-only usage analytics in the registry."""
+"""Best-effort, admin-only usage analytics, kept as ClickHouse records (ch/usage_records.py)."""
 
 import contextvars
 import json
@@ -192,7 +192,6 @@ def _p95(frequencies):
 class UsageLog:
     def __init__(self, storage):
         self.storage = storage
-        self.registry = storage.root / "registry.sqlite3"
         self._buffer = deque(maxlen=BUFFER_LIMIT)
         self._lock = threading.Lock()
         self._ready = False
@@ -220,41 +219,6 @@ class UsageLog:
             self._buffer.append(row)
 
     def initialize(self):
-        if self._ready or self.storage.records:
-            return
-        with self.storage.connect(self.registry) as connection:
-            connection.executescript("""
-                CREATE TABLE IF NOT EXISTS usage_log (
-                    id INTEGER PRIMARY KEY,
-                    at TEXT NOT NULL,
-                    surface TEXT NOT NULL,
-                    actor TEXT NOT NULL,
-                    game_id TEXT NOT NULL,
-                    what TEXT NOT NULL,
-                    shape TEXT NOT NULL,
-                    ms INTEGER NOT NULL,
-                    outcome TEXT NOT NULL,
-                    source TEXT NOT NULL,
-                    rows_read INTEGER
-                );
-                CREATE INDEX IF NOT EXISTS usage_log_at ON usage_log(at);
-                CREATE TABLE IF NOT EXISTS usage_daily (
-                    day TEXT NOT NULL,
-                    game_id TEXT NOT NULL,
-                    surface TEXT NOT NULL,
-                    what TEXT NOT NULL,
-                    source TEXT NOT NULL,
-                    outcome TEXT NOT NULL,
-                    count INTEGER NOT NULL,
-                    total_ms INTEGER NOT NULL,
-                    p95_ms INTEGER NOT NULL,
-                    rows_read INTEGER,
-                    pending_ms TEXT,
-                    PRIMARY KEY (day, game_id, surface, what, source, outcome)
-                );
-                CREATE INDEX IF NOT EXISTS usage_daily_pending ON usage_daily(day)
-                    WHERE pending_ms IS NOT NULL;
-            """)
         self._ready = True
 
     def flush(self):
@@ -264,16 +228,8 @@ class UsageLog:
             return 0
         try:
             self.initialize()
-            if records := self.storage.records:
-                usage_records.flush(records, batch)
-            else:
-                with self.storage.connect(self.registry) as connection:
-                    connection.execute("PRAGMA busy_timeout=250")
-                    connection.executemany(
-                        "INSERT INTO usage_log(at,surface,actor,game_id,what,shape,ms,"
-                        "outcome,source,rows_read) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                        batch,
-                    )
+            records = self.storage.records
+            usage_records.flush(records, batch)
         except Exception as error:
             self.complain("flush", error)
             return 0
@@ -291,44 +247,8 @@ class UsageLog:
         cutoff = timestamp(now - timedelta(days=self.storage.settings.usage_days))
         try:
             self.initialize()
-            if records := self.storage.records:
-                return usage_records.maintain(records, cutoff[:10])
-            with self.storage.connect(self.registry) as connection:
-                oldest = connection.execute(
-                    "SELECT at FROM usage_log WHERE at<? ORDER BY at LIMIT 1",
-                    (cutoff,),
-                ).fetchone()
-                pending = connection.execute(
-                    "SELECT 1 FROM usage_daily WHERE day<? AND pending_ms IS NOT NULL LIMIT 1",
-                    (cutoff[:10],),
-                ).fetchone()
-                if oldest is None and pending is None:
-                    return 0
-                connection.execute("PRAGMA busy_timeout=250")
-                connection.execute("BEGIN IMMEDIATE")
-                rows = connection.execute(
-                    "SELECT id, at, game_id, surface, what, source, outcome, ms, rows_read"
-                    " FROM usage_log WHERE at<? ORDER BY at LIMIT ?",
-                    (cutoff, ROLLUP_BATCH),
-                ).fetchall()
-                groups, steps = {}, {}
-                for row in rows:
-                    key = (row["at"][:10], *tuple(row)[2:7])
-                    groups.setdefault(key, Counter())[row["ms"]] += 1
-                    if row["rows_read"] is not None:
-                        steps[key] = steps.get(key, 0) + row["rows_read"]
-                for key, counts in groups.items():
-                    self._roll_group(connection, key, counts, steps.get(key))
-                connection.executemany(
-                    "DELETE FROM usage_log WHERE id=?", ((row[0],) for row in rows)
-                )
-                oldest = connection.execute("SELECT min(at) FROM usage_log").fetchone()[0]
-                # The histogram merges batches exactly. Once complete, only the daily totals stay.
-                connection.execute(
-                    "UPDATE usage_daily SET pending_ms=NULL WHERE day<? AND pending_ms IS NOT NULL",
-                    (min(cutoff[:10], oldest[:10]) if oldest else cutoff[:10],),
-                )
-            return len(rows)
+            records = self.storage.records
+            return usage_records.maintain(records, cutoff[:10])
         except Exception as error:
             self.complain("roll up", error)
             return 0
@@ -376,60 +296,11 @@ class UsageLog:
         detailed_since = max(
             since, timestamp(now - timedelta(days=self.storage.settings.usage_days))
         )
-        if records := self.storage.records:
-            groups, daily, slow, actors = usage_records.read(
-                records, since, detailed_since, BACKGROUND
-            )
-            names = {row["id"]: (row["name"], row["platform"]) for row in self.storage.list_games()}
-            return _report(
-                [*groups, *daily],
-                daily,
-                slow,
-                actors,
-                names,
-                days=days,
-                keep_days=self.storage.settings.usage_days,
-            )
-        with self.storage.connect(self.registry) as connection:
-            connection.execute("BEGIN")
-            groups = connection.execute(
-                "SELECT game_id,surface,what,source,outcome,count(*) AS count,"
-                " sum(ms) AS total_ms,sum(rows_read) AS rows_read"
-                " FROM usage_log WHERE at>=? GROUP BY 1,2,3,4,5",
-                (since,),
-            ).fetchall()
-            daily = connection.execute(
-                "SELECT game_id,surface,what,source,outcome,count,total_ms,p95_ms,rows_read"
-                " FROM usage_daily WHERE day>=?",
-                (since[:10],),
-            ).fetchall()
-            slow = {
-                tuple(row)[:3]: row["p95_ms"]
-                for row in connection.execute(
-                    "SELECT game_id,surface,what,min(ms) AS p95_ms FROM ("
-                    " SELECT game_id,surface,what,ms,"
-                    " cume_dist() OVER (PARTITION BY game_id,surface,what ORDER BY ms) AS rank"
-                    " FROM usage_log WHERE at>=?) WHERE rank>=0.95 GROUP BY 1,2,3",
-                    (since,),
-                )
-            }
-            actors = [
-                dict(row)
-                for row in connection.execute(
-                    "WITH ranked AS (SELECT actor,surface,what,"
-                    " sum(count(*)) OVER (PARTITION BY actor,surface) AS count,"
-                    " row_number() OVER (PARTITION BY actor,surface"
-                    " ORDER BY count(*) DESC,what) AS rank"
-                    " FROM usage_log WHERE at>=? AND surface<>? GROUP BY actor,surface,what)"
-                    " SELECT actor,surface,what,count FROM ranked WHERE rank=1"
-                    " ORDER BY count DESC,actor,surface LIMIT 30",
-                    (detailed_since, BACKGROUND),
-                )
-            ]
-            names = {
-                row["id"]: (row["name"], row["platform"])
-                for row in connection.execute("SELECT id,name,platform FROM games")
-            }
+        records = self.storage.records
+        groups, daily, slow, actors = usage_records.read(
+            records, since, detailed_since, BACKGROUND
+        )
+        names = {row["id"]: (row["name"], row["platform"]) for row in self.storage.list_games()}
         return _report(
             [*groups, *daily],
             daily,

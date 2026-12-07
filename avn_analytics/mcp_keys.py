@@ -11,7 +11,6 @@ for clients that only accept a link.
 import hmac
 import json
 import secrets
-from contextlib import nullcontext
 from dataclasses import dataclass, field
 from uuid import uuid4
 
@@ -58,29 +57,8 @@ class McpKeys:
         self.storage = storage
         self.accounts = accounts
 
-    @property
-    def registry(self):
-        return self.accounts.registry
-
     def initialize(self):
-        if self.storage.records:
-            return
-        with self.storage.connect(self.registry) as connection:
-            connection.executescript("""
-                CREATE TABLE IF NOT EXISTS mcp_keys (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    secret TEXT NOT NULL UNIQUE,
-                    workspace_ids TEXT NOT NULL DEFAULT '[]',
-                    game_ids TEXT NOT NULL DEFAULT '[]',
-                    url_access INTEGER NOT NULL DEFAULT 0,
-                    enabled INTEGER NOT NULL DEFAULT 1,
-                    created_by TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    last_used_at TEXT,
-                    calls INTEGER NOT NULL DEFAULT 0
-                );
-            """)
+        return
 
     # ---- reading
 
@@ -106,30 +84,22 @@ class McpKeys:
         }
 
     def list(self):
-        if records := self.storage.records:
-            totals = self._use_totals()
-            return [
-                {**row, **totals.get(row["id"], {"calls": 0, "last_used_at": None})}
-                for row in sorted(records.rows("mcp_keys"), key=lambda row: row["created_at"])
-            ]
-        with self.storage.connect(self.registry) as connection:
-            rows = connection.execute("SELECT * FROM mcp_keys ORDER BY created_at, rowid")
-            return [self._view(row) for row in rows]
+        records = self.storage.records
+        totals = self._use_totals()
+        return [
+            {**row, **totals.get(row["id"], {"calls": 0, "last_used_at": None})}
+            for row in sorted(records.rows("mcp_keys"), key=lambda row: row["created_at"])
+        ]
 
     def get(self, key_id):
-        if records := self.storage.records:
-            row = records.one("mcp_keys", id=key_id)
-            if row is None:
-                raise HTTPException(404, "That key doesn't exist")
-            return {
-                **row,
-                **self._use_totals(key_id).get(key_id, {"calls": 0, "last_used_at": None}),
-            }
-        with self.storage.connect(self.registry) as connection:
-            row = connection.execute("SELECT * FROM mcp_keys WHERE id=?", (key_id,)).fetchone()
+        records = self.storage.records
+        row = records.one("mcp_keys", id=key_id)
         if row is None:
             raise HTTPException(404, "That key doesn't exist")
-        return self._view(row)
+        return {
+            **row,
+            **self._use_totals(key_id).get(key_id, {"calls": 0, "last_used_at": None}),
+        }
 
     def find(self, secret, *, from_url=False):
         """The enabled key with this secret, or None. Every key is compared, so the time taken
@@ -190,51 +160,31 @@ class McpKeys:
 
     def create(self, actor, name, workspace_ids, game_ids, url_access=False):
         name = self._name(name)
-        if records := self.storage.records:
-            with registry_lock:
-                workspace_ids, game_ids = self._checked_scope(workspace_ids, game_ids)
-                key_id = str(uuid4())
-                records.write(
-                    "mcp_keys",
-                    [
-                        {
-                            "id": key_id,
-                            "name": name,
-                            "secret": PREFIX + secrets.token_urlsafe(32),
-                            "workspace_ids": workspace_ids,
-                            "game_ids": game_ids,
-                            "url_access": bool(url_access),
-                            "created_by": getattr(actor, "email", str(actor)),
-                            "created_at": timestamp(),
-                        }
-                    ],
-                )
-            self.accounts.audit(actor, "mcp.key_create", None, name)
-            return self.get(key_id)
-        workspace_ids, game_ids = self._checked_scope(workspace_ids, game_ids)
-        key_id = str(uuid4())
-        with self.storage.connect(self.registry) as connection:
-            connection.execute(
-                """INSERT INTO mcp_keys
-                   (id, name, secret, workspace_ids, game_ids, url_access, created_by, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    key_id,
-                    name,
-                    PREFIX + secrets.token_urlsafe(32),
-                    json.dumps(workspace_ids),
-                    json.dumps(game_ids),
-                    int(bool(url_access)),
-                    getattr(actor, "email", str(actor)),
-                    timestamp(),
-                ),
+        records = self.storage.records
+        with registry_lock:
+            workspace_ids, game_ids = self._checked_scope(workspace_ids, game_ids)
+            key_id = str(uuid4())
+            records.write(
+                "mcp_keys",
+                [
+                    {
+                        "id": key_id,
+                        "name": name,
+                        "secret": PREFIX + secrets.token_urlsafe(32),
+                        "workspace_ids": workspace_ids,
+                        "game_ids": game_ids,
+                        "url_access": bool(url_access),
+                        "created_by": getattr(actor, "email", str(actor)),
+                        "created_at": timestamp(),
+                    }
+                ],
             )
         self.accounts.audit(actor, "mcp.key_create", None, name)
         return self.get(key_id)
 
     def update(self, actor, key_id, changes):
         records = self.storage.records
-        with registry_lock if records else nullcontext():
+        with registry_lock:
             key = self.get(key_id)
             name = self._name(changes["name"]) if "name" in changes else key["name"]
             workspace_ids, game_ids = self._checked_scope(
@@ -243,77 +193,45 @@ class McpKeys:
             )
             enabled = bool(changes.get("enabled", key["enabled"]))
             url_access = bool(changes.get("url_access", key["url_access"]))
-            if records:
-                row = records.one("mcp_keys", id=key_id)
-                records.write(
-                    "mcp_keys",
-                    [
-                        {
-                            **row,
-                            "name": name,
-                            "workspace_ids": workspace_ids,
-                            "game_ids": game_ids,
-                            "enabled": enabled,
-                            "url_access": url_access,
-                        }
-                    ],
-                )
-            else:
-                with self.storage.connect(self.registry) as connection:
-                    connection.execute(
-                        """UPDATE mcp_keys SET name=?, workspace_ids=?, game_ids=?,
-                               enabled=?, url_access=?
-                           WHERE id=?""",
-                        (
-                            name,
-                            json.dumps(workspace_ids),
-                            json.dumps(game_ids),
-                            int(enabled),
-                            int(url_access),
-                            key_id,
-                        ),
-                    )
+            row = records.one("mcp_keys", id=key_id)
+            records.write(
+                "mcp_keys",
+                [
+                    {
+                        **row,
+                        "name": name,
+                        "workspace_ids": workspace_ids,
+                        "game_ids": game_ids,
+                        "enabled": enabled,
+                        "url_access": url_access,
+                    }
+                ],
+            )
         self.accounts.audit(actor, "mcp.key_update", None, name)
         return self.get(key_id)
 
     def regenerate(self, actor, key_id):
         records = self.storage.records
-        with registry_lock if records else nullcontext():
+        with registry_lock:
             key = self.get(key_id)
-            if records:
-                row = records.one("mcp_keys", id=key_id)
-                records.write("mcp_keys", [{**row, "secret": PREFIX + secrets.token_urlsafe(32)}])
-            else:
-                with self.storage.connect(self.registry) as connection:
-                    connection.execute(
-                        "UPDATE mcp_keys SET secret=? WHERE id=?",
-                        (PREFIX + secrets.token_urlsafe(32), key_id),
-                    )
+            row = records.one("mcp_keys", id=key_id)
+            records.write("mcp_keys", [{**row, "secret": PREFIX + secrets.token_urlsafe(32)}])
         self.accounts.audit(actor, "mcp.key_regenerate", None, key["name"])
         return self.get(key_id)
 
     def delete(self, actor, key_id):
         records = self.storage.records
-        with registry_lock if records else nullcontext():
+        with registry_lock:
             key = self.get(key_id)
-            if records:
-                row = records.one("mcp_keys", id=key_id)
-                records.write("mcp_keys", [row], deleted=True)
-            else:
-                with self.storage.connect(self.registry) as connection:
-                    connection.execute("DELETE FROM mcp_keys WHERE id=?", (key_id,))
+            row = records.one("mcp_keys", id=key_id)
+            records.write("mcp_keys", [row], deleted=True)
         self.accounts.audit(actor, "mcp.key_delete", None, key["name"])
 
     def used(self, key_id):
-        if records := self.storage.records:
-            now = timestamp()
-            records.write(
-                "mcp_key_use",
-                [{"key_id": key_id, "day": now[:10], "calls": 1, "last_used_at": now}],
-            )
-            return
-        with self.storage.connect(self.registry) as connection:
-            connection.execute(
-                "UPDATE mcp_keys SET calls=calls+1, last_used_at=? WHERE id=?",
-                (timestamp(), key_id),
-            )
+        records = self.storage.records
+        now = timestamp()
+        records.write(
+            "mcp_key_use",
+            [{"key_id": key_id, "day": now[:10], "calls": 1, "last_used_at": now}],
+        )
+        return

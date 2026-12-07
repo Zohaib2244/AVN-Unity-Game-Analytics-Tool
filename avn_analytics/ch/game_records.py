@@ -54,8 +54,6 @@ class GameRecords:
             if workspace_id and not self.records.one("workspaces", id=workspace_id):
                 raise HTTPException(404, "Workspace not found")
             self._check_identity(row)
-            if self.storage.settings.events_store != "clickhouse":
-                self.storage.create_game_database(row["id"])
             key = self._new_key(row["id"], "initial")
             self.records.write("games", [row])
         return {**row, "key": key}
@@ -90,8 +88,7 @@ class GameRecords:
                 rows = [row for key in ids for row in self.records.rows(table, game_id=key)]
                 self.records.write(table, rows, deleted=True)
             self.records.write("games", current, deleted=True)
-            if self.storage.settings.events_store != "sqlite":
-                self._detach_events(ids)
+            self._detach_events(ids)
             self.storage.move_game_files(games)
 
     def _detach_events(self, ids):

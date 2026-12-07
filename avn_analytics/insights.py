@@ -2241,64 +2241,33 @@ def environment_fixes(storage, game_id):
 def add_environment_fix(storage, game_id, fix):
     """Add (or retarget) a fix; says how many events and players it re-counts."""
     storage.get_game(game_id)
-    if storage.records:
-        with game_lock(game_id):
-            fields = ("from_environment", "app_version", "build")
-            rows = storage.records.rows("environment_fixes", game_id=game_id)
-            old = next((row for row in rows if all(row[key] == fix[key] for key in fields)), None)
-            if old is None and len(rows) >= MAX_ENVIRONMENT_FIXES:
-                raise HTTPException(400, "This game has too many environment fixes; remove some")
-            if old is None:
-                old = {"id": stamp(), "game_id": game_id, "created_at": timestamp()}
-            storage.records.write("environment_fixes", [{**old, **fix}])
-        if storage.settings.events_store == "clickhouse":
-            counts = storage.records.query(
-                f"""SELECT count() AS events, uniqExactIf(player, player != '') AS players
-                    FROM ({_CH_REPORTED}) WHERE environment = %s
-                      AND (isNull(%s) OR app_version = %s) AND (isNull(%s) OR build = %s)""",
-                [
-                    game_id,
-                    fix["from_environment"],
-                    fix["app_version"],
-                    fix["app_version"],
-                    fix["build"],
-                    fix["build"],
-                ],
-            )[0]
-        else:
-            with storage.connect(storage.game_path(game_id)) as connection:
-                counts = _environment_fix_counts(connection, fix)
-        return {"id": old["id"], **fix, **dict(counts)}
-    with storage.connect(storage.game_path(game_id)) as connection:
-        same = connection.execute(
-            "SELECT id FROM environment_fixes WHERE from_environment=? "
-            "AND app_version IS ? AND build IS ?",
-            (fix["from_environment"], fix["app_version"], fix["build"]),
-        ).fetchone()
-        if same:
-            connection.execute(
-                "UPDATE environment_fixes SET to_environment=?, note=? WHERE id=?",
-                (fix["to_environment"], fix["note"], same["id"]),
-            )
-            fix_id = same["id"]
-        else:
-            count = connection.execute("SELECT count(*) FROM environment_fixes").fetchone()[0]
-            if count >= MAX_ENVIRONMENT_FIXES:
-                raise HTTPException(400, "This game has too many environment fixes; remove some")
-            fix_id = connection.execute(
-                "INSERT INTO environment_fixes (from_environment, to_environment, app_version,"
-                " build, note, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    fix["from_environment"],
-                    fix["to_environment"],
-                    fix["app_version"],
-                    fix["build"],
-                    fix["note"],
-                    timestamp(),
-                ),
-            ).lastrowid
-        counts = _environment_fix_counts(connection, fix)
-    return {"id": fix_id, **fix, **dict(counts)}
+    with game_lock(game_id):
+        fields = ("from_environment", "app_version", "build")
+        rows = storage.records.rows("environment_fixes", game_id=game_id)
+        old = next((row for row in rows if all(row[key] == fix[key] for key in fields)), None)
+        if old is None and len(rows) >= MAX_ENVIRONMENT_FIXES:
+            raise HTTPException(400, "This game has too many environment fixes; remove some")
+        if old is None:
+            old = {"id": stamp(), "game_id": game_id, "created_at": timestamp()}
+        storage.records.write("environment_fixes", [{**old, **fix}])
+    if storage.settings.events_store == "clickhouse":
+        counts = storage.records.query(
+            f"""SELECT count() AS events, uniqExactIf(player, player != '') AS players
+                FROM ({_CH_REPORTED}) WHERE environment = %s
+                  AND (isNull(%s) OR app_version = %s) AND (isNull(%s) OR build = %s)""",
+            [
+                game_id,
+                fix["from_environment"],
+                fix["app_version"],
+                fix["app_version"],
+                fix["build"],
+                fix["build"],
+            ],
+        )[0]
+    else:
+        with storage.connect(storage.game_path(game_id)) as connection:
+            counts = _environment_fix_counts(connection, fix)
+    return {"id": old["id"], **fix, **dict(counts)}
 
 
 def _environment_fix_counts(connection, fix):
@@ -2319,63 +2288,39 @@ def _environment_fix_counts(connection, fix):
 
 def delete_environment_fix(storage, game_id, fix_id):
     storage.get_game(game_id)
-    if storage.records:
-        return tombstone(storage, "environment_fixes", game_id, id=fix_id, detail="Fix not found")
-    with storage.connect(storage.game_path(game_id)) as connection:
-        if connection.execute("DELETE FROM environment_fixes WHERE id=?", (fix_id,)).rowcount == 0:
-            raise HTTPException(404, "Fix not found")
+    return tombstone(storage, "environment_fixes", game_id, id=fix_id, detail="Fix not found")
 
 
 def saved_funnels(storage, game_id):
     storage.get_game(game_id)
-    if storage.records:
-        rows = storage.records.rows("funnels", game_id=game_id)
-        return [
-            {"id": row["id"], "name": row["name"], "updated_at": row["updated_at"]}
-            | json.loads(row["definition"])
-            for row in sorted(rows, key=lambda row: nocase(row["name"]))
-        ]
-    with storage.connect(storage.game_path(game_id)) as connection:
-        return [
-            {"id": row["id"], "name": row["name"], "updated_at": row["updated_at"]}
-            | json.loads(row["definition"])
-            for row in connection.execute("SELECT * FROM funnels ORDER BY name COLLATE NOCASE")
-        ]
+    rows = storage.records.rows("funnels", game_id=game_id)
+    return [
+        {"id": row["id"], "name": row["name"], "updated_at": row["updated_at"]}
+        | json.loads(row["definition"])
+        for row in sorted(rows, key=lambda row: nocase(row["name"]))
+    ]
 
 
 def save_funnel(storage, game_id, funnel_id, saved):
     storage.get_game(game_id)
     funnel_id = funnel_id or str(uuid4())
     definition = {key: value for key, value in saved.items() if key != "name"}
-    if storage.records:
-        with game_lock(game_id):
-            storage.records.write(
-                "funnels",
-                [
-                    {
-                        "game_id": game_id,
-                        "id": funnel_id,
-                        "name": saved["name"],
-                        "definition": json.dumps(definition),
-                        "updated_at": timestamp(),
-                    }
-                ],
-            )
-        return {"id": funnel_id, **saved}
-    with storage.connect(storage.game_path(game_id)) as connection:
-        connection.execute(
-            """INSERT INTO funnels VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
-               name=excluded.name, definition=excluded.definition,
-               updated_at=excluded.updated_at""",
-            (funnel_id, saved["name"], json.dumps(definition), timestamp()),
+    with game_lock(game_id):
+        storage.records.write(
+            "funnels",
+            [
+                {
+                    "game_id": game_id,
+                    "id": funnel_id,
+                    "name": saved["name"],
+                    "definition": json.dumps(definition),
+                    "updated_at": timestamp(),
+                }
+            ],
         )
     return {"id": funnel_id, **saved}
 
 
 def delete_funnel(storage, game_id, funnel_id):
     storage.get_game(game_id)
-    if storage.records:
-        return tombstone(storage, "funnels", game_id, id=funnel_id, detail="Funnel not found")
-    with storage.connect(storage.game_path(game_id)) as connection:
-        if connection.execute("DELETE FROM funnels WHERE id=?", (funnel_id,)).rowcount == 0:
-            raise HTTPException(404, "Funnel not found")
+    return tombstone(storage, "funnels", game_id, id=funnel_id, detail="Funnel not found")
