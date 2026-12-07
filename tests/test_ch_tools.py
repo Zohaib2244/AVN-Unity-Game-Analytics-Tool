@@ -358,6 +358,12 @@ def test_tools_never_open_sqlite_events(ch_games, monkeypatch):
         "compare_player": {"player": player},
         "get_player_events": {"player": player},
         "get_player_levels": {"player": player},
+        "get_player_profile": {"player": player},
+        "get_player_raw_events": {"player": player},
+        "get_level_progress": {},
+        "get_level_detail": {"level": 1},
+        "get_exits": {},
+        "get_level_features": {},
         "get_player_story": {"player": player},
         "get_ad_revenue": {},
         "get_ad_health": {},
@@ -397,22 +403,12 @@ def test_tools_never_open_sqlite_events(ch_games, monkeypatch):
     }
     # Records only, or nothing read at all.
     records = {"get_report"}
-    # Answered by the remaining-pages branch (ch/pages/player.py, ch/pages/levels.py); they keep
-    # their SQLite call until it is merged (ch/tool_reads.py PAGE_DEPENDENCIES).
-    pending = {
-        "get_level_progress",
-        "get_level_detail",
-        "get_exits",
-        "get_level_features",
-        "get_player_profile",
-        "get_player_raw_events",
-    }
     from avn_analytics.mcp_server import READ_ONLY_TOOLS
     from avn_analytics.nutbot import TOOLS, WRITING_TOOLS
 
     reads = {tool["name"] for tool in TOOLS} - WRITING_TOOLS
     assert set(READ_ONLY_TOOLS) <= reads
-    assert reads == set(asked) | records | pending, "list each read tool here"
+    assert reads == set(asked) | records, "list each read tool here"
     segmented = {tool["name"] for tool in TOOLS if "segment" in tool["inputSchema"]["properties"]}
     segment = {
         "event_param": {"event": "session_start", "param": "session_number", "values": ["1"]}

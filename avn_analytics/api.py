@@ -72,10 +72,13 @@ from .ch.pages import ads as ch_ads
 from .ch.pages import catalog as ch_catalog
 from .ch.pages import churn as ch_churn
 from .ch.pages import device_specs as ch_device_specs
+from .ch.pages import dictionary as ch_dictionary
 from .ch.pages import events_page as ch_events
 from .ch.pages import facets as ch_facets
 from .ch.pages import funnel as ch_funnel
+from .ch.pages import health as ch_health
 from .ch.pages import journeys as ch_journeys
+from .ch.pages import levels as ch_levels
 from .ch.pages import levels_difficulty as ch_levels_difficulty
 from .ch.pages import mappings_status as ch_mappings_status
 from .ch.pages import performance as ch_performance
@@ -85,6 +88,7 @@ from .ch.pages import players_summary as ch_players_summary
 from .ch.pages import retention as ch_retention
 from .ch.pages import separators as ch_separators
 from .ch.pages import sessions as ch_sessions
+from .ch.pages import setup as ch_setup
 from .ch.pages import story as ch_story
 from .ch.pages import summary as ch_summary
 from .ch.pages import versions as ch_versions
@@ -864,7 +868,14 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         def done(removed):
             accounts.audit(principal, "events.deleted", str(game_id), f"{removed} · {listed}")
 
-        result = cleanup.start(storage, str(game_id), body.versions, body.confirm, done)
+        result = cleanup.start(
+            storage,
+            str(game_id),
+            body.versions,
+            body.confirm,
+            done,
+            clickhouse=getattr(app.state, "clickhouse", None),
+        )
         accounts.audit(principal, "events.delete", str(game_id), listed)
         return result
 
@@ -965,7 +976,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     @admin_api.get("/v1/games/{game_id}/mappings")
     def get_mappings(game_id: UUID, version: str = ""):
-        return events.mappings(storage, str(game_id), version)
+        return ch_or_sqlite(ch_dictionary.mappings, events.mappings, str(game_id), version)()
 
     @admin_api.get("/v1/games/{game_id}/mappings/status")
     def get_mapping_status(game_id: UUID):
@@ -976,15 +987,21 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     @admin_api.post("/v1/games/{game_id}/mappings/preview")
     def preview_mapping(game_id: UUID, body: MappingPreview):
-        return events.preview(storage, str(game_id), body.event, body.rule.model_dump())
+        return ch_or_sqlite(
+            ch_dictionary.preview, events.preview, str(game_id), body.event, body.rule.model_dump()
+        )()
 
     @admin_api.post("/v1/games/{game_id}/dictionary/import/prepare")
     def prepare_dictionary_import(game_id: UUID, body: ImportPrepare):
-        return dictionary_import.prepare(storage, str(game_id), body.options)
+        return ch_or_sqlite(
+            ch_dictionary.prepare, dictionary_import.prepare, str(game_id), body.options
+        )()
 
     @admin_api.post("/v1/games/{game_id}/dictionary/import")
     def dictionary_import_run(game_id: UUID, body: ImportRequest, principal: Current):
-        result = dictionary_import.run(storage, str(game_id), body, principal)
+        result = ch_or_sqlite(
+            ch_dictionary.run, dictionary_import.run, str(game_id), body, principal
+        )()
         if result["applied"]:
             accounts.audit(
                 principal,
@@ -1054,8 +1071,11 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         """Which standard version the game's newest events follow, and the workspace's."""
         storage.get_game(str(game_id))
         workspace_id = accounts.workspace_of_game(str(game_id))
-        with storage.connect(storage.game_path(str(game_id))) as connection:
-            sent = avn_events_standard.game_version(connection)
+        if ch_reads() is not None:
+            sent = ch_setup.game_version(ch_reads(), storage, str(game_id))
+        else:
+            with storage.connect(storage.game_path(str(game_id))) as connection:
+                sent = avn_events_standard.game_version(connection)
         current = avn_events_standard.version_of(
             avn_events_standard.text_for(storage, workspace_id)
         )
@@ -1091,7 +1111,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     @admin_api.get("/v1/games/{game_id}/dictionary/discovery")
     def dictionary_discovery(game_id: UUID):
-        return insights.discovery(storage, str(game_id))
+        return ch_or_sqlite(ch_dictionary.discovery, insights.discovery, str(game_id))()
 
     DateParam = Annotated[date, Query(ge=date(1970, 1, 1), le=date(9998, 12, 31))]
     Values = Annotated[list[Annotated[str, Field(max_length=128)]], Query(max_length=100)]
@@ -1156,7 +1176,12 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             # A Players-page group (player_chips.py): every condition must hold.
             game_id = request.path_params.get("game_id") if request else None
             try:
-                found = player_chips.resolved(storage, str(game_id), json.loads(player_group))
+                found = ch_or_sqlite(
+                    ch_players_chips.resolved,
+                    player_chips.resolved,
+                    str(game_id),
+                    json.loads(player_group),
+                )()
             except (ValueError, TypeError) as error:
                 raise HTTPException(400, f"Group: {error}") from None
             chosen["segments"] = [*chosen.get("segments", []), *found]
@@ -1176,6 +1201,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         basis: Literal["server_ts", "client_ts"] = "server_ts",
     ):
         start, end = bounds(period, selected_date, end_date)
+        clickhouse = ch_reads()
+        if clickhouse is not None:
+            return ch_health.health(clickhouse, storage, str(game_id), start, end, basis, chosen)
         return storage.health(str(game_id), start, end, basis, chosen)
 
     @admin_api.get("/v1/games/{game_id}/health/live")
@@ -1465,9 +1493,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         exclude_player: Annotated[list[str] | None, Query()] = None,
     ):
         """What the game is sending now (live_tail.py); never cached."""
-        return live_tail.tail(
-            storage, str(game_id), after, player or None, limit, excluded=exclude_player
-        )
+        return ch_or_sqlite(
+            ch_setup.tail,
+            live_tail.tail,
+            str(game_id),
+            after,
+            player or None,
+            limit,
+            excluded=exclude_player,
+        )()
 
     @admin_api.get("/v1/games/{game_id}/insights/performance")
     def insights_performance(
@@ -1656,7 +1690,12 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     def insights_funnel(game_id: UUID, query: FunnelQuery):
         days = day_range(query.start, query.end, query.timezone_offset_minutes)
         body = query.model_dump()
-        body["filters"] = player_chips.apply_filters(storage, str(game_id), body["filters"])
+        body["filters"] = ch_or_sqlite(
+            ch_players_chips.apply_filters,
+            player_chips.apply_filters,
+            str(game_id),
+            body["filters"],
+        )()
         return cached(
             game_id,
             "funnel",
@@ -1668,7 +1707,12 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     def insights_journeys(game_id: UUID, query: JourneyQuery):
         days = day_range(query.start, query.end, query.timezone_offset_minutes)
         body = query.model_dump()
-        body["filters"] = player_chips.apply_filters(storage, str(game_id), body["filters"])
+        body["filters"] = ch_or_sqlite(
+            ch_players_chips.apply_filters,
+            player_chips.apply_filters,
+            str(game_id),
+            body["filters"],
+        )()
         return cached(
             game_id,
             "journeys",
@@ -1680,7 +1724,12 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     def insights_journey_players(game_id: UUID, query: JourneyPlayersQuery):
         days = day_range(query.start, query.end, query.timezone_offset_minutes)
         body = query.model_dump()
-        body["filters"] = player_chips.apply_filters(storage, str(game_id), body["filters"])
+        body["filters"] = ch_or_sqlite(
+            ch_players_chips.apply_filters,
+            player_chips.apply_filters,
+            str(game_id),
+            body["filters"],
+        )()
         return cached(
             game_id,
             "journey_players",
@@ -1754,15 +1803,21 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     @admin_api.post("/v1/games/{game_id}/insights/events/activity")
     def insights_event_activity(game_id: UUID, query: EventActivityQuery):
-        return events.activity(
-            storage,
+        return ch_or_sqlite(
+            ch_events.activity,
+            events.activity,
             str(game_id),
             query.name,
             *day_range(query.start, query.end, query.timezone_offset_minutes),
-            player_chips.apply_filters(storage, str(game_id), query.filters.model_dump()),
+            ch_or_sqlite(
+                ch_players_chips.apply_filters,
+                player_chips.apply_filters,
+                str(game_id),
+                query.filters.model_dump(),
+            )(),
             query.conditions.model_dump() if query.conditions else None,
             query.timezone_offset_minutes,
-        )
+        )()
 
     @admin_api.get("/v1/games/{game_id}/insights/events/detail")
     def insights_event_detail(
@@ -1804,14 +1859,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         exclude_returners: bool = False,
         tz_offset: TimezoneOffset = 0,
     ):
-        return journeys.level_progress(
-            storage,
+        return ch_or_sqlite(
+            ch_levels.level_progress,
+            journeys.level_progress,
             str(game_id),
             *day_range(start, end, tz_offset),
             chosen,
             scope,
             exclude_returners=exclude_returners,
-        )
+        )()
 
     @admin_api.get("/v1/games/{game_id}/insights/levels/difficulty")
     def insights_level_difficulty(
@@ -1847,14 +1903,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         exclude_returners: bool = False,
         tz_offset: TimezoneOffset = 0,
     ):
-        return journeys.level_features(
-            storage,
+        return ch_or_sqlite(
+            ch_levels.level_features,
+            journeys.level_features,
             str(game_id),
             *day_range(start, end, tz_offset),
             chosen,
             scope,
             exclude_returners=exclude_returners,
-        )
+        )()
 
     @admin_api.get("/v1/games/{game_id}/insights/levels/players")
     def insights_level_players(
@@ -1889,8 +1946,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         limit: Annotated[int, Query(ge=1, le=2000)] = 50,
         tz_offset: TimezoneOffset = 0,
     ):
-        return journeys.level_players(
-            storage,
+        return ch_or_sqlite(
+            ch_levels.level_players,
+            journeys.level_players,
             str(game_id),
             *day_range(start, end, tz_offset),
             chosen,
@@ -1904,7 +1962,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             exclude_returners=exclude_returners,
             cause=cause,
             ending=ending,
-        )
+        )()
 
     @admin_api.get("/v1/games/{game_id}/insights/players")
     def insights_players(
@@ -1944,11 +2002,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             (days, chosen, search, offset, sort, order, conditions, metrics),
             lambda: _with_values(
                 game_id,
-                (
-                    ch_or_sqlite(ch_players_list.players, insights.players, **question)
-                    if ch_players_list.supports(**question)
-                    else lambda: insights.players(storage, **question)
-                )(),
+                (ch_or_sqlite(ch_players_list.players, insights.players, **question))(),
             ),
         )
 
@@ -2159,7 +2213,10 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         from . import db_health
 
         response.headers["Cache-Control"] = "no-store"
-        return db_health.describe(storage)
+        clickhouse = ch_reads()
+        return (
+            ch_health.describe(clickhouse, storage) if clickhouse else db_health.describe(storage)
+        )
 
     # The analytics worker serves every game and workspace: only global admins see or change it.
     @admin_api.get("/v1/admin/analytics-worker")

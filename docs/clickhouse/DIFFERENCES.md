@@ -242,10 +242,10 @@ ties with others, which of them make the list can differ.
 - Pinned by: `_catalog_settled` in `tests/test_ch_pages_wave_b.py` (ties ordered by text, the
   values tying with the 50th left out, every count and the order of events must match).
 
-### Still answered from SQLite
+### Formerly answered from SQLite
 
-- Cost, paid-back and churn-risk chips name players found by the cost service join and Churn risk:
-  `player_chips.resolve_costs` still finds them as today before ClickHouse counts or filters.
+Wave B left the Players list value columns and money sorts, and the cost, paid-back and
+churn-risk chips, on SQLite. Wave D answers them from ClickHouse too (see below).
 
 ### Reads without FINAL
 
@@ -337,12 +337,71 @@ sent, as SQLite's keyed text does.
 - Affected: only the order of rows in a mixed text-and-decimal column sorted by that column.
 - Pinned by: `test_players_value_columns_and_money_sorts_match`, `test_find_players_values`.
 
-### Still answered from SQLite (until the remaining-pages branch is merged)
+## Pages, wave D (`ch/pages/`, phase 5)
 
-The level tools (`get_level_progress`, `get_level_detail`, `get_exits`, `get_level_features`) and
-the player profile tools (`get_player_profile`, `get_player_raw_events`) call
-`journeys.level_progress` / `level_players` / `level_features` and `player_tools.profile` /
-`raw_events`, whose ClickHouse versions (`ch/pages/levels.py`, `ch/pages/player.py`) come with the
-remaining pages. `ch/tool_reads.PAGE_DEPENDENCIES` already sends them there once those modules
-exist; until then they read SQLite (listed as `pending` in `test_tools_never_open_sqlite_events`).
+One player's profile and raw events (`player.py`), Event setup, its rule preview, Discovery and
+dictionary import (`dictionary.py`), the live event stream and the standard-version badge
+(`setup.py`), Data health by day and Server status (`health.py`), the Levels table, its features
+and player lists (`levels.py`), the Players list's value columns and money sorts
+(`players_list.py`), cost, paid-back and churn-risk chips and saved-group counts with them
+(`players_chips.py`), Acquisition cohorts of one media source, and deleting a version
+(`cleanup.delete`) are asked the same questions as their SQLite functions
+(`tests/test_ch_pages_wave_d.py`) and answer identically on the test games except:
+
+### Levels: the same walk, fed from ClickHouse
+
+Not a difference, a note: Levels decides who started, finished, failed, quit or came back by
+walking each player's history in order (`journeys.player_levels`). ClickHouse sends that history,
+player by player and in (client time, event ID) order, to the same Python walk, so every number,
+group and player list is SQLite's, and so are the "Too many events" refusals past
+`MAX_FUNNEL_EVENTS`. An all-SQL version ran out of the query memory limit on the test games.
+
+### Live events: paged by receipt time
+
+SQLite paged the live stream by row number, in the order events were stored. ClickHouse pages by
+receipt time: the cursor (and each event's `cursor`) is the receipt time in microseconds since the
+epoch, events received at the same time (one SDK batch) are shown in event-ID order, and a page
+never ends inside one batch, so a full page can hold a few more than `limit` events. A filtered
+first look reads the newest `live_tail.SCAN_ROWS` events by receipt time.
+
+- Affected: the order of one batch's events, and the size of a full page. An event whose batch
+  was received before the stream's cursor but stored after the stream read past it (two batches
+  received within the same moment, committed in the other order) is not shown by an open stream;
+  reopening the page shows it. The standard-version badge reads the newest events by receipt time
+  then event ID (SQLite: the last stored).
+- Pinned by: `test_live_receipt_cursor` (every event exactly once through pages of 1, 7 and 200,
+  whatever the ties at their edges; the newest 200 by receipt time and event ID).
+
+### Order of example values that tie (Event setup)
+
+Event setup shows up to six example values per parameter, most common first among the most recent
+`MAPPING_SCAN` events. Among values seen equally often SQLite kept its sorter's order; ClickHouse
+orders them by event name, parameter, numbers before text, then value. When a sixth place ties,
+which value fills it can differ.
+
+- Affected: the order of tied example values and which tied value is last shown. The test games
+  have no such tie at a place that shows (`test_mappings_preview` compares whole answers, per
+  version and for the verdict).
+- A version sent as a number (the parity game's legacy `"app_version": 7`) is found when Event
+  setup is asked for version `"7"` (see "Envelope values that were numbers"); SQLite found none.
+
+### Server status from ClickHouse's system tables
+
+The Status page's database list measures the event store through `system.parts`,
+`system.merges` and `system.disks` instead of SQLite files: a game's size is its active parts'
+bytes on disk (`file_bytes`; `table_sizes` holds `events` and the bytes being `merging`), its
+events are the parts' rows (before merges remove a racing duplicate), and the disk is
+ClickHouse's. There is no WAL, reusable free space, summary backlog, daily size history, growth
+rate, events per day, data days or archive, so those read 0, empty or null, and no WAL or lag
+warning is raised.
+
+- Affected: the Status page's database section only; the worker and memory sections are the same.
+- Pinned by: `test_health` (Data health by day matches SQLite exactly for both time bases; the
+  status answer has SQLite's keys).
+
+### Cost chips list their players in player order
+
+Both paths now list a cost or paid-back chip's players sorted by player ID (SQLite listed them in
+the order its acquisition read met them). A list of players is a set to every reader, so no
+answer changes.
 

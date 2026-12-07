@@ -1615,8 +1615,16 @@ def render_levels(scan, threshold, scope):
                 "tries_per_player": round(item["attempts"] / started, 2) if started else None,
                 "fails": item["fails"],
                 "restarts": item["restarts"],
-                "median_seconds": round(median(seconds), 1) if seconds else None,
-                "p90_seconds": round(_percentile(seconds, 0.9), 1) if seconds else None,
+                "median_seconds": round(item["median_seconds"], 1)
+                if item.get("median_seconds") is not None
+                else round(median(seconds), 1)
+                if seconds
+                else None,
+                "p90_seconds": round(item["p90_seconds"], 1)
+                if item.get("p90_seconds") is not None
+                else round(_percentile(seconds, 0.9), 1)
+                if seconds
+                else None,
                 "quit": item["quit"],
                 "quit_percent": round(100 * item["quit"] / started, 1) if started else None,
                 "powerups": sum(item["powerups"].values()),

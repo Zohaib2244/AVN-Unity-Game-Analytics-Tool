@@ -92,6 +92,10 @@ class Binder:
         return f"fromUnixTimestamp64Micro({self.integer(micros(value))}, 'UTC')"
 
 
+# The microseconds the Date type covers: 1970-01-01 up to (not including) 2149-06-06.
+_DATES = (0, 5_662_224_000_000_000)
+
+
 def micros(value):
     """Microseconds since the epoch of models.timestamp() text, an ISO date or a datetime.
 
@@ -571,13 +575,15 @@ class Scope:
         )
         self._environment = environment_sql(b, game_id) if needs else None
         clauses = [_game_events(b, game_id)]
+        # event_date only prunes the scan; a bound outside the Date type's years (an all-time
+        # read's 1900 / 2299) would wrap, so it is left to the time test.
         if start is not None:
             clauses.append(f"events.{column} >= {b.time(start)}")
-            if column == "client_time":
+            if column == "client_time" and _DATES[0] <= micros(start) < _DATES[1]:
                 clauses.append(f"events.event_date >= toDate({b.time(start)})")
         if end is not None:
             clauses.append(f"events.{column} < {b.time(end)}")
-            if column == "client_time":
+            if column == "client_time" and _DATES[0] <= micros(end) < _DATES[1]:
                 clauses.append(f"events.event_date <= toDate({b.time(end)})")
         clauses += self.filter_clauses()
         self.where = " AND ".join(clauses)

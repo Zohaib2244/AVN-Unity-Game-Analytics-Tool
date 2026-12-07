@@ -283,43 +283,56 @@ def conditions(chips, now=None):
     return found
 
 
-def resolve_costs(storage, game_id, found):
+def resolve_costs(storage, game_id, found, *, members=None, cost_values=None):
     """Turn {"cost": ...} and {"churn": ...} placeholders into lists of the players who meet them:
     their campaign's cost per install on their install day (cost), their ad revenue over it
-    (paid_back, in %), or those who have gone quiet longer than usual (churn_risk)."""
+    (paid_back, in %), or those who have gone quiet longer than usual (churn_risk).
+
+    members(which) and cost_values() find them elsewhere (ClickHouse); by default from SQLite."""
     if not any("cost" in item or "churn" in item for item in found):
         return found
+    if members is None:
+        from . import churn_risk
+
+        def members(which):
+            return churn_risk.members(storage, game_id, which)
+
+    if cost_values is None:
+
+        def cost_values():
+            return storage.scans.get(
+                storage, game_id, ("player-cost-values",), lambda: _cost_values(storage, game_id)
+            )
+
     value = None
     resolved = []
     for item in found:
         if "churn" in item:
-            from . import churn_risk
-
-            resolved.append({"players": churn_risk.members(storage, game_id, item["churn"])})
+            resolved.append({"players": members(item["churn"])})
             continue
         if "cost" not in item:
             resolved.append(item)
             continue
         if value is None:
-            value = storage.scans.get(
-                storage, game_id, ("player-cost-values",), lambda: _cost_values(storage, game_id)
-            )
+            value = cost_values()
         low, high = segments.money(item["min"]), segments.money(item["max"])
-        keep = [
+        keep = sorted(
             pid
             for pid, numbers in value.items()
             if (low is None or numbers[item["cost"]] >= low)
             and (high is None or numbers[item["cost"]] <= high)
-        ]
+        )
         resolved.append({"players": keep})
     return resolved
 
 
-def _cost_values(storage, game_id):
+def _cost_values(storage, game_id, *, loader=None):
     from . import acquisition, acquisition_report, costs
 
     game = storage.get_game(game_id)
-    data = acquisition._load(storage, game_id, "0001-01-01T00:00:00Z", "9999-12-31T00:00:00Z", {})
+    data = (loader or acquisition._load)(
+        storage, game_id, "1900-01-01T00:00:00Z", "2299-12-31T00:00:00Z", {}
+    )
     players = data.get("players") or []
     days = sorted({item["cday"] for item in players})
     rows = []

@@ -542,6 +542,14 @@ def test_players_value_columns_and_money_sorts_match(ch_games, game):
                 )
 
 
+def test_players_value_questions_are_supported():
+    from avn_analytics.ch.pages import players_list as ch_players
+
+    assert ch_players.supports(sort="events", metrics=[{"event": "x", "agg": "max", "of": "y"}])
+    assert ch_players.supports(sort="earned")
+    assert ch_players.supports(metrics=[{"event": "x", "agg": "value_last", "of": "y"}])
+
+
 def test_players_route(ch_games, apps):
     import json
 

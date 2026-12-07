@@ -9,10 +9,12 @@ Cost, paid-back and churn chips name players found elsewhere (the cost service, 
 player_chips.resolve_costs turns them into player lists first, as on the SQLite path.
 """
 
+from functools import partial
+
 from ... import player_chips
 from ..filters import IDENTIFIED, Binder, Scope, segment_sql
 from ..players import summary, summary_sql
-from . import exact, rows
+from . import acquisition, churn, exact, rows
 
 
 def options(clickhouse, storage, game_id):
@@ -63,7 +65,7 @@ def counts(clickhouse, storage, game_id, start, end, filters, items):
     scope = Scope(b, game_id, start, end, filters)
     columns = ["uniqExact(events.player) AS everyone"]
     for index, item in enumerate(items):
-        found = player_chips.resolved(storage, game_id, item["definition"]["chips"])
+        found = resolved(clickhouse, storage, game_id, item["definition"]["chips"])
         tests = [segment_sql(b, game_id, condition) for condition in found] or ["1"]
         columns.append(f"uniqExactIf(events.player, {' AND '.join(tests)}) AS group_{index}")
     (row,) = rows(
@@ -94,3 +96,34 @@ def player_values(clickhouse, storage, game_id, players):
         for pid, row in summary(exact(clickhouse), game_id, list(players)).items()
     }
     return player_chips.values_answer(storage, game, found)
+
+
+def resolved(clickhouse, storage, game_id, chips):
+    """player_chips.resolved: cost and churn chips resolved from ClickHouse event reads (and the
+    cost records), as player lists."""
+    clickhouse = exact(clickhouse)
+    return player_chips.resolve_costs(
+        storage,
+        game_id,
+        player_chips.conditions(chips),
+        members=partial(churn.members, clickhouse, storage, game_id),
+        cost_values=lambda: storage.scans.get(
+            storage,
+            game_id,
+            ("ch-player-cost-values",),
+            lambda: player_chips._cost_values(
+                storage, game_id, loader=partial(acquisition.load, clickhouse)
+            ),
+        ),
+    )
+
+
+def apply_filters(clickhouse, storage, game_id, filters):
+    filters = dict(filters)
+    chips = filters.pop("player_group", [])
+    if chips:
+        filters["segments"] = [
+            *filters.get("segments", []),
+            *resolved(clickhouse, storage, game_id, chips),
+        ]
+    return filters

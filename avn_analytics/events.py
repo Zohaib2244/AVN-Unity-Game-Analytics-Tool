@@ -517,10 +517,6 @@ def mappings(storage, game_id, app_version="", detail=True, verdict=False):
     the counts it returns cover only the events read so far."""
     storage.get_game(game_id)
     definitions = storage.get_dictionary(game_id)
-    labeler = stories.Labeler(definitions)
-    table = {}
-    conflicts = defaultdict(int)
-    scanned = 0
     scope_args = (app_version, app_version)
     versions, observed, params = [], {}, {}
     examples = defaultdict(lambda: defaultdict(list))
@@ -590,74 +586,107 @@ def mappings(storage, game_id, app_version="", detail=True, verdict=False):
                 ORDER BY {source.time} DESC, event_id LIMIT {MAPPING_SCAN}""",
             scope_args,
         )
-        # What an event means depends only on its name, parameters and version, and most events
-        # repeat those, so it is worked out once per kind and only the player is counted per event.
-        meanings = {}
+        return mappings_answer(
+            storage,
+            game_id,
+            app_version,
+            definitions,
+            versions,
+            observed,
+            params,
+            examples,
+            rows,
+            detail,
+            verdict,
+        )
 
-        def meaning(name, raw_params, version):
-            values = json.loads(raw_params or "{}")
-            info = labeler.level_info(name, values, version)
-            matched = []
-            for index, rule in stories.active_mappings(definitions.get(name), version):
-                if stories._canonical_match(rule, values, version):
-                    number = info[1] if info and f"level_{info[0]}" == rule["action"] else None
-                    matched.append((index, rule["action"], number))
-            explicit = {action for _, action, _ in matched}
-            return {
-                "info": info,
-                "matched": matched,
-                "conflict": len({action for action in explicit if action.startswith("level_")}) > 1,
-                "session_start": name == "session_start" and "session_start" not in explicit,
-                "auto_level": info if info and f"level_{info[0]}" not in explicit else None,
-            }
 
-        # What the verdict waits for: each required moment, and each concept rule (by content,
-        # as the silent-rule check compares them).
-        known = {concept["key"] for concept in stories.CONCEPTS}
-        waiting_rules = {
-            (name, json.dumps(rule, sort_keys=True))
-            for name, definition in definitions.items()
-            for rule in definition.get("canonical", [])
-            if rule["action"] in known
+def mappings_answer(
+    storage,
+    game_id,
+    app_version,
+    definitions,
+    versions,
+    observed,
+    params,
+    examples,
+    rows,
+    detail=True,
+    verdict=False,
+):
+    """Word Event setup from all-time aggregates and bounded recent observations."""
+    labeler = stories.Labeler(definitions)
+    table = {}
+    conflicts = defaultdict(int)
+    scanned = 0
+    # What an event means depends only on its name, parameters and version, and most events
+    # repeat those, so it is worked out once per kind and only the player is counted per event.
+    meanings = {}
+
+    def meaning(name, raw_params, version):
+        values = json.loads(raw_params or "{}")
+        info = labeler.level_info(name, values, version)
+        matched = []
+        for index, rule in stories.active_mappings(definitions.get(name), version):
+            if stories._canonical_match(rule, values, version):
+                number = info[1] if info and f"level_{info[0]}" == rule["action"] else None
+                matched.append((index, rule["action"], number))
+        explicit = {action for _, action, _ in matched}
+        return {
+            "info": info,
+            "matched": matched,
+            "conflict": len({action for action in explicit if action.startswith("level_")}) > 1,
+            "session_start": name == "session_start" and "session_start" not in explicit,
+            "auto_level": info if info and f"level_{info[0]}" not in explicit else None,
         }
-        waiting_concepts = set(REQUIRED_CONCEPTS)
-        waiting_names = {name for name, _ in waiting_rules}
-        for row in rows:
-            scanned += 1
-            name, player = row["name"], row["player"]
-            if verdict and not waiting_concepts and name not in waiting_names:
-                continue  # can no longer change the verdict: don't read its parameters
-            kind = (name, row["params"], row["app_version"])
-            found = meanings.get(kind)
-            if found is None:
-                found = meanings[kind] = meaning(*kind)
-            for index, action, number in found["matched"]:
-                _bump(table, (action, name, "mapped", index), player, number)
-            if found["conflict"]:
-                conflicts[name] += 1
-            if found["session_start"]:
-                _bump(table, ("session_start", name, "auto", None), player)
-            if found["auto_level"]:
-                verb, number = found["auto_level"]
-                _bump(table, (f"level_{verb}", name, "auto", None), player, number)
-            if verdict:
-                if found.get("waiting") is None:
-                    canonical = definitions[name]["canonical"] if found["matched"] else []
-                    found["waiting"] = (
-                        {
-                            (name, json.dumps(canonical[index], sort_keys=True))
-                            for index, _, _ in found["matched"]
-                        },
-                        {action for _, action, _ in found["matched"]}
-                        | ({"session_start"} if found["session_start"] else set())
-                        | ({f"level_{found['auto_level'][0]}"} if found["auto_level"] else set()),
-                    )
-                if found["waiting"][0] & waiting_rules:
-                    waiting_rules -= found["waiting"][0]
-                    waiting_names = {name for name, _ in waiting_rules}
-                waiting_concepts -= found["waiting"][1]
-                if not waiting_rules and not waiting_concepts:
-                    break
+
+    # What the verdict waits for: each required moment, and each concept rule (by content,
+    # as the silent-rule check compares them).
+    known = {concept["key"] for concept in stories.CONCEPTS}
+    waiting_rules = {
+        (name, json.dumps(rule, sort_keys=True))
+        for name, definition in definitions.items()
+        for rule in definition.get("canonical", [])
+        if rule["action"] in known
+    }
+    waiting_concepts = set(REQUIRED_CONCEPTS)
+    waiting_names = {name for name, _ in waiting_rules}
+    for row in rows:
+        scanned += 1
+        name, player = row["name"], row["player"]
+        if verdict and not waiting_concepts and name not in waiting_names:
+            continue  # can no longer change the verdict: don't read its parameters
+        kind = (name, row["params"], row["app_version"])
+        found = meanings.get(kind)
+        if found is None:
+            found = meanings[kind] = meaning(*kind)
+        for index, action, number in found["matched"]:
+            _bump(table, (action, name, "mapped", index), player, number)
+        if found["conflict"]:
+            conflicts[name] += 1
+        if found["session_start"]:
+            _bump(table, ("session_start", name, "auto", None), player)
+        if found["auto_level"]:
+            verb, number = found["auto_level"]
+            _bump(table, (f"level_{verb}", name, "auto", None), player, number)
+        if verdict:
+            if found.get("waiting") is None:
+                canonical = definitions[name]["canonical"] if found["matched"] else []
+                found["waiting"] = (
+                    {
+                        (name, json.dumps(canonical[index], sort_keys=True))
+                        for index, _, _ in found["matched"]
+                    },
+                    {action for _, action, _ in found["matched"]}
+                    | ({"session_start"} if found["session_start"] else set())
+                    | ({f"level_{found['auto_level'][0]}"} if found["auto_level"] else set()),
+                )
+            if found["waiting"][0] & waiting_rules:
+                waiting_rules -= found["waiting"][0]
+                waiting_names = {name for name, _ in waiting_rules}
+            waiting_concepts -= found["waiting"][1]
+            if not waiting_rules and not waiting_concepts:
+                break
     concepts = []
     for concept in stories.CONCEPTS:
         sources = []
@@ -793,6 +822,21 @@ def preview(storage, game_id, event, rule):
     """What a mapping rule would catch among an event's most recent examples."""
     storage.get_game(game_id)
     rule = CanonicalMapping.model_validate(rule).model_dump()
+    with storage.connect(storage.game_path(game_id)) as connection:
+        rows = connection.execute(
+            f"""SELECT json_extract(payload, '$.params') AS params, {PLAYER} AS player,
+                       json_extract(payload, '$.app_version') AS app_version
+                FROM events WHERE name=?
+                AND (? = '' OR json_extract(payload, '$.app_version') = ?)
+                ORDER BY client_ts DESC, event_id LIMIT {PREVIEW_SCAN}""",
+            (event, rule["app_version"], rule["app_version"]),
+        )
+        return preview_answer(storage, game_id, event, rule, rows)
+
+
+def preview_answer(storage, game_id, event, rule, rows):
+    """Word the preview from an event's bounded most recent examples."""
+    rule = CanonicalMapping.model_validate(rule).model_dump()
     labeler = stories.Labeler({event: {"canonical": [rule]}})
     existing = storage.get_dictionary(game_id).get(event) or {}
     combined = {"canonical": [*existing.get("canonical", []), rule]}
@@ -800,36 +844,28 @@ def preview(storage, game_id, event, rule):
     matched, players, levels, numbered = 0, set(), set(), 0
     sample = None
     scanned = 0
-    with storage.connect(storage.game_path(game_id)) as connection:
-        for row in connection.execute(
-            f"""SELECT json_extract(payload, '$.params') AS params, {PLAYER} AS player,
-                       json_extract(payload, '$.app_version') AS app_version
-                FROM events WHERE name=?
-                  AND (? = '' OR json_extract(payload, '$.app_version') = ?)
-                ORDER BY client_ts DESC, event_id LIMIT {PREVIEW_SCAN}""",
-            (event, rule["app_version"], rule["app_version"]),
-        ):
-            scanned += 1
-            values = json.loads(row["params"] or "{}")
-            if not stories._canonical_match(rule, values, row["app_version"]):
-                continue
-            matched += 1
-            actions = {
-                item["action"]
-                for _, item in stories.active_mappings(combined, row["app_version"])
-                if item["action"].startswith("level_")
-                and stories._canonical_match(item, values, row["app_version"])
-            }
-            if len(actions) > 1:
-                conflicting += 1
-            if len(players) < 20000:
-                players.add(row["player"])
-            sample = sample or values
-            if rule["action"].startswith("level_"):
-                info = labeler.level_info(event, values, row["app_version"])
-                if info and f"level_{info[0]}" == rule["action"]:
-                    numbered += 1
-                    levels.add(info[1])
+    for row in rows:
+        scanned += 1
+        values = json.loads(row["params"] or "{}")
+        if not stories._canonical_match(rule, values, row["app_version"]):
+            continue
+        matched += 1
+        actions = {
+            item["action"]
+            for _, item in stories.active_mappings(combined, row["app_version"])
+            if item["action"].startswith("level_")
+            and stories._canonical_match(item, values, row["app_version"])
+        }
+        if len(actions) > 1:
+            conflicting += 1
+        if len(players) < 20000:
+            players.add(row["player"])
+        sample = sample or values
+        if rule["action"].startswith("level_"):
+            info = labeler.level_info(event, values, row["app_version"])
+            if info and f"level_{info[0]}" == rule["action"]:
+                numbered += 1
+                levels.add(info[1])
     ordered = sorted(levels)
     return {
         "scanned": scanned,
