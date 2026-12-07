@@ -1,9 +1,9 @@
-"""Wave A pages (PLAN.md phase 5) answer the same from ClickHouse as from SQLite.
+"""Wave A pages (PLAN.md phase 5) answer from ClickHouse what SQLite answered.
 
-Each page's ClickHouse function is asked the same question as today's SQLite function over the
-test games (tests/conftest.py ch_games: tests/parity.py's edge-case game and the SDK-shaped game),
-and the routes are asked through two admin apps, one per AVN_READS value (tests/ch_pages.py).
-Where the answers differ on purpose, docs/clickhouse/DIFFERENCES.md says why and a test pins it.
+Each page's ClickHouse function, and its route through the admin app (tests/ch_pages.py), is asked
+about the shared test games (tests/conftest.py ch_games: the edge-case game and the SDK-shaped
+game) and compared with the answer the SQLite function gave (tests/golden). Where the answers
+differ on purpose, docs/clickhouse/DIFFERENCES.md says why and a test pins it.
 """
 
 import json
@@ -13,16 +13,14 @@ import fixed_clock
 import pytest
 from ch_pages import AUTH, both_apps, differences, same_answer
 from golden import golden
-from parity import FILTERS, ranges
+from stores import FILTERS, ranges
 from synthetic import ANCHOR
 from test_ch_filters import _segment_filters
 
 from avn_analytics import (
     churn_risk,
     ingest_meter,
-    insights,
     segment_performance,
-    session_report,
     session_state,
     website,
 )
@@ -36,8 +34,7 @@ from avn_analytics.models import timestamp
 @pytest.fixture(scope="module")
 def apps(ch_games):
     with both_apps(ch_games) as clients:
-        sqlite, reads = clients
-        assert sqlite.app.state.clickhouse is not None  # it reads SQLite all the same
+        _, reads = clients
         assert reads.app.state.clickhouse is not None
         yield clients
 
@@ -70,31 +67,46 @@ def _frozen(moment):
     "now", [ANCHOR - timedelta(hours=3), ANCHOR + timedelta(hours=20), None], ids=str
 )
 def test_games_list_totals_match(ch_games, monkeypatch, offset, now):
-    if now is not None:
-        monkeypatch.setattr(website, "datetime", _frozen(now))
+    # None: the day the answers were recorded (tests/fixed_clock.py NOW), not the real clock.
+    monkeypatch.setattr(website, "datetime", _frozen(now or fixed_clock.NOW))
     storage = ch_games.storage
     visible = {ch_games.parity, ch_games.sdk}
-    expected = golden(lambda: website.overview(storage, visible, offset))
+    expected = golden()
     actual = website.overview(storage, visible, offset, clickhouse=ch_games.clickhouse)
-    assert actual == expected
+    assert _without_sizes(actual) == _without_sizes(expected)
+    assert actual["storage_bytes"] == sum(game["storage_bytes"] for game in actual["games"]) > 0
     if now is not None and now < ANCHOR:
         assert expected["dau_today"] and expected["games"][0]["dau_yesterday"]
 
 
-def test_games_list_without_totals_or_games(ch_games):
+def test_games_list_without_totals_or_games(ch_games, monkeypatch):
+    monkeypatch.setattr(website, "datetime", _frozen(fixed_clock.NOW))
     storage = ch_games.storage
     for visible, totals in (({ch_games.parity}, False), (set(), True)):
-        expected = golden(lambda: website.overview(storage, visible, 0, totals=totals))
+        expected = golden()
         actual = website.overview(
             storage, visible, 0, totals=totals, clickhouse=ch_games.clickhouse
         )
-        assert actual == expected
+        assert _without_sizes(actual) == _without_sizes(expected)
 
 
-def test_games_list_route(apps):
-    sqlite, reads = same_answer(apps, "/v1/overview", tz_offset=60)
-    assert _overview_settled(reads) == _overview_settled(sqlite)
-    assert sqlite["events"]
+def _without_sizes(answer):
+    """The games list without its disk sizes: they were the SQLite files' sizes and are now the
+    ClickHouse parts' (docs/clickhouse/DIFFERENCES.md)."""
+    return {
+        **{key: value for key, value in answer.items() if key != "storage_bytes"},
+        "games": [
+            {key: value for key, value in game.items() if key != "storage_bytes"}
+            for game in answer["games"]
+        ],
+    }
+
+
+def test_games_list_route(apps, monkeypatch):
+    monkeypatch.setattr(website, "datetime", _frozen(fixed_clock.NOW))
+    expected, reads = same_answer(apps, "/v1/overview", tz_offset=60)
+    assert _without_sizes(_overview_settled(reads)) == _without_sizes(_overview_settled(expected))
+    assert expected["events"]
 
 
 def _overview_settled(answer):
@@ -111,19 +123,16 @@ def _overview_settled(answer):
 # --- Live ingest meter ------------------------------------------------------------------------
 
 
-def _last_receipt(storage, game_id):
-    with storage.connect(storage.game_path(game_id)) as connection:
-        last = connection.execute("SELECT max(server_ts) FROM events").fetchone()[0]
-    return datetime.fromisoformat(last)
-
-
 @pytest.mark.parametrize("game", ["parity", "sdk"])
 @pytest.mark.parametrize("later", [timedelta(minutes=1), timedelta(minutes=50), timedelta(days=2)])
 def test_live_meter_matches(ch_games, game, later):
     storage, game_id = ch_games.storage, getattr(ch_games, game)
-    now = golden(lambda: _last_receipt(storage, game_id)) + later
-    expected = golden(lambda: ingest_meter.ingest_meter(storage, game_id, now))
+    now = golden() + later
+    expected = golden()
     actual = ingest_meter.ingest_meter(storage, game_id, now, clickhouse=ch_games.clickhouse)
+    # The stored size was the SQLite file's; it is now the ClickHouse parts' (DIFFERENCES.md).
+    assert actual.pop("stored_bytes") > 0
+    expected.pop("stored_bytes")
     assert actual == expected
     if later < timedelta(minutes=5):
         assert expected["recent_events"] and expected["versions"]
@@ -134,15 +143,17 @@ def test_live_meter_routes(ch_games, apps, monkeypatch):
         ingest_meter, "datetime", _frozen(fixed_clock.RECEIVED + timedelta(minutes=2))
     )
     game = ch_games.sdk
-    sqlite, reads = same_answer(apps, f"/v1/games/{game}/health/live")
-    for answer in (sqlite, reads):
+    expected, reads = same_answer(apps, f"/v1/games/{game}/health/live")
+    for answer in (expected, reads):
         answer.pop("now")
-    assert reads == sqlite
-    sqlite, reads = same_answer(apps, "/v1/health/live", games=[game, ch_games.parity])
-    for answers in (sqlite, reads):
+        answer.pop("stored_bytes")
+    assert reads == expected
+    expected, reads = same_answer(apps, "/v1/health/live", games=[game, ch_games.parity])
+    for answers in (expected, reads):
         for answer in answers.values():
             answer.pop("now")
-    assert reads == sqlite and set(reads) == {game, ch_games.parity}
+            answer.pop("stored_bytes")
+    assert reads == expected and set(reads) == {game, ch_games.parity}
 
 
 # --- Game overview ----------------------------------------------------------------------------
@@ -192,7 +203,7 @@ def _settled(answer):
 def test_overview_matches(ch_games, game, window, start, end, label, offset):
     storage, game_id = ch_games.storage, getattr(ch_games, game)
     chosen = FILTERS[label]
-    expected = golden(lambda: insights.summary(storage, game_id, start, end, chosen, offset))
+    expected = golden()
     actual = ch_summary.summary(ch_games.clickhouse, storage, game_id, start, end, chosen, offset)
     (expected, legacy), (actual, unchanged) = _settled(expected), _settled(actual)
     assert not differences(expected, actual)
@@ -205,9 +216,9 @@ def test_overview_matches(ch_games, game, window, start, end, label, offset):
 def test_overview_route(ch_games, apps):
     path = f"/v1/games/{ch_games.parity}/insights/summary"
     params = {"start": "2026-09-01", "end": "2026-09-29", "tz_offset": -300}
-    sqlite, reads = same_answer(apps, path, **params, exclude_environments="editor")
-    assert not differences(_settled(sqlite)[0], _settled(reads)[0])
-    assert sqlite["events"]
+    expected, reads = same_answer(apps, path, **params, exclude_environments="editor")
+    assert not differences(_settled(expected)[0], _settled(reads)[0])
+    assert expected["events"]
 
 
 # Segments and Players-page chips (tests/test_ch_filters.py) on the SDK game's month.
@@ -224,7 +235,7 @@ MONTH = (timestamp(ANCHOR - timedelta(days=30)), timestamp(ANCHOR + timedelta(da
 @pytest.mark.parametrize(("kind", "key"), SEGMENTED)
 def test_overview_with_segments_matches(ch_games, kind, key):
     storage, chosen = ch_games.storage, _segment_filters(kind, key)
-    expected = golden(lambda: insights.summary(storage, ch_games.sdk, *MONTH, chosen, 60))
+    expected = golden()
     actual = ch_summary.summary(ch_games.clickhouse, storage, ch_games.sdk, *MONTH, chosen, 60)
     assert not differences(_settled(expected)[0], _settled(actual)[0])
     assert expected["events"]
@@ -246,7 +257,7 @@ SESSION_CASES = [
 def test_sessions_page_matches(ch_games, monkeypatch, game, window, start, end, label, offset):
     monkeypatch.setattr(session_state, "clock", lambda: ANCHOR + timedelta(minutes=10))
     storage, game_id, chosen = ch_games.storage, getattr(ch_games, game), FILTERS[label]
-    expected = golden(lambda: session_report.report(storage, game_id, start, end, chosen, offset))
+    expected = golden()
     actual = ch_sessions.report(ch_games.clickhouse, storage, game_id, start, end, chosen, offset)
     assert not differences(expected, actual)
     assert expected["sessions"] or label == "builds"
@@ -272,7 +283,7 @@ def _runs_settled(answer):
 def test_sessions_page_with_segments_matches(ch_games, monkeypatch, kind, key):
     monkeypatch.setattr(session_state, "clock", lambda: ANCHOR + timedelta(minutes=10))
     storage, chosen = ch_games.storage, _segment_filters(kind, key)
-    expected = golden(lambda: session_report.report(storage, ch_games.sdk, *MONTH, chosen, 0))
+    expected = golden()
     actual = ch_sessions.report(ch_games.clickhouse, storage, ch_games.sdk, *MONTH, chosen, 0)
     assert not differences(_runs_settled(expected), _runs_settled(actual))
 
@@ -281,9 +292,9 @@ def test_sessions_route(ch_games, apps, monkeypatch):
     monkeypatch.setattr(session_state, "clock", lambda: ANCHOR + timedelta(minutes=10))
     for game in (ch_games.sdk, ch_games.parity):
         path = f"/v1/games/{game}/insights/sessions"
-        sqlite, reads = same_answer(apps, path, start="2026-09-10", end="2026-09-29")
-        assert not differences(sqlite, reads)
-        assert sqlite["sessions"]
+        expected, reads = same_answer(apps, path, start="2026-09-10", end="2026-09-29")
+        assert not differences(expected, reads)
+        assert expected["sessions"]
 
 
 def _delivered_batches(now):
@@ -366,7 +377,6 @@ DELIVERED_AT = ANCHOR + timedelta(days=20, hours=7, minutes=13)
 @pytest.fixture(scope="module")
 def delivered(ch_games):
     """A game whose batches came the four delivery ways (one sent twice, one refused)."""
-    from ch_load import load_game
 
     from avn_analytics.models import Batch, GameCreate
 
@@ -384,7 +394,6 @@ def delivered(ch_games):
         storage.record_rejected(game_id, "android", "2.0", "app")
     finally:
         clock.floor = fixed_clock.RECEIVED
-    load_game(ch_games.clickhouse, storage, game_id)
     return game_id, now
 
 
@@ -399,7 +408,7 @@ def test_sessions_delivery_and_quality_match(ch_games, delivered, monkeypatch, c
     monkeypatch.setattr(session_state, "clock", lambda: now + later)
     storage = ch_games.storage
     start, end = timestamp(now - timedelta(days=2)), timestamp(now + timedelta(days=1))
-    expected = golden(lambda: session_report.report(storage, game_id, start, end, chosen, 0))
+    expected = golden()
     actual = ch_sessions.report(ch_games.clickhouse, storage, game_id, start, end, chosen, 0)
     assert not differences(expected, actual)
     assert expected["quality"] and expected["delivery"]
@@ -422,9 +431,7 @@ def test_sessions_delivery_and_quality_match(ch_games, delivered, monkeypatch, c
 @pytest.mark.parametrize(("game", "window", "start", "end", "label"), CASES, ids=CASE_IDS)
 def test_performance_matches(ch_games, game, window, start, end, label, min_sample):
     storage, game_id, chosen = ch_games.storage, getattr(ch_games, game), FILTERS[label]
-    expected = golden(
-        lambda: segment_performance.report(storage, game_id, start, end, chosen, min_sample)
-    )
+    expected = golden()
     actual = ch_performance.report(
         ch_games.clickhouse, storage, game_id, start, end, chosen, min_sample
     )
@@ -437,7 +444,7 @@ def test_performance_matches(ch_games, game, window, start, end, label, min_samp
 @pytest.mark.parametrize(("kind", "key"), SEGMENTED)
 def test_performance_with_segments_matches(ch_games, kind, key):
     storage, chosen = ch_games.storage, _segment_filters(kind, key)
-    expected = golden(lambda: segment_performance.report(storage, ch_games.sdk, *MONTH, chosen, 1))
+    expected = golden()
     actual = ch_performance.report(ch_games.clickhouse, storage, ch_games.sdk, *MONTH, chosen, 1)
     assert not differences(expected, actual)
 
@@ -445,8 +452,8 @@ def test_performance_with_segments_matches(ch_games, kind, key):
 def test_performance_route(ch_games, apps):
     for game in (ch_games.sdk, ch_games.parity):
         path = f"/v1/games/{game}/insights/performance"
-        sqlite, reads = same_answer(apps, path, start="2026-09-01", end="2026-09-29")
-        assert not differences(sqlite, reads)
+        expected, reads = same_answer(apps, path, start="2026-09-01", end="2026-09-29")
+        assert not differences(expected, reads)
 
 
 def _device_batches():
@@ -507,7 +514,6 @@ def _device_batches():
 
 @pytest.fixture(scope="module")
 def devices(ch_games):
-    from ch_load import load_game
 
     from avn_analytics.models import Batch, GameCreate
 
@@ -517,7 +523,6 @@ def devices(ch_games):
     )
     for events in _device_batches():
         storage.ingest(game_id, Batch.model_validate({"events": events}), "IN")
-    load_game(ch_games.clickhouse, storage, game_id)
     return game_id
 
 
@@ -527,9 +532,7 @@ def devices(ch_games):
 )
 def test_performance_device_groups_match(ch_games, devices, chosen, min_sample):
     storage = ch_games.storage
-    expected = golden(
-        lambda: segment_performance.report(storage, devices, *MONTH, chosen, min_sample)
-    )
+    expected = golden()
     actual = ch_performance.report(
         ch_games.clickhouse, storage, devices, *MONTH, chosen, min_sample
     )
@@ -589,7 +592,6 @@ def _churn_batches():
 
 @pytest.fixture(scope="module")
 def churned(ch_games):
-    from ch_load import load_game
 
     from avn_analytics.models import Batch, GameCreate
 
@@ -599,7 +601,6 @@ def churned(ch_games):
     )
     for events in _churn_batches():
         storage.ingest(game_id, Batch.model_validate({"events": events}), "DE")
-    load_game(ch_games.clickhouse, storage, game_id)
     return game_id
 
 
@@ -613,7 +614,7 @@ def _churn_game(ch_games, churned, game):
 @pytest.mark.parametrize("game", ["churned", "sdk", "parity"])
 def test_churn_risk_matches(ch_games, churned, game, which, limit, everything):
     storage, game_id = ch_games.storage, _churn_game(ch_games, churned, game)
-    expected = golden(lambda: churn_risk.at_risk(storage, game_id, which, limit, everything))
+    expected = golden()
     actual = ch_churn.at_risk(ch_games.clickhouse, storage, game_id, which, limit, everything)
     assert not differences(expected, actual)
     if game == "churned":
@@ -625,35 +626,20 @@ def test_churn_risk_matches(ch_games, churned, game, which, limit, everything):
 def test_churn_risk_without_sessions(ch_games, delivered):
     """A game whose players never played on three days: both say why there is no list."""
     game_id, _ = delivered
-    expected = golden(lambda: churn_risk.at_risk(ch_games.storage, game_id))
+    expected = golden()
     assert not expected["available"]
     assert ch_churn.at_risk(ch_games.clickhouse, ch_games.storage, game_id) == expected
-
-
-def _first_players(storage, game_id):
-    with storage.connect(storage.game_path(game_id)) as connection:
-        return [
-            row[0]
-            for row in connection.execute(
-                "SELECT DISTINCT coalesce(json_extract(payload, '$.user_id'),"
-                " json_extract(payload, '$.device_id')) FROM events ORDER BY 1 LIMIT 40"
-            )
-        ]
 
 
 @pytest.mark.parametrize("game", ["churned", "sdk", "parity"])
 def test_churn_first_day_reads_match(ch_games, churned, game):
     """The reads behind the first-day notes, asked directly (the test games are too small for
     the Who stays analysis to name a behaviour, so the page itself doesn't reach them)."""
-    storage, game_id = ch_games.storage, _churn_game(ch_games, churned, game)
-    assert ch_churn._last_day(ch_games.clickhouse, game_id) == golden(
-        lambda: churn_risk._last_day(storage, game_id)
-    )
-    players = golden(lambda: _first_players(storage, game_id))
+    game_id = _churn_game(ch_games, churned, game)
+    assert ch_churn._last_day(ch_games.clickhouse, game_id) == golden()
+    players = golden()
     keys = ["session_start", "level_start", "APP_ANALYSIS Launch", "AD_ANALYSIS Show", "x"]
-    expected = golden(
-        lambda: churn_risk._first_day_keys(storage, game_id, [*players, "nobody"], keys)
-    )
+    expected = golden()
     assert expected
     actual = ch_churn._first_day_keys(ch_games.clickhouse, game_id, [*players, "nobody"], keys)
     assert actual == expected
@@ -662,11 +648,8 @@ def test_churn_first_day_reads_match(ch_games, churned, game):
 def test_churn_risk_routes(ch_games, churned, apps):
     for game in (churned, ch_games.sdk):
         path = f"/v1/games/{game}/insights/churn-risk"
-        sqlite, reads = same_answer(apps, path, state="any", limit=50)
-        assert not differences(sqlite, reads)
-        texts = [
-            client.get(f"{path}/export", params={"state": "slipping"}, headers=AUTH)
-            for client in apps
-        ]
-        assert texts[0].status_code == texts[1].status_code == 200
-        assert golden(lambda: texts[0].text) == texts[1].text
+        expected, reads = same_answer(apps, path, state="any", limit=50)
+        assert not differences(expected, reads)
+        text = apps[1].get(f"{path}/export", params={"state": "slipping"}, headers=AUTH)
+        assert text.status_code == 200
+        assert golden() == text.text

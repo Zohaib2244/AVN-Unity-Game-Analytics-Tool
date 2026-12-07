@@ -12,7 +12,7 @@ from datetime import timedelta
 import pytest
 from ch_pages import both_apps, differences, same_answer
 from golden import golden
-from parity import FILTERS, ranges
+from stores import FILTERS, ranges
 from synthetic import ANCHOR
 
 from avn_analytics import insights
@@ -100,7 +100,7 @@ def _menus_settled(answer):
 @pytest.mark.parametrize("game, window, start, end", list(_windows_only()))
 def test_facets_match(ch_games, game, window, start, end):
     storage, game_id = ch_games.storage, getattr(ch_games, game)
-    expected = golden(lambda: insights.facets_with_builds(storage, game_id, start, end))
+    expected = golden()
     actual = ch_facets.facets_with_builds(ch_games.clickhouse, storage, game_id, start, end)
     if game == "parity" and window == "all":  # the legacy row is in this window only
         assert {"value": LEGACY_VERSION, "players": 1, "events": 1} in expected["app_version"]
@@ -113,10 +113,10 @@ def test_facets_match(ch_games, game, window, start, end):
 def test_facets_route(ch_games, apps):
     start, end = ANCHOR.date() - timedelta(days=30), ANCHOR.date()
     for game in (ch_games.parity, ch_games.sdk):
-        sqlite, reads = same_answer(
+        expected, reads = same_answer(
             apps, f"/v1/games/{game}/insights/facets", start=start, end=end, tz_offset=330
         )
-        _same(_menus_settled(_texted(sqlite)), _menus_settled(reads))
+        _same(_menus_settled(_texted(expected)), _menus_settled(reads))
 
 
 # --- Mapping status ---------------------------------------------------------------------------
@@ -174,7 +174,7 @@ def test_mapping_status_matches(ch_games, monkeypatch, game, dictionary, scan):
         monkeypatch.setattr(storage, "get_dictionary", lambda _: crafted)
     if scan:
         monkeypatch.setattr(events, "MAPPING_SCAN", scan)
-    expected = golden(lambda: events.mapping_status(storage, game_id))
+    expected = golden()
     actual = ch_mappings_status.mapping_status(ch_games.clickhouse, storage, game_id)
     _same(expected, actual)
     if dictionary in ("silent", "versions"):
@@ -183,8 +183,8 @@ def test_mapping_status_matches(ch_games, monkeypatch, game, dictionary, scan):
 
 def test_mapping_status_route(ch_games, apps):
     for game in (ch_games.parity, ch_games.sdk):
-        sqlite, reads = same_answer(apps, f"/v1/games/{game}/mappings/status")
-        _same(sqlite, reads)
+        expected, reads = same_answer(apps, f"/v1/games/{game}/mappings/status")
+        _same(expected, reads)
 
 
 # --- Events -----------------------------------------------------------------------------------
@@ -192,14 +192,11 @@ def test_mapping_status_route(ch_games, apps):
 
 @pytest.mark.parametrize("game, window, start, end, label", list(_cases()))
 def test_events_overview_matches(ch_games, game, window, start, end, label):
-    from avn_analytics import events
     from avn_analytics.ch.pages import events_page as ch_events
 
     storage, game_id = ch_games.storage, getattr(ch_games, game)
     for zone in (0, 330, -480) if window == "odd" else (0,):
-        expected = golden(
-            lambda: events.overview(storage, game_id, start, end, FILTERS[label], zone)
-        )
+        expected = golden()
         actual = ch_events.overview(
             ch_games.clickhouse, storage, game_id, start, end, FILTERS[label], zone
         )
@@ -222,18 +219,15 @@ def _event_names(storage, game_id):
 
 @pytest.mark.parametrize("game, window, start, end, label", list(_cases(("none",))))
 def test_event_detail_matches(ch_games, game, window, start, end, label):
-    from avn_analytics import events
     from avn_analytics.ch.pages import events_page as ch_events
 
     storage, game_id = ch_games.storage, getattr(ch_games, game)
-    names = sorted(golden(lambda: _event_names(storage, game_id)))
+    names = sorted(golden())
     if window not in ("all", "month"):
         names = names[:2]
     for name in names:
         for zone in (0, 330) if window == "odd" else (0,):
-            expected = golden(
-                lambda: events.detail(storage, game_id, name, start, end, FILTERS[label], zone)
-            )
+            expected = golden()
             actual = ch_events.detail(
                 ch_games.clickhouse, storage, game_id, name, start, end, FILTERS[label], zone
             )
@@ -256,19 +250,19 @@ def test_event_detail_unknown_name(ch_games):
 def test_events_routes(ch_games, apps):
     start, end = ANCHOR.date() - timedelta(days=30), ANCHOR.date()
     for game in (ch_games.parity, ch_games.sdk):
-        sqlite, reads = same_answer(
+        expected, reads = same_answer(
             apps, f"/v1/games/{game}/insights/events", start=start, end=end, tz_offset=60
         )
-        _same(_sized(_texted(sqlite)), _sized(reads))
-        sqlite, reads = same_answer(
+        _same(_sized(_texted(expected)), _sized(reads))
+        expected, reads = same_answer(
             apps,
             f"/v1/games/{game}/insights/events/detail",
-            name=sorted(golden(lambda: _event_names(ch_games.storage, game)))[0],
+            name=sorted(golden())[0],
             start=start,
             end=end,
             exclude_environments="editor",
         )
-        _same(_texted(sqlite), reads)
+        _same(_texted(expected), reads)
 
 
 # --- Content / catalog ------------------------------------------------------------------------
@@ -313,9 +307,9 @@ def _catalog_settled(answer, counts):
 def test_catalog_matches(ch_games, game, window, start, end, label):
     storage, game_id = ch_games.storage, getattr(ch_games, game)
     chosen = FILTERS[label]
-    expected = golden(lambda: insights.catalog(storage, game_id, start, end, chosen))
+    expected = golden()
     actual = ch_catalog.catalog(ch_games.clickhouse, storage, game_id, start, end, chosen)
-    counts = golden(lambda: _catalog_counts(storage, game_id, start, end, chosen))
+    counts = golden()
     _same(_catalog_settled(expected, counts), _catalog_settled(actual, counts))
     # The order of events and of parameters with different counts is the page's own.
     assert [item["name"] for item in actual["events"]] == [
@@ -326,27 +320,22 @@ def test_catalog_matches(ch_games, game, window, start, end, label):
 def test_catalog_route(ch_games, apps):
     start, end = ANCHOR.date() - timedelta(days=30), ANCHOR.date()
     for game in (ch_games.parity, ch_games.sdk):
-        sqlite, reads = same_answer(
+        expected, reads = same_answer(
             apps, f"/v1/games/{game}/insights/catalog", start=start, end=end
         )
         after = end + timedelta(days=1)
-        counts = golden(
-            lambda: _catalog_counts(
-                ch_games.storage, game, f"{start}T00:00:00+00:00", f"{after}T00:00:00+00:00", {}
-            )
-        )
-        _same(_catalog_settled(sqlite, counts), _catalog_settled(reads, counts))
-        assert sqlite["events"]
+        counts = golden()
+        _same(_catalog_settled(expected, counts), _catalog_settled(reads, counts))
+        assert expected["events"]
 
 
 # --- Player summary ---------------------------------------------------------------------------
 
 
 def _players_of(ch_games, game, count=8):
-    from parity import _sample_players
 
     return [
-        *golden(lambda: _sample_players(ch_games.storage, getattr(ch_games, game), count)),
+        *golden(),
         "nobody-at-all",
     ]
 
@@ -360,7 +349,7 @@ def test_player_summary_matches(ch_games, monkeypatch, game):
     for limit in (player_summary.MAX_ROWS, 5):
         monkeypatch.setattr(player_summary, "MAX_ROWS", limit)
         for player in _players_of(ch_games, game):
-            expected = golden(lambda: player_summary.player_summary(storage, game_id, player))
+            expected = golden()
             actual = ch_players_summary.player_summary_page(
                 ch_games.clickhouse, storage, game_id, player
             )
@@ -372,10 +361,10 @@ def test_player_summary_route(ch_games, apps):
     for game in ("parity", "sdk"):
         game_id = getattr(ch_games, game)
         for player in _players_of(ch_games, game, 2):
-            sqlite, reads = same_answer(
+            expected, reads = same_answer(
                 apps, f"/v1/games/{game_id}/insights/player-summary", player=player
             )
-            _same(sqlite, reads)
+            _same(expected, reads)
 
 
 # --- Players: chip options, group counts, listed players' values ------------------------------
@@ -383,11 +372,10 @@ def test_player_summary_route(ch_games, apps):
 
 @pytest.mark.parametrize("game", ["parity", "sdk"])
 def test_chip_options_match(ch_games, game):
-    from avn_analytics import player_chips
     from avn_analytics.ch.pages import players_chips as ch_chips
 
     storage, game_id = ch_games.storage, getattr(ch_games, game)
-    expected = golden(lambda: player_chips.options(storage, game_id))
+    expected = golden()
     _same(expected, ch_chips.options(ch_games.clickhouse, storage, game_id))
     if game == "sdk":
         assert expected["campaign"] and expected["ad_format"]
@@ -404,14 +392,11 @@ def _saved_groups():
 
 @pytest.mark.parametrize("game, window, start, end, label", list(_cases()))
 def test_group_counts_match(ch_games, game, window, start, end, label):
-    from avn_analytics import player_chips
     from avn_analytics.ch.pages import players_chips as ch_chips
 
     storage, game_id = ch_games.storage, getattr(ch_games, game)
     items = _saved_groups()
-    expected = golden(
-        lambda: player_chips.counts(storage, game_id, start, end, FILTERS[label], items)
-    )
+    expected = golden()
     actual = ch_chips.counts(
         ch_games.clickhouse, storage, game_id, start, end, FILTERS[label], items
     )
@@ -422,12 +407,11 @@ def test_group_counts_match(ch_games, game, window, start, end, label):
 
 @pytest.mark.parametrize("game", ["parity", "sdk"])
 def test_listed_player_values_match(ch_games, game):
-    from avn_analytics import player_chips
     from avn_analytics.ch.pages import players_chips as ch_chips
 
     storage, game_id = ch_games.storage, getattr(ch_games, game)
     players = _players_of(ch_games, game, 40)
-    expected = golden(lambda: player_chips.player_values(storage, game_id, players))
+    expected = golden()
     _same(expected, ch_chips.player_values(ch_games.clickhouse, storage, game_id, players))
     assert ch_chips.player_values(ch_games.clickhouse, storage, game_id, []) == {}
     if game == "sdk":
@@ -437,12 +421,12 @@ def test_listed_player_values_match(ch_games, game):
 def test_chip_routes(ch_games, apps):
     start, end = ANCHOR.date() - timedelta(days=30), ANCHOR.date()
     for game in (ch_games.parity, ch_games.sdk):
-        sqlite, reads = same_answer(apps, f"/v1/games/{game}/insights/player-chip-options")
-        _same(sqlite, reads)
-        sqlite, reads = same_answer(
+        expected, reads = same_answer(apps, f"/v1/games/{game}/insights/player-chip-options")
+        _same(expected, reads)
+        expected, reads = same_answer(
             apps, f"/v1/games/{game}/insights/player-group-counts", start=start, end=end
         )
-        _same(sqlite, reads)
+        _same(expected, reads)
 
 
 # --- Players list -----------------------------------------------------------------------------
@@ -482,7 +466,7 @@ def _ask_players(ch_games, game, start, end, chosen, **question):
     from avn_analytics.ch.pages import players_list as ch_players
 
     storage, game_id = ch_games.storage, getattr(ch_games, game)
-    expected = golden(lambda: insights.players(storage, game_id, start, end, chosen, **question))
+    expected = golden()
     actual = ch_players.players(
         ch_games.clickhouse, storage, game_id, start, end, chosen, **question
     )
@@ -514,7 +498,7 @@ def test_players_sorts_match(ch_games, game, window, start, end, label):
 
 @pytest.mark.parametrize("game, window, start, end, label", list(_cases(("none",))))
 def test_players_rules_and_search_match(ch_games, game, window, start, end, label):
-    from parity import PLAYER_RULES
+    from stores import PLAYER_RULES
 
     chosen = FILTERS[label]
     for rules in PLAYER_RULES if game == "parity" else SDK_RULES:
@@ -539,7 +523,7 @@ def test_players_value_columns_and_money_sorts_match(ch_games, game):
     """Value columns (latest, first, most common value of a parameter) and the money sorts."""
     storage, game_id = ch_games.storage, getattr(ch_games, game)
     start, end = timestamp(ANCHOR - timedelta(days=41)), timestamp(ANCHOR + timedelta(days=1))
-    catalog = golden(lambda: insights.catalog(storage, game_id, start, end))
+    catalog = golden()
     pairs = [
         (event["name"], param["key"]) for event in catalog["events"] for param in event["params"]
     ]
@@ -582,10 +566,10 @@ def test_players_route(ch_games, apps):
             {"sort": "metric1", "rules": rules},
             {"sort": "earned"},
         ):
-            sqlite, reads = same_answer(
+            expected, reads = same_answer(
                 apps, f"/v1/games/{game}/insights/players", start=start, end=end, **params
             )
-            _same(_texted(sqlite), reads)
+            _same(_texted(expected), reads)
 
 
 # --- Level difficulty -------------------------------------------------------------------------
@@ -598,11 +582,7 @@ def test_level_difficulty_matches(ch_games, game, window, start, end, label):
 
     storage, game_id = ch_games.storage, getattr(ch_games, game)
     for min_attempts in (1, 5, level_difficulty.MIN_ATTEMPTS):
-        expected = golden(
-            lambda: level_difficulty.find(
-                storage, game_id, start, end, FILTERS[label], min_attempts
-            )
-        )
+        expected = golden()
         actual = ch_difficulty.find(
             ch_games.clickhouse, storage, game_id, start, end, FILTERS[label], min_attempts
         )
@@ -622,7 +602,7 @@ def test_level_difficulty_flags_the_same_levels(ch_games, monkeypatch):
     monkeypatch.setattr(level_difficulty, "Z", 0.01)
     storage, game_id = ch_games.storage, ch_games.sdk
     start, end = timestamp(ANCHOR - timedelta(days=30)), timestamp(ANCHOR + timedelta(days=1))
-    expected = golden(lambda: level_difficulty.find(storage, game_id, start, end, {}, 1))
+    expected = golden()
     _same(expected, ch_difficulty.find(ch_games.clickhouse, storage, game_id, start, end, {}, 1))
     assert expected["levels"]
 
@@ -630,14 +610,14 @@ def test_level_difficulty_flags_the_same_levels(ch_games, monkeypatch):
 def test_level_difficulty_route(ch_games, apps):
     start, end = ANCHOR.date() - timedelta(days=30), ANCHOR.date()
     for game in (ch_games.parity, ch_games.sdk):
-        sqlite, reads = same_answer(
+        expected, reads = same_answer(
             apps,
             f"/v1/games/{game}/insights/levels/difficulty",
             start=start,
             end=end,
             min_attempts=3,
         )
-        _same(sqlite, reads)
+        _same(expected, reads)
 
 
 # --- Server comparison entries ----------------------------------------------------------------
@@ -655,8 +635,8 @@ def test_compare_entries_answer_on_both_paths(ch_games):
         games=(ch_games.sdk,), game=ch_games.sdk, start=start, end=end, filters={}, offset=0
     )
     names = []
-    for name, label, sqlite, clickhouse, ranged, ignore in compare_wave_b.ENTRIES:
-        expected = sqlite(ch_games.storage, case)
+    for name, label, expected, clickhouse, ranged, ignore in compare_wave_b.ENTRIES:
+        expected = expected(ch_games.storage, case)
         actual = clickhouse(ch_games.clickhouse, ch_games.storage, case)
         assert label and isinstance(ranged, bool) and isinstance(ignore, tuple)
         if name != "catalog":  # ties settled in test_catalog_matches

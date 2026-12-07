@@ -1,14 +1,14 @@
-"""ch/sessions.py works out every session exactly as session_state / session_report do."""
+"""ch/sessions.py works out every session as session_state / session_report did on SQLite
+(their answers are recorded in tests/golden)."""
 
 from datetime import UTC, timedelta
 
 import pytest
-from ch_load import load_game
 from golden import golden
-from parity import FILTERS, HIDE_TEST, ranges
+from stores import FILTERS, HIDE_TEST, ranges
 from synthetic import ANCHOR
 
-from avn_analytics import insights, session_report, session_state
+from avn_analytics import session_state
 from avn_analytics.ch import sessions
 from avn_analytics.models import Batch, GameCreate, timestamp
 
@@ -142,7 +142,6 @@ def games(ch_games):
     )["id"]
     for events in _crafted_batches():
         storage.ingest(crafted, Batch.model_validate({"events": events}), country="US")
-    load_game(ch_games.clickhouse, storage, crafted)
     return {"parity": ch_games.parity, "sdk": ch_games.sdk, "crafted": crafted}
 
 
@@ -154,16 +153,6 @@ def _windows(game):
         ("month", start, timestamp(ANCHOR + timedelta(days=1))),
         ("week", timestamp(ANCHOR - timedelta(days=9)), timestamp(ANCHOR - timedelta(days=2))),
     ]
-
-
-def _sqlite_sessions(storage, game_id, start, end, chosen, now):
-    with storage.connect(storage.game_path(game_id)) as connection:
-        found, _, _ = session_report._read(connection, insights.LEGACY, start, end, chosen)
-    return {
-        key: {**item.state.summary(now), "player": item.player}
-        for key, item in found.items()
-        if start <= item.state.started_at < end
-    }
 
 
 def _cases():
@@ -187,9 +176,7 @@ CASES = list(_cases())
 )
 def test_every_session_matches_session_state(ch_games, games, game, window, start, end, label, now):
     chosen = FILTERS[label]
-    expected = golden(
-        lambda: _sqlite_sessions(ch_games.storage, games[game], start, end, chosen, now)
-    )
+    expected = golden()
     actual = {
         row.pop("session_id"): row
         for row in sessions.summaries(ch_games.clickhouse, games[game], start, end, chosen, now)
@@ -200,13 +187,6 @@ def test_every_session_matches_session_state(ch_games, games, game, window, star
         assert actual[key] == item, key
 
 
-def _sqlite_playtime(storage, game_id, start, end, chosen):
-    with storage.connect(storage.game_path(game_id)) as connection:
-        return session_report.playtime(
-            connection, insights.LEGACY, start, end, chosen, storage.settings
-        )
-
-
 @pytest.mark.parametrize(
     ("game", "window", "start", "end", "label"),
     CASES,
@@ -214,8 +194,7 @@ def _sqlite_playtime(storage, game_id, start, end, chosen):
 )
 def test_playtime_matches(ch_games, games, game, window, start, end, label):
     chosen = FILTERS[label]
-    storage = ch_games.storage
-    expected = golden(lambda: _sqlite_playtime(storage, games[game], start, end, chosen))
+    expected = golden()
     assert sessions.playtime(ch_games.clickhouse, games[game], start, end, chosen, NOW) == expected
 
 
@@ -230,9 +209,7 @@ REPORT_ONLY_SQLITE = ("delivery", "quality", "ingest_counts_available")
 def test_report_matches(ch_games, games, monkeypatch, game, window, start, end, label, offset):
     chosen = FILTERS[label]
     monkeypatch.setattr(session_state, "clock", lambda: NOW)
-    expected = golden(
-        lambda: session_report.report(ch_games.storage, games[game], start, end, chosen, offset)
-    )
+    expected = golden()
     for key in REPORT_ONLY_SQLITE:
         expected.pop(key)
     actual = sessions.report(ch_games.clickhouse, games[game], start, end, chosen, offset, NOW)

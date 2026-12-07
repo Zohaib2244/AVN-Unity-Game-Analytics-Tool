@@ -1,24 +1,22 @@
-"""ch/levels.py: level moments, attempt blocks and the ATTEMPT_ID answers, as SQLite gives them.
+"""ch/levels.py: level moments, attempt blocks and the ATTEMPT_ID answers, as SQLite gave them.
 
-- Every event's level moment is compared with stories.Labeler.level_info under the game's
-  dictionary (and under a crafted dictionary with version rules, missing numbers and
-  case-insensitive parameter names).
-- The attempt blocks are compared with level_rows._blocks fed each player's facts per UTC hour, as
-  the kept Levels rows are built (only their size limits are left out; no test block reaches them).
-- attempts / designs are compared with level_attempts over ranges, filters and result filters.
+The expected answers (tests/golden) were recorded from the SQLite code this replaced:
+- every event's level moment from stories.Labeler.level_info under the game's dictionary (and
+  under a crafted dictionary with version rules, missing numbers and case-insensitive parameter
+  names);
+- the attempt blocks from the kept Levels rows' blocks of each player's events per UTC hour;
+- attempts / designs from level_attempts over ranges, filters and result filters.
 """
 
 import json
-from collections import defaultdict
 from datetime import timedelta
 
 import pytest
-from ch_load import load_game
 from golden import golden
-from parity import FILTERS
+from stores import FILTERS
 from synthetic import ANCHOR
 
-from avn_analytics import journeys, level_attempts, level_rows, stories
+from avn_analytics import level_attempts
 from avn_analytics.ch import filters, levels
 from avn_analytics.models import Batch, GameCreate, timestamp
 
@@ -172,14 +170,6 @@ def _crafted_attempts():
     return events
 
 
-class _Labeler(stories.Labeler):
-    """level_info with DIFFERENCES.md "Level numbers past 2^63" applied."""
-
-    def level_info(self, name, params, app_version=None):
-        found = super().level_info(name, params, app_version)
-        return None if found and abs(found[1]) >= 9.2e18 else found
-
-
 # Version 3.1 has rules of its own; other versions use the shared ones. A non-level rule comes
 # first; a level rule without a number falls through to the other ways of telling.
 CRAFTED_DICTIONARY = {
@@ -223,34 +213,14 @@ def games(ch_games):
     )["id"]
     for events in (_crafted_events(), _crafted_attempts()):
         storage.ingest(crafted, Batch.model_validate({"events": events}), country="US")
-    load_game(ch_games.clickhouse, storage, crafted)
     return {"parity": ch_games.parity, "sdk": ch_games.sdk, "crafted": crafted}
 
 
-def _definitions(storage, game_id):
-    with storage.connect(storage.game_path(game_id)) as connection:
-        return level_rows._dictionary(connection)
-
-
-def _facts(storage, game_id, sql="SELECT * FROM analytics_facts"):
-    with storage.connect(storage.game_path(game_id)) as connection:
-        return [dict(row) for row in connection.execute(sql)]
-
-
 def _dictionaries(game, storage, game_id):
-    own = golden(lambda: _definitions(storage, game_id))
+    own = golden()
     if game == "crafted":
         return {"own": own, "crafted": CRAFTED_DICTIONARY}
     return {"own": own, "crafted": {**own, **CRAFTED_DICTIONARY}}
-
-
-def _sqlite_moments(storage, game_id, definitions):
-    labeler = _Labeler(definitions)
-    expected = {}
-    for row in _facts(storage, game_id):
-        params = json.loads(row["params"]) if row["params"] else {}
-        expected[row["event_id"]] = labeler.level_info(row["name"], params, row["app_version"])
-    return expected
 
 
 @pytest.mark.parametrize("dictionary", ["own", "crafted"])
@@ -258,7 +228,7 @@ def _sqlite_moments(storage, game_id, definitions):
 def test_level_moments_match_level_info(ch_games, games, game, dictionary):
     storage = ch_games.storage
     definitions = _dictionaries(game, storage, games[game])[dictionary]
-    expected = golden(lambda: _sqlite_moments(storage, games[game], definitions))
+    expected = golden()
     actual = levels.moments(ch_games.clickhouse, games[game], definitions)
     assert set(actual) == set(expected)
     assert any(expected.values())
@@ -271,47 +241,12 @@ def test_crafted_moments_cover_every_way(ch_games, games):
     assert {verb for verb, _ in moments} == {"started", "completed", "failed", "restarted"}
 
 
-def _sqlite_blocks(storage, game_id, definitions):
-    """level_rows._blocks over each player's facts per UTC hour, in replay order."""
-    rows = _facts(
-        storage,
-        game_id,
-        f"""SELECT id, -id AS source_order, player, client_us, server_us, event_id, name, params,
-                   json_extract(params, '$.seq') AS seq, {", ".join(level_rows.ENVELOPE)}
-            FROM analytics_facts WHERE player IS NOT NULL
-            ORDER BY player, client_us, event_id, -id""",
-    )
-    streams = defaultdict(list)
-    for row in rows:
-        streams[(row["player"], row["client_us"] // levels.HOUR_US)].append(row)
-    reader = journeys._Reader(_Labeler(definitions))
-    found = set()
-    for (player, _), stream in streams.items():
-        for anchor, envelope, events, decoded, _ in level_rows._blocks(stream, reader):
-            assert len(events) < level_rows.MAX_BLOCK_EVENTS
-            started = sorted(
-                {
-                    moment[1]
-                    for _, _, moment, _, _ in decoded
-                    if moment and moment[0] in ("started", "restarted")
-                }
-            )
-            # A legacy envelope number (app_version 7) is stored as its text in ClickHouse
-            # (DIFFERENCES.md, "Envelope values that were numbers").
-            envelope = tuple(
-                value if value is None or isinstance(value, str) else json.dumps(value)
-                for value in envelope
-            )
-            found.add((player, anchor["event_id"], envelope, len(events), tuple(started)))
-    return found
-
-
 @pytest.mark.parametrize("dictionary", ["own", "crafted"])
 @pytest.mark.parametrize("game", ["parity", "sdk", "crafted"])
 def test_attempt_blocks_match_level_rows(ch_games, games, game, dictionary):
     storage = ch_games.storage
     definitions = _dictionaries(game, storage, games[game])[dictionary]
-    expected = golden(lambda: _sqlite_blocks(storage, games[game], definitions))
+    expected = golden()
     b = filters.Binder()
     verbs = levels.name_verbs(levels.event_names(ch_games.clickhouse, games[game]))
     sql = levels.blocks_sql(b, games[game], definitions, verbs)
@@ -359,11 +294,7 @@ ATTEMPT_CASES = list(_attempt_cases())
 def test_attempts_match(ch_games, games, game, window, label, level, result):
     start, end = WINDOWS[window]
     chosen = FILTERS[label]
-    expected = golden(
-        lambda: level_attempts.attempts(
-            ch_games.storage, games[game], start, end, chosen, level, limit=50, result=result
-        )
-    )
+    expected = golden()
     actual = levels.attempts(
         ch_games.clickhouse, games[game], start, end, chosen, level, 50, result
     )
@@ -410,11 +341,7 @@ DESIGN_CASES = [
 def test_designs_match(ch_games, games, game, window, label, sort, min_attempts):
     start, end = WINDOWS[window]
     chosen = FILTERS[label]
-    expected = golden(
-        lambda: level_attempts.designs(
-            ch_games.storage, games[game], start, end, chosen, sort, min_attempts, 40
-        )
-    )
+    expected = golden()
     actual = levels.designs(
         ch_games.clickhouse, games[game], start, end, chosen, sort, min_attempts, 40
     )
@@ -425,8 +352,8 @@ def test_designs_match(ch_games, games, game, window, label, sort, min_attempts)
 def test_games_without_attempts_say_so(ch_games, games):
     start, end = WINDOWS["month"]
     game = games["parity"]
-    expected = golden(lambda: level_attempts.attempts(ch_games.storage, game, start, end, {}, 1))
+    expected = golden()
     assert not expected["available"]
     assert levels.attempts(ch_games.clickhouse, game, start, end, {}, 1) == expected
-    expected = golden(lambda: level_attempts.designs(ch_games.storage, game, start, end, {}))
+    expected = golden()
     assert levels.designs(ch_games.clickhouse, game, start, end, {}) == expected

@@ -91,9 +91,7 @@ def test_export_matches(ch_games, monkeypatch, basis, filters):
     storage = ch_games.storage
     game = ch_games.sdk
     args = (game, "custom", date(2026, 1, 1), basis, date(2027, 1, 1), filters)
-    old = golden(lambda: _old(exports.build_export(storage, *args)))
-    monkeypatch.setattr(storage, "settings", replace(storage.settings, reads="clickhouse"))
-    monkeypatch.setattr(storage, "clickhouse", ch_games.clickhouse)
+    old = golden()
     new = exports.build_export(storage, *args)
     try:
         compare(old, unpack(new))
@@ -116,9 +114,7 @@ def test_export_matches(ch_games, monkeypatch, basis, filters):
 def test_mapped_game_export_matches(ch_games, monkeypatch, basis, chosen):
     storage = ch_games.storage
     args = (ch_games.parity, "custom", date(2026, 1, 1), basis, date(2027, 1, 1), chosen)
-    old = golden(lambda: _old(exports.build_export(storage, *args)))
-    monkeypatch.setattr(storage, "settings", replace(storage.settings, reads="clickhouse"))
-    monkeypatch.setattr(storage, "clickhouse", ch_games.clickhouse)
+    old = golden()
     new = exports.build_export(storage, *args)
     try:
         compare(old, unpack(new))
@@ -129,9 +125,7 @@ def test_mapped_game_export_matches(ch_games, monkeypatch, basis, chosen):
 def test_empty_export(ch_games, monkeypatch):
     storage = ch_games.storage
     args = (ch_games.sdk, "day", date(2020, 1, 1), "client_ts")
-    old = golden(lambda: _old(exports.build_export(storage, *args)))
-    monkeypatch.setattr(storage, "settings", replace(storage.settings, reads="clickhouse"))
-    monkeypatch.setattr(storage, "clickhouse", ch_games.clickhouse)
+    old = golden()
     new = exports.build_export(storage, *args)
     try:
         compare(old, unpack(new))
@@ -141,10 +135,7 @@ def test_empty_export(ch_games, monkeypatch):
 
 def test_size_limit_cleans_zip(ch_games, monkeypatch):
     storage = ch_games.storage
-    monkeypatch.setattr(
-        storage, "settings", replace(storage.settings, reads="clickhouse", max_export_bytes=1)
-    )
-    monkeypatch.setattr(storage, "clickhouse", ch_games.clickhouse)
+    monkeypatch.setattr(storage, "settings", replace(storage.settings, max_export_bytes=1))
     before = set((storage.root / "exports").iterdir())
     with pytest.raises(HTTPException) as failure:
         exports.build_export(
@@ -155,65 +146,44 @@ def test_size_limit_cleans_zip(ch_games, monkeypatch):
 
 
 def test_route_selects_clickhouse(ch_games):
-    with both_apps(ch_games) as clients:
-        answers = [
-            client.get(
-                f"/v1/games/{ch_games.sdk}/export",
-                params={"date": "2026-09-25", "basis": "client_ts"},
-                headers=AUTH,
-            )
-            for client in clients
-        ]
-        assert all(answer.status_code == 200 for answer in answers)
-        expected = golden(lambda: fingerprint(unpack(io.BytesIO(answers[0].content))))
+    with both_apps(ch_games) as (_, client):
+        answer = client.get(
+            f"/v1/games/{ch_games.sdk}/export",
+            params={"date": "2026-09-25", "basis": "client_ts"},
+            headers=AUTH,
+        )
+        assert answer.status_code == 200
+        expected = golden()
         assert expected["manifest"]["event_count"] > 0
-        compare(expected, unpack(io.BytesIO(answers[1].content)))
+        compare(expected, unpack(io.BytesIO(answer.content)))
 
 
-def test_clickhouse_records_need_no_sqlite(clickhouse, clickhouse_settings, tmp_path, monkeypatch):
-    from ch_load import load_game
-    from parity import make_storage
+def test_a_small_game_exports_exactly_its_events(tmp_path):
+    from stores import make_storage
     from test_backend import event
 
-    from avn_analytics.ch.copy_records import copy_records
     from avn_analytics.models import Batch, GameCreate
-    from avn_analytics.storage import Storage
 
     storage = make_storage(tmp_path)
     game = storage.register_game(
         GameCreate(name="Export", bundle_id="com.avn.export", platform="android")
     )["id"]
-    storage.ingest(
-        game,
-        Batch(
-            events=[
-                event(params={"level": 1, "mixed": 3, "score": 1.5, "quoted`key": "café"}),
-                event(params={"level": 2, "mixed": "three"}),
-            ]
-        ),
-    )
-    load_game(clickhouse, storage, game)
-    args = (game, "day", date(2026, 10, 1), "client_ts")
-    old = _old(exports.build_export(storage, *args))
-    copy_records(tmp_path, clickhouse)
-    settings = replace(
-        clickhouse_settings,
-        data_dir=tmp_path,
-        reads="clickhouse",
-        records_store="clickhouse",
-        events_store="clickhouse",
-    )
-    moved = Storage(settings, clickhouse=clickhouse)
-
-    def no_sqlite(*args, **kwargs):
-        pytest.fail("ClickHouse export opened SQLite")
-
-    monkeypatch.setattr(moved, "connect", no_sqlite)
-    new = exports.build_export(moved, *args)
+    sent = [
+        event(params={"level": 1, "mixed": 3, "score": 1.5, "quoted`key": "café"}),
+        event(params={"level": 2, "mixed": "three"}),
+    ]
+    storage.ingest(game, Batch(events=sent))
+    path = exports.build_export(storage, game, "day", date(2026, 10, 1), "client_ts")
     try:
-        compare(old, unpack(new))
+        rows, manifest, table, documents = unpack(path)
     finally:
-        new.unlink()
+        path.unlink()
+    assert [row["event_id"] for row in rows] == [item.event_id for item in sent]
+    assert [row["params"] for row in rows] == [item.params for item in sent]
+    assert manifest["event_count"] == table.num_rows == 2
+    assert table.column("param_quoted`key").to_pylist() == ["café", None]
+    assert table.column("param_mixed").to_pylist() == ["3", "three"]
+    assert b"level" in documents["events.md"]
 
 
 def test_raw_envelope_dedup_and_unrepresentable_time(clickhouse, clickhouse_settings, monkeypatch):
@@ -225,13 +195,7 @@ def test_raw_envelope_dedup_and_unrepresentable_time(clickhouse, clickhouse_sett
     from avn_analytics.models import GameCreate
     from avn_analytics.storage import Storage
 
-    settings = replace(
-        clickhouse_settings,
-        reads="clickhouse",
-        records_store="clickhouse",
-        events_store="clickhouse",
-    )
-    storage = Storage(settings, clickhouse=clickhouse)
+    storage = Storage(clickhouse_settings, clickhouse=clickhouse)
     storage.initialize()
     game = storage.register_game(
         GameCreate(name="Raw", bundle_id="com.avn.raw", platform="android")
@@ -244,7 +208,6 @@ def test_raw_envelope_dedup_and_unrepresentable_time(clickhouse, clickhouse_sett
     }
     row = row_for(raw, game)
     clickhouse.writer.insert("events", [row, row], column_names=EventRow._fields)
-    monkeypatch.setattr(storage, "connect", lambda *a, **k: pytest.fail("SQLite read"))
     path = exports.build_export(storage, game, "day", date(2026, 10, 1), "server_ts")
     try:
         rows, manifest, table, _ = unpack(path)
@@ -266,8 +229,6 @@ def test_parquet_failure_cleans_zip(ch_games, monkeypatch):
     from avn_analytics.ch import QueryStopped
 
     storage = ch_games.storage
-    monkeypatch.setattr(storage, "settings", replace(storage.settings, reads="clickhouse"))
-    monkeypatch.setattr(storage, "clickhouse", ch_games.clickhouse)
     stream = ch_games.clickhouse.stream
     closed = []
 

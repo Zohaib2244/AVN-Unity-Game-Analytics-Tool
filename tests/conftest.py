@@ -1,9 +1,12 @@
+import hashlib
 import os
 import platform
 import shutil
 import socket
 import subprocess
 import time
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
@@ -12,6 +15,8 @@ from uuid import uuid4
 import clickhouse_connect
 import golden
 import pytest
+import stores
+from stores import module_clickhouse
 
 from avn_analytics import ch
 from avn_analytics.config import Settings
@@ -20,6 +25,7 @@ _CONFIG = Path(__file__).resolve().parents[1] / "deploy" / "clickhouse"
 _APP_PASSWORD = "temporary-test-writer"
 _READ_PASSWORD = "temporary-test-reader"
 _QUERY_MEMORY = 256 * 1024**2
+_REAL_CONNECT = ch.connect
 
 
 @pytest.fixture(autouse=True)
@@ -157,59 +163,65 @@ def clickhouse(clickhouse_settings):
         yield connection
 
 
+@pytest.fixture(autouse=True)
+def test_clickhouse(clickhouse_server):
+    """ClickHouse holds every event and record, so every app needs one. A test that builds its
+    own Settings without AVN_CLICKHOUSE_URL gets a throwaway database on the test server, named
+    after its data directory: an ingest app and an admin app on the same data directory share it,
+    as they would share one server. The databases are dropped after the test."""
+    url, port = clickhouse_server
+    made = set()
+
+    def target(settings):
+        if settings.clickhouse_url:
+            return settings
+        name = hashlib.sha256(str(Path(settings.data_dir).resolve()).encode()).hexdigest()
+        made.add(f"test_{name[:32]}")
+        return replace(
+            settings,
+            clickhouse_url=url,
+            clickhouse_password=_APP_PASSWORD,
+            clickhouse_read_password=_READ_PASSWORD,
+            clickhouse_database=f"test_{name[:32]}",
+            query_seconds=60,
+            query_memory=_QUERY_MEMORY // 2,
+        )
+
+    @contextmanager
+    def connect(settings, *args, **kwargs):
+        with _REAL_CONNECT(target(settings), *args, **kwargs) as connection:
+            yield connection
+
+    ch.connect = connect
+    try:
+        yield target
+    finally:
+        ch.connect = _REAL_CONNECT
+        stores.close()
+        if made:
+            with clickhouse_connect.get_client(
+                host="127.0.0.1",
+                port=port,
+                dedicated_pool=True,
+                username="avn_app",
+                password=_APP_PASSWORD,
+            ) as writer:
+                for name in made:
+                    writer.command(f"DROP DATABASE IF EXISTS {name} SYNC")
+
+
 @pytest.fixture(scope="session")
 def ch_games(tmp_path_factory, clickhouse_server):
-    """Two SQLite test games and the same games in one ClickHouse database, for the read-layer
-    parity tests (tests/test_ch_*.py): "parity" is tests/parity.py's edge-case game (synthetic
-    puzzle play, a mapped dictionary, an environment fix, legacy rows), "sdk" the SDK-shaped
-    game with install records, ads, purchases and level attempts (tests/player_data.py).
-    Read-only for the tests that use it."""
+    """The two shared test games, read-only for the tests that use them: "parity" (synthetic
+    puzzle play full of edge cases: a mapped dictionary, an environment fix, legacy rows) and "sdk"
+    (SDK-shaped play with install records, ads, purchases and level attempts). Their events and
+    interpretation records are tests/golden/games.jsonl.gz, the data the answers in tests/golden
+    were recorded on; the games are registered at the times they were then."""
     from types import SimpleNamespace
 
-    import fixed_clock
-    from ch_load import load_game, module_clickhouse
-    from parity import build_fixture, make_storage
-    from player_data import ingest_game
-
-    from avn_analytics import storage as storage_module
-    from avn_analytics.ch import game_records
-    from avn_analytics.models import GameCreate
-
     path = tmp_path_factory.mktemp("ch_games")
-    storage = make_storage(path, read_cache_seconds=0)
-    clock = fixed_clock.fix(storage, [storage_module, game_records])
-    with fixed_clock.frozen(clock):
-        parity = build_fixture(storage)
-    sdk = storage.register_game(
-        GameCreate(name="SDK", bundle_id="com.avn.chsdk", platform="android")
-    )["id"]
-    ingest_game(storage, sdk, events=2500, seed=5, days=20)
     with module_clickhouse(clickhouse_server, path) as clickhouse:
-        for game_id in (parity, sdk):
-            load_game(clickhouse, storage, game_id)
-        yield SimpleNamespace(storage=storage, clickhouse=clickhouse, parity=parity, sdk=sdk)
-
-
-@pytest.fixture(params=("sqlite", "clickhouse"))
-def record_settings(request):
-    return records_settings_for(request, request.param)
-
-
-def records_settings_for(request, mode):
-    from dataclasses import replace
-
-    if mode == "sqlite":
-        return lambda settings: settings
-    target = request.getfixturevalue("clickhouse_settings")
-    return lambda settings: replace(
-        settings,
-        records_store="clickhouse",
-        clickhouse_url=target.clickhouse_url,
-        clickhouse_user=target.clickhouse_user,
-        clickhouse_password=target.clickhouse_password,
-        clickhouse_read_user=target.clickhouse_read_user,
-        clickhouse_read_password=target.clickhouse_read_password,
-        clickhouse_database=target.clickhouse_database,
-        query_seconds=target.query_seconds,
-        query_memory=target.query_memory,
-    )
+        storage = stores.games_storage(clickhouse, path)
+        yield SimpleNamespace(
+            storage=storage, clickhouse=clickhouse, parity=stores.PARITY, sdk=stores.SDK
+        )

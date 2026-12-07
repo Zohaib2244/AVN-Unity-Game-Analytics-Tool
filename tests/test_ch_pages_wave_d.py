@@ -7,7 +7,6 @@ from test_ch_pages_wave_a import MONTH
 from test_ch_pages_wave_b import _texted
 from test_ch_pages_wave_c import with_costs  # noqa: F401 (a fixture)
 
-from avn_analytics import dictionary_import, events, insights, live_tail, player_chips, player_tools
 from avn_analytics.ch.pages import dictionary as ch_dictionary
 from avn_analytics.ch.pages import health as ch_health
 from avn_analytics.ch.pages import player as ch_player
@@ -41,19 +40,15 @@ def _players(storage, game_id):
 @pytest.mark.parametrize("game", ["sdk", "parity"])
 def test_player(ch_games, game):
     s, gid, ch = ch_games.storage, getattr(ch_games, game), ch_games.clickhouse
-    for player in [*golden(lambda: _players(s, gid)), "nobody"]:
+    for player in [*golden(), "nobody"]:
         _same(
-            golden(lambda: player_tools.profile(s, gid, player, *MONTH)),
+            golden(),
             ch_player.profile(ch, s, gid, player, *MONTH),
         )
         for offset in (0, 2):
             for event in (None, "LEVEL_ANALYSIS"):
                 _same(
-                    golden(
-                        lambda: player_tools.raw_events(
-                            s, gid, player, *MONTH, event=event, offset=offset
-                        )
-                    ),
+                    golden(),
                     ch_player.raw_events(ch, s, gid, player, *MONTH, event=event, offset=offset),
                 )
 
@@ -73,11 +68,7 @@ def test_value_columns(ch_games, game, agg):
         for order in ("asc", "desc"):
             _same(
                 _texted(
-                    golden(
-                        lambda: insights.players(
-                            s, gid, *MONTH, metrics=metrics, sort=sort, order=order
-                        )
-                    )
+                    golden()
                 ),
                 ch_players.players(ch, s, gid, *MONTH, metrics=metrics, sort=sort, order=order),
             )
@@ -86,10 +77,10 @@ def test_value_columns(ch_games, game, agg):
 @pytest.mark.parametrize("game", ["sdk", "parity"])
 def test_discovery_import(ch_games, game):
     s, gid, ch = ch_games.storage, getattr(ch_games, game), ch_games.clickhouse
-    _same(golden(lambda: insights.discovery(s, gid)), ch_dictionary.discovery(ch, s, gid))
+    _same(golden(), ch_dictionary.discovery(ch, s, gid))
     for options in (ImportOptions(),):
         _same(
-            golden(lambda: dictionary_import.prepare(s, gid, options)),
+            golden(),
             ch_dictionary.prepare(ch, s, gid, options),
         )
 
@@ -97,22 +88,22 @@ def test_discovery_import(ch_games, game):
 @pytest.mark.parametrize("game", ["sdk", "parity"])
 def test_mappings_preview(ch_games, game):
     s, gid, ch = ch_games.storage, getattr(ch_games, game), ch_games.clickhouse
-    expected = golden(lambda: events.mappings(s, gid))
+    expected = golden()
     expected["versions"] = list(map(str, expected["versions"]))
     _same(expected, ch_dictionary.mappings(ch, s, gid))
     # Not the legacy numeric version "7" (DIFFERENCES.md, "Envelope values that were numbers").
     for version in [v for v in expected["versions"] if v != "7"][:2]:
-        expected = golden(lambda: events.mappings(s, gid, version))
+        expected = golden()
         expected["versions"] = list(map(str, expected["versions"]))
         _same(expected, ch_dictionary.mappings(ch, s, gid, version))
     _same(
-        golden(lambda: events.mappings(s, gid, detail=False, verdict=True)),
+        golden(),
         ch_dictionary.mappings(ch, s, gid, detail=False, verdict=True),
     )
     for event, definition in s.get_dictionary(gid).items():
         for rule in definition.get("canonical", []):
             _same(
-                golden(lambda: events.preview(s, gid, event, rule)),
+                golden(),
                 ch_dictionary.preview(ch, s, gid, event, rule),
             )
 
@@ -120,10 +111,10 @@ def test_mappings_preview(ch_games, game):
 @pytest.mark.parametrize("game", ["sdk", "parity"])
 def test_chips(ch_games, game):
     s, gid, ch = ch_games.storage, getattr(ch_games, game), ch_games.clickhouse
-    _same(golden(lambda: player_chips.options(s, gid)), ch_chips.options(ch, s, gid))
-    ids = golden(lambda: _players(s, gid))
+    _same(golden(), ch_chips.options(ch, s, gid))
+    ids = golden()
     _same(
-        golden(lambda: player_chips.player_values(s, gid, ids)),
+        golden(),
         ch_chips.player_values(ch, s, gid, ids),
     )
     for chip in (
@@ -132,7 +123,7 @@ def test_chips(ch_games, game):
         {"kind": "churn_risk", "value": "any"},
     ):
         _same(
-            golden(lambda: player_chips.resolved(s, gid, [chip])),
+            golden(),
             ch_chips.resolved(ch, s, gid, [chip]),
         )
 
@@ -142,12 +133,10 @@ def test_cost_chips(ch_games, monkeypatch):
     same group counts and the same listed values."""
     from dataclasses import replace
 
-    from avn_analytics import acquisition, costs
+    from avn_analytics import costs
 
     s, gid, ch = ch_games.storage, ch_games.sdk, ch_games.clickhouse
-    data = golden(
-        lambda: acquisition._load(s, gid, "1900-01-01T00:00:00Z", "2299-12-31T00:00:00Z", {})
-    )
+    data = golden()
     keys = sorted(
         {(p["media_source"], p["campaign"], p["cday"]) for p in data["players"] if p["campaign"]},
         key=str,
@@ -168,22 +157,22 @@ def test_cost_chips(ch_games, monkeypatch):
         {"kind": "churn_risk", "value": "gone"},
     )
     for chip in chips:
-        expected = golden(lambda: player_chips.resolved(s, gid, [chip]))
+        expected = golden()
         _same(expected, ch_chips.resolved(ch, s, gid, [chip]))
-    assert golden(lambda: player_chips.resolved(s, gid, [chips[0]]))[0]["players"]
+    assert golden()[0]["players"]
     items = [{"id": f"g{i}", "definition": {"chips": [chip]}} for i, chip in enumerate(chips)]
     _same(
-        golden(lambda: player_chips.counts(s, gid, *MONTH, None, items)),
+        golden(),
         ch_chips.counts(ch, s, gid, *MONTH, None, items),
     )
     ids = sorted({p["pid"] for p in data["players"]})[:40]
     _same(
-        golden(lambda: player_chips.player_values(s, gid, ids)),
+        golden(),
         ch_chips.player_values(ch, s, gid, ids),
     )
     chosen = {"player_group": [chips[0]]}
     _same(
-        golden(lambda: player_chips.apply_filters(s, gid, chosen)),
+        golden(),
         ch_chips.apply_filters(ch, s, gid, chosen),
     )
 
@@ -208,14 +197,14 @@ def test_health(ch_games, game):
     from avn_analytics import db_health
 
     def shape():
-        sqlite = db_health.describe(s)
-        mine = next(r for r in sqlite["games"] if r["id"] == gid)
-        return {"answer": set(sqlite), "game": set(mine), "disk": set(sqlite["disk"])}
+        expected = db_health.describe(s)
+        mine = next(r for r in expected["games"] if r["id"] == gid)
+        return {"answer": set(expected), "game": set(mine), "disk": set(expected["disk"])}
 
-    sqlite = golden(shape)
-    assert set(answer) == sqlite["answer"]
-    assert set(row) == sqlite["game"]  # (no snapshot on SQLite until the worker samples it)
-    assert set(answer["disk"]) == sqlite["disk"]
+    expected = golden()
+    assert set(answer) == expected["answer"]
+    assert set(row) == expected["game"]  # (no snapshot on SQLite until the worker samples it)
+    assert set(answer["disk"]) == expected["disk"]
 
 
 def test_live_receipt_cursor(ch_games):
@@ -239,7 +228,7 @@ def test_live_receipt_cursor(ch_games):
 
     # Every event once, through pages of every size, whatever the ties at their edges.
     everything = by_id(
-        {"events": golden(lambda: walk(lambda **k: live_tail.tail(s, gid, **k), 200))}
+        {"events": golden()}
     )
     for size in (1, 7, 200):
         events = walk(lambda size=size, **k: ch_setup.tail(ch, s, gid, **k), size)
@@ -258,7 +247,7 @@ def test_live_receipt_cursor(ch_games):
 
     player = newest["events"][-1]["user_id"] or newest["events"][-1]["device_id"]
     mine = ch_setup.tail(ch, s, gid, player=player, limit=200)
-    expected = golden(lambda: live_tail.tail(s, gid, player=player, limit=200))
+    expected = golden()
     _same(by_id(expected), by_id(mine))
     assert mine["scanned_from"] == 0 == expected["scanned_from"]
     others = ch_setup.tail(ch, s, gid, excluded=[player], limit=200)
@@ -268,35 +257,26 @@ def test_live_receipt_cursor(ch_games):
 @pytest.mark.parametrize("scope", ["all", "first_session"])
 @pytest.mark.parametrize("game", ["sdk", "parity"])
 def test_levels(ch_games, scope, game):
-    from avn_analytics import journeys
     from avn_analytics.ch.pages import levels
 
     s, gid, ch = ch_games.storage, getattr(ch_games, game), ch_games.clickhouse
     for returners in (False, True):
         _same(
-            golden(
-                lambda: journeys.level_progress(
-                    s, gid, *MONTH, scope=scope, exclude_returners=returners
-                )
-            ),
+            golden(),
             levels.level_progress(ch, s, gid, *MONTH, scope=scope, exclude_returners=returners),
         )
     _same(
-        golden(lambda: journeys.level_features(s, gid, *MONTH, scope=scope)),
+        golden(),
         levels.level_features(ch, s, gid, *MONTH, scope=scope),
     )
-    table = golden(lambda: journeys.level_progress(s, gid, *MONTH, scope=scope))
+    table = golden()
     numbers = [row["level"] for row in table["levels"]][:4]
     assert numbers
     for level in numbers:
         for group in ("total_drop", "started", "kept_going", "returning"):
             for sort in ("exit_at", "tries"):
                 _same(
-                    golden(
-                        lambda: journeys.level_players(
-                            s, gid, *MONTH, None, level, group, sort=sort, scope=scope, limit=10
-                        )
-                    ),
+                    golden(),
                     levels.level_players(
                         ch, s, gid, *MONTH, None, level, group, sort=sort, scope=scope, limit=10
                     ),
@@ -304,13 +284,12 @@ def test_levels(ch_games, scope, game):
 
 
 def test_levels_filtered(ch_games):
-    from avn_analytics import journeys
     from avn_analytics.ch.pages import levels
 
     s, gid, ch = ch_games.storage, ch_games.sdk, ch_games.clickhouse
     for chosen in ({"environments": ["production"]}, {"platforms": ["android"]}):
         _same(
-            golden(lambda: journeys.level_progress(s, gid, *MONTH, chosen)),
+            golden(),
             levels.level_progress(ch, s, gid, *MONTH, chosen),
         )
 
@@ -412,9 +391,7 @@ def test_acquisition_cohorts_by_source(ch_games, sourced, request, apps, costed)
     start, end = "2026-10-01T00:00:00+00:00", "2026-10-11T00:00:00+00:00"
     days = _days(start, end)
     for group_by in ("media_source", "campaign"):
-        report = golden(
-            lambda: acquisition_report.report(s, sourced, start, end, {}, *days, group_by)
-        )
+        report = golden()
         _same(report, ch_acquisition.report(ch, s, sourced, start, end, {}, *days, group_by))
         if group_by == "media_source":
             paid = [row for row in report["rows"] if row["campaigns"]]
@@ -427,18 +404,14 @@ def test_acquisition_cohorts_by_source(ch_games, sourced, request, apps, costed)
         ("unityads_int", acquisition_report.ALL_PAID),
         ("other_network", "C1"),
     ):
-        expected = golden(
-            lambda: acquisition_report.cohorts(
-                s, sourced, start, end, {}, *_days(start, end), campaign, source
-            )
-        )
+        expected = golden()
         _same(
             expected,
             ch_acquisition.cohorts(
                 ch, s, sourced, start, end, {}, *_days(start, end), campaign, source
             ),
         )
-    sqlite, reads = same_answer(
+    expected, reads = same_answer(
         apps,
         f"/v1/games/{sourced}/insights/acquisition/cohorts",
         start="2026-10-01",
@@ -446,5 +419,5 @@ def test_acquisition_cohorts_by_source(ch_games, sourced, request, apps, costed)
         cohort="C1",
         cohort_source="unityads_int",
     )
-    _same(sqlite, reads)
-    assert sqlite["days"]
+    _same(expected, reads)
+    assert expected["days"]

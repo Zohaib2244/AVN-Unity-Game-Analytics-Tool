@@ -10,7 +10,6 @@ from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from conftest import records_settings_for
 from fastapi.testclient import TestClient
 
 from avn_analytics import device_specs, insights, session_state
@@ -26,9 +25,8 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 
 @pytest.fixture
-def backend(tmp_path, request):
-    setup = records_settings_for(request, getattr(request, "param", "sqlite"))
-    settings = setup(Settings(data_dir=tmp_path, admin_token=TOKEN))
+def backend(tmp_path):
+    settings = Settings(data_dir=tmp_path, admin_token=TOKEN)
     with TestClient(create_app(settings, admin=True)) as admin:
         with TestClient(create_app(settings)) as ingest:
             yield admin, ingest, settings
@@ -107,14 +105,6 @@ def test_admin_requires_strong_token(tmp_path):
         create_app(Settings(data_dir=tmp_path), admin=True)
 
 
-def test_rejects_unpatched_sqlite(tmp_path, monkeypatch):
-    monkeypatch.setattr("avn_analytics.storage.sqlite3.sqlite_version_info", (3, 51, 2))
-    with pytest.raises(RuntimeError, match="WAL-reset"):
-        with TestClient(create_app(Settings(data_dir=tmp_path))):
-            pass
-
-
-@pytest.mark.parametrize("backend", ["sqlite", "clickhouse"], indirect=True)
 def test_registration_uniqueness_and_key_storage(backend):
     admin, _, settings = backend
     game = register(admin)
@@ -163,7 +153,6 @@ def test_deduplication_isolation_and_export(backend):
     assert "level" in dictionary
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "clickhouse"], indirect=True)
 def test_key_rotation_and_deletion(backend):
     admin, ingest, _ = backend
     game = register(admin)
@@ -521,7 +510,6 @@ def test_export_parquet_flattens_params(backend):
     assert sorted(values) == ["3", "three"]
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "clickhouse"], indirect=True)
 def test_game_crud_archive_and_delete(backend):
     admin, ingest, settings = backend
     game = register(admin)
@@ -564,7 +552,6 @@ def test_game_crud_archive_and_delete(backend):
     assert not list((settings.data_dir / "games").glob(f"{game['id']}*"))
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "clickhouse"], indirect=True)
 def test_delete_dictionary_definition(backend):
     admin, _, _ = backend
     game = register(admin)
@@ -1007,7 +994,6 @@ def _send_as(ingest, game, environment, events):
     assert response.status_code == 200, response.text
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "clickhouse"], indirect=True)
 def test_environment_fix_recounts_a_build_shipped_in_the_wrong_mode(backend):
     admin, ingest, _ = backend
     game = register(admin)
@@ -1181,7 +1167,6 @@ def png(width=64, height=64):
     )
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "clickhouse"], indirect=True)
 def test_game_icons(backend):
     admin, _, settings = backend
     game = register(admin)
@@ -2730,7 +2715,6 @@ def test_level_transitions_match_players_across_updates_and_missing_history(back
     assert next(row for row in extended if row["level"] == 1)["transition"]["total_drop"] == 3
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "clickhouse"], indirect=True)
 def test_funnels_allow_up_to_100_steps(backend):
     admin, game = _journey_game(backend)
     steps = [{"event": "first_open"}] + [{"event": "MM_ANALYSIS"}] * 99
@@ -3077,7 +3061,6 @@ def test_player_metrics_prefer_user_id_and_fall_back_to_device_id(backend):
     assert players["context"]["anonymous_events"] == 0
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "clickhouse"], indirect=True)
 def test_analytics_threshold_defaults_and_game_overrides(backend):
     admin, _, _ = backend
     game = register(admin)

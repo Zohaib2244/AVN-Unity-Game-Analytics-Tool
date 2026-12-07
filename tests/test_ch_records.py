@@ -5,13 +5,13 @@ from threading import Barrier
 from uuid import uuid4
 
 import pytest
+from avn_analytics.ch.copy_records import RecordMismatch, copy_records, main
 from fastapi import HTTPException
 from test_backend import event
 
 from avn_analytics import avn_events_standard, costs, db_health, dictionary_import, insights
 from avn_analytics.auth import Accounts, Principal
 from avn_analytics.ch import usage_records
-from avn_analytics.ch.copy_records import RecordMismatch, copy_records, main
 from avn_analytics.ch.events import insert_events
 from avn_analytics.ch.records import Records
 from avn_analytics.config import Settings

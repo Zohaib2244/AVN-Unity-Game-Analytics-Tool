@@ -4,7 +4,7 @@ import pytest
 from ch_pages import differences
 from golden import golden
 
-from avn_analytics import acquisition, counting, game_setup, stability, systems
+from avn_analytics import acquisition, counting, game_setup, stability
 from avn_analytics.ch.pages import acquisition as ch_acquisition
 from avn_analytics.ch.pages import counting as ch_counting
 from avn_analytics.ch.pages import game_setup as ch_setup
@@ -20,7 +20,7 @@ def test_count(ch_games, game, metric):
     storage, gid = ch_games.storage, getattr(ch_games, game)
     event, param = ("LEVEL_ANALYSIS", "SECONDS") if game == "sdk" else ("level_start", "level")
     kwargs = {"metric": metric, "param": param, "group_by": ["country"]}
-    expected = golden(lambda: counting.count_events(storage, gid, START, END, {}, event, **kwargs))
+    expected = golden()
     actual = ch_counting.count_events(
         ch_games.clickhouse, storage, gid, START, END, {}, event, **kwargs
     )
@@ -33,9 +33,7 @@ def test_systems(ch_games, game, function):
     storage, gid = ch_games.storage, getattr(ch_games, game)
     for filters in ({}, {"exclude_environments": ["editor", "development"]}):
         for extra in [(), ("powerups",)] if function == "economy" else [()]:
-            expected = golden(
-                lambda: getattr(systems, function)(storage, gid, START, END, filters, *extra)
-            )
+            expected = golden()
             actual = getattr(ch_systems, function)(
                 ch_games.clickhouse, storage, gid, START, END, filters, *extra
             )
@@ -46,7 +44,7 @@ def test_systems(ch_games, game, function):
 @pytest.mark.parametrize("group", stability.GROUPS)
 def test_stability(ch_games, game, group):
     storage, gid = ch_games.storage, getattr(ch_games, game)
-    expected = golden(lambda: stability.stability(storage, gid, START, END, {}, group))
+    expected = golden()
     actual = ch_stability.stability(ch_games.clickhouse, storage, gid, START, END, {}, group)
     assert not differences(expected, actual)
 
@@ -56,9 +54,7 @@ def test_acquisition(ch_games, game):
     storage, gid = ch_games.storage, getattr(ch_games, game)
     for function in ("acquisition", "ltv"):
         for group in acquisition.GROUPS:
-            expected = golden(
-                lambda: getattr(acquisition, function)(storage, gid, START, END, {}, group)
-            )
+            expected = golden()
             actual = getattr(ch_acquisition, function)(
                 ch_games.clickhouse, storage, gid, START, END, {}, group
             )
@@ -67,7 +63,7 @@ def test_acquisition(ch_games, game):
 
 def test_setup(ch_games):
     gid = ch_games.sdk
-    expected = golden(lambda: game_setup.setup(ch_games.storage, gid, START, END))
+    expected = golden()
     actual = ch_setup.setup(ch_games.clickhouse, ch_games.storage, gid, START, END)
     for answer in (expected, actual):
         for event in answer["events_sent"]:
@@ -78,23 +74,21 @@ def test_setup(ch_games):
 
 @pytest.mark.parametrize("game", ["parity", "sdk"])
 def test_impact(ch_games, game):
-    from avn_analytics import ads
     from avn_analytics.ch.pages import ads as reads
 
     storage, gid = ch_games.storage, getattr(ch_games, game)
     assert not differences(
-        golden(lambda: ads.impact(storage, gid, START, END, {})),
+        golden(),
         reads.impact(ch_games.clickhouse, storage, gid, START, END, {}),
     )
 
 
 @pytest.mark.parametrize("game", ["parity", "sdk"])
 def test_version_comparison(ch_games, game):
-    from avn_analytics import compare
     from avn_analytics.ch.pages import compare as reads
 
     storage, gid = ch_games.storage, getattr(ch_games, game)
-    expected = golden(lambda: compare.versions(storage, gid, START, END, {}, "1.0", "1.1"))
+    expected = golden()
     actual = reads.versions(ch_games.clickhouse, storage, gid, START, END, {}, "1.0", "1.1")
     assert not differences(expected, actual)
 
@@ -142,9 +136,7 @@ def test_tool_analysis(ch_games, game, tool):
             "b": {"name": "again", "conditions": [{"event": "session_start", "min_times": 2}]},
         }
     gid = getattr(ch_games, game)
-    expected = golden(
-        lambda: getattr(_bot(ch_games, "sqlite"), f"tool_{tool}")(_run(gid), gid, args)
-    )
+    expected = golden()
     actual = getattr(_bot(ch_games, "clickhouse"), f"tool_{tool}")(_run(gid), gid, args)
     # SQL sorts ties by event/value, as the catalog and the other ClickHouse pages do.
     if tool == "get_behaviour":
@@ -164,7 +156,6 @@ def test_tool_analysis(ch_games, game, tool):
 
 @pytest.mark.parametrize("kind", ["event_count", "parameter", "level_duration"])
 def test_player_groups(ch_games, kind):
-    from avn_analytics import player_groups
     from avn_analytics.ch.pages import player_groups as reads
     from avn_analytics.models import PlayerGroupsQuery
 
@@ -185,7 +176,7 @@ def test_player_groups(ch_games, kind):
         }
     ).model_dump(mode="json")
     gid = ch_games.sdk
-    expected = golden(lambda: player_groups.compare(ch_games.storage, gid, START, END, query))
+    expected = golden()
     actual = reads.compare(ch_games.clickhouse, ch_games.storage, gid, START, END, query)
     # As-of clock is read once by each call.
     actual["as_of"] = expected["as_of"]
@@ -211,7 +202,7 @@ def test_find_players_values(ch_games, game, monkeypatch):
     ]
     for args in asked:
         answers = [
-            golden(lambda: _bot(ch_games, "sqlite")._answer_tool(_run(gid), "find_players", args)),
+            golden(),
             _bot(ch_games, "clickhouse")._answer_tool(_run(gid), "find_players", args),
         ]
         assert not answers[0][1] and answers[0] == answers[1], args
@@ -229,8 +220,6 @@ def test_questions_from_clickhouse(ch_games, tmp_path):
     from dataclasses import replace
     from pathlib import Path
 
-    from ch_load import load_game
-
     from avn_analytics.nutbot import NutBot
 
     spec = importlib.util.spec_from_file_location(
@@ -239,7 +228,6 @@ def test_questions_from_clickhouse(ch_games, tmp_path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     storage, accounts, settings, gid = module.build(tmp_path, 15000)
-    load_game(ch_games.clickhouse, storage, gid)
     events = module.raw_events(storage, gid)
     by_player = defaultdict(list)
     for event in events:
@@ -255,7 +243,7 @@ def test_questions_from_clickhouse(ch_games, tmp_path):
         facts = {"events": events, "by_player": by_player}
         return list(module.questions(ask, facts))
 
-    answers = {"sqlite": golden(lambda: answer("sqlite")), "clickhouse": answer("clickhouse")}
+    answers = {"sqlite": golden(), "clickhouse": answer("clickhouse")}
     assert answers["clickhouse"]
     # At this size one heuristic check (question 9) can miss on either store; the script's own
     # run (150 000 events) is the absolute check. Here each answer must match SQLite's.
@@ -272,7 +260,7 @@ def test_health(ch_games):
             return datetime(2026, 12, 7, 20, tzinfo=UTC)
 
     with patch.object(game_setup, "datetime", Frozen):
-        expected = golden(lambda: game_setup.data_health(ch_games.storage, ch_games.sdk))
+        expected = golden()
         actual = ch_setup.data_health(ch_games.clickhouse, ch_games.storage, ch_games.sdk)
     assert not differences(expected, actual)
 
