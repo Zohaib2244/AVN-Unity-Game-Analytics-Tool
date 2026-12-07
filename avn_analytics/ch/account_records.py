@@ -23,16 +23,20 @@ class AccountRecords:
         with registry_lock:
             workspaces = self.records.rows("workspaces")
             if not workspaces:
-                default = {"id": str(uuid4()), "name": "Default", "created_at": timestamp()}
+                default = {
+                    "id": str(uuid4()),
+                    "name": "Default",
+                    "created_at": timestamp(),
+                    "bootstrap_pending": True,
+                }
                 self.records.write("workspaces", [default])
             else:
                 default = min(workspaces, key=lambda row: (row["created_at"], row["id"]))
-            # Legacy global leads identify an unfinished conversion. New non-admin users
-            # always have the nominal global role 'member'. Copy legacy membership first.
+            # Copy legacy membership before normalizing global roles.
             members = self.records.rows("workspace_members")
             people = self.records.rows("team_users")
             legacy_leads = [row for row in people if row["role"] == "lead"]
-            if not workspaces or legacy_leads:
+            if default["bootstrap_pending"] or legacy_leads:
                 assigned = {row["email"] for row in members}
                 self.records.write(
                     "workspace_members",
@@ -45,6 +49,8 @@ class AccountRecords:
                 self.records.write(
                     "team_users", [{**row, "role": "member"} for row in legacy_leads]
                 )
+            if default["bootstrap_pending"]:
+                self.records.write("workspaces", [{**default, "bootstrap_pending": False}])
             self.records.write(
                 "games",
                 [
@@ -107,6 +113,7 @@ class AccountRecords:
         result = []
         for row in rows:
             workspace_id = row["id"]
+            row.pop("bootstrap_pending")
             if not principal.sees_workspace(workspace_id):
                 continue
             access = modes.get(workspace_id, DEFAULT_NUTBOT_ACCESS)

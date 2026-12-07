@@ -77,9 +77,9 @@ def unpack(value):
 
 def _pack(column, value):
     if isinstance(value, str):
-        if column == "at" or column.endswith("_at"):
+        if column == "at" or column.endswith(("_at", "_server_time")):
             return datetime.fromisoformat(value)
-        if column in ("day", "date"):
+        if column in ("day", "date", "first_day", "last_day"):
             return date.fromisoformat(value)
     return value
 

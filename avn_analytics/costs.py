@@ -29,6 +29,9 @@ import urllib.parse
 import urllib.request
 from datetime import UTC, date, datetime, timedelta
 
+from .ch.records import game_lock
+from .models import timestamp
+
 TABLES = """
 CREATE TABLE IF NOT EXISTS campaign_costs (
     app_id TEXT NOT NULL, day TEXT NOT NULL, network TEXT NOT NULL, campaign TEXT NOT NULL,
@@ -165,12 +168,15 @@ def default_app_id(game):
 
 def settings(storage, game):
     """The game's app ID for costs (typed in, else the default) and its return goals."""
-    with _registry(storage) as connection:
-        _install(connection)
-        row = connection.execute(
-            "SELECT app_id, goals, first_sdk_version FROM game_cost_settings WHERE game_id=?",
-            (game["id"],),
-        ).fetchone()
+    if records := storage.records:
+        row = records.one("game_cost_settings", game_id=game["id"])
+    else:
+        with _registry(storage) as connection:
+            _install(connection)
+            row = connection.execute(
+                "SELECT app_id, goals, first_sdk_version FROM game_cost_settings WHERE game_id=?",
+                (game["id"],),
+            ).fetchone()
     typed = row["app_id"] if row else ""
     return {
         "app_id": typed or default_app_id(game),
@@ -182,6 +188,13 @@ def settings(storage, game):
 
 
 def save_settings(storage, game, app_id=None, goals=None, first_sdk_version=None):
+    if storage.records:
+        with game_lock(game["id"]):
+            return _save_settings(storage, game, app_id, goals, first_sdk_version)
+    return _save_settings(storage, game, app_id, goals, first_sdk_version)
+
+
+def _save_settings(storage, game, app_id, goals, first_sdk_version):
     current = settings(storage, game)
     typed = current["typed_app_id"] if app_id is None else str(app_id).strip()[:200]
     kept = current["goals"] if goals is None else clean_goals(goals)
@@ -190,6 +203,19 @@ def save_settings(storage, game, app_id=None, goals=None, first_sdk_version=None
         first = str(first_sdk_version).strip().lstrip("vV")
         if first and version_key(first) is None:
             raise ValueError("The first build with AVN is dotted numbers, such as 0.0.9.")
+    if records := storage.records:
+        records.write(
+            "game_cost_settings",
+            [
+                {
+                    "game_id": game["id"],
+                    "app_id": typed,
+                    "goals": json.dumps(kept),
+                    "first_sdk_version": first,
+                }
+            ],
+        )
+        return settings(storage, game)
     with _registry(storage) as connection:
         _install(connection)
         connection.execute(
@@ -218,14 +244,25 @@ def ensure(storage, game, first_day, last_day, now=None):
     app_id = settings(storage, game)["app_id"]
     if not app_id:
         return {"state": "no_app_id"}
+    if storage.records:
+        with game_lock(app_id):
+            return _ensure(storage, url, app_id, first_day, last_day, now)
+    return _ensure(storage, url, app_id, first_day, last_day, now)
+
+
+def _ensure(storage, url, app_id, first_day, last_day, now):
     now = now or datetime.now(UTC)
     today = now.date().isoformat()
     first_day, last_day = str(first_day), min(str(last_day), today)
-    with _registry(storage) as connection:
-        _install(connection)
-        known = connection.execute(
-            "SELECT * FROM campaign_cost_fetches WHERE app_id=?", (app_id,)
-        ).fetchone()
+    records = storage.records
+    if records:
+        known = records.one("campaign_cost_fetches", app_id=app_id)
+    else:
+        with _registry(storage) as connection:
+            _install(connection)
+            known = connection.execute(
+                "SELECT * FROM campaign_cost_fetches WHERE app_id=?", (app_id,)
+            ).fetchone()
     if known:
         age = _age(known["fetched_at"], now)
         covered = (
@@ -254,65 +291,132 @@ def ensure(storage, game, first_day, last_day, now=None):
         state = "not_allowed"
     except Exception as error:  # the endpoint is someone else's: any failure keeps the old rows
         state, detail = "failed", str(error)[:300]
-    with _registry(storage) as connection:
-        _install(connection)
-        connection.execute("BEGIN IMMEDIATE")
+    if records:
         if state == "ok":
-            connection.execute(
-                "DELETE FROM campaign_costs WHERE app_id=? AND day BETWEEN ? AND ?",
-                (app_id, first_day, last_day),
-            )
-            connection.executemany(
-                """INSERT OR REPLACE INTO campaign_costs
-                   (app_id, day, network, campaign, cost, installs) VALUES (?, ?, ?, ?, ?, ?)""",
-                [
-                    (
-                        app_id,
-                        str(row["date"])[:10],
-                        str(row.get("network") or ""),
-                        str(row.get("campaign") or ""),
-                        float(row.get("cost") or 0),
-                        int(row.get("installs") or 0),
-                    )
-                    for row in rows
-                ],
-            )
-        if state == "ok":
-            connection.execute(
-                "DELETE FROM campaign_cost_versions WHERE app_id=? AND day BETWEEN ? AND ?",
-                (app_id, first_day, last_day),
-            )
-            for row in by_version:
-                connection.execute(
-                    """INSERT INTO campaign_cost_versions
-                       (app_id, day, network, campaign, version, installs)
-                       VALUES (?, ?, ?, ?, ?, ?)
-                       ON CONFLICT DO UPDATE SET installs=installs+excluded.installs""",
-                    (
-                        app_id,
-                        str(row["date"])[:10],
-                        str(row.get("network") or ""),
-                        str(row.get("campaign") or ""),
-                        str(row.get("appVersion") or "")[:40],
-                        int(row.get("installs") or 0),
-                    ),
-                )
-        connection.execute(
-            """INSERT INTO campaign_cost_fetches
-               (app_id, first_day, last_day, fetched_at, state, detail) VALUES (?, ?, ?, ?, ?, ?)
-               ON CONFLICT(app_id) DO UPDATE SET
-                 first_day=CASE WHEN excluded.state='ok' THEN excluded.first_day ELSE first_day END,
-                 last_day=CASE WHEN excluded.state='ok' THEN excluded.last_day ELSE last_day END,
-                 fetched_at=excluded.fetched_at, state=excluded.state, detail=excluded.detail""",
-            (app_id, first_day, last_day, now.isoformat(), state, detail),
+            _save_cost_rows(records, app_id, first_day, last_day, rows, by_version)
+        bounds = (
+            (first_day, last_day)
+            if state == "ok" or not known
+            else (known["first_day"], known["last_day"])
         )
-        connection.execute("COMMIT")
+        records.write(
+            "campaign_cost_fetches",
+            [
+                {
+                    "app_id": app_id,
+                    "first_day": bounds[0],
+                    "last_day": bounds[1],
+                    "fetched_at": timestamp(now),
+                    "state": state,
+                    "detail": detail,
+                }
+            ],
+        )
+    else:
+        with _registry(storage) as connection:
+            _install(connection)
+            connection.execute("BEGIN IMMEDIATE")
+            if state == "ok":
+                connection.execute(
+                    "DELETE FROM campaign_costs WHERE app_id=? AND day BETWEEN ? AND ?",
+                    (app_id, first_day, last_day),
+                )
+                connection.executemany(
+                    """INSERT OR REPLACE INTO campaign_costs
+                       (app_id, day, network, campaign, cost, installs)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    [
+                        (
+                            app_id,
+                            str(row["date"])[:10],
+                            str(row.get("network") or ""),
+                            str(row.get("campaign") or ""),
+                            float(row.get("cost") or 0),
+                            int(row.get("installs") or 0),
+                        )
+                        for row in rows
+                    ],
+                )
+            if state == "ok":
+                connection.execute(
+                    "DELETE FROM campaign_cost_versions WHERE app_id=? AND day BETWEEN ? AND ?",
+                    (app_id, first_day, last_day),
+                )
+                for row in by_version:
+                    connection.execute(
+                        """INSERT INTO campaign_cost_versions
+                           (app_id, day, network, campaign, version, installs)
+                           VALUES (?, ?, ?, ?, ?, ?)
+                           ON CONFLICT DO UPDATE SET installs=installs+excluded.installs""",
+                        (
+                            app_id,
+                            str(row["date"])[:10],
+                            str(row.get("network") or ""),
+                            str(row.get("campaign") or ""),
+                            str(row.get("appVersion") or "")[:40],
+                            int(row.get("installs") or 0),
+                        ),
+                    )
+            connection.execute(
+                """INSERT INTO campaign_cost_fetches
+                   (app_id, first_day, last_day, fetched_at, state, detail)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(app_id) DO UPDATE SET
+                     first_day=CASE WHEN excluded.state='ok'
+                                    THEN excluded.first_day ELSE first_day END,
+                     last_day=CASE WHEN excluded.state='ok'
+                                   THEN excluded.last_day ELSE last_day END,
+                     fetched_at=excluded.fetched_at, state=excluded.state,
+                     detail=excluded.detail""",
+                (app_id, first_day, last_day, now.isoformat(), state, detail),
+            )
+            connection.execute("COMMIT")
     result = {"state": state, "app_id": app_id}
     if state == "ok":
-        result["fetched_at"] = now.isoformat()
+        result["fetched_at"] = timestamp(now) if records else now.isoformat()
     if detail:
         result["detail"] = detail
     return result
+
+
+def _save_cost_rows(records, app_id, first_day, last_day, rows, by_version):
+    def campaign_key(row):
+        return (
+            app_id,
+            str(row["date"])[:10],
+            str(row.get("network") or ""),
+            str(row.get("campaign") or ""),
+        )
+
+    dimensions = ("app_id", "day", "network", "campaign")
+    keyed = {
+        campaign_key(row): {
+            "cost": float(row.get("cost") or 0),
+            "installs": int(row.get("installs") or 0),
+        }
+        for row in rows
+    }
+    versions = {}
+    for row in by_version:
+        key = (*campaign_key(row), str(row.get("appVersion") or "")[:40])
+        versions[key] = versions.get(key, 0) + int(row.get("installs") or 0)
+    for table, keys, values in (
+        ("campaign_costs", dimensions, keyed),
+        (
+            "campaign_cost_versions",
+            (*dimensions, "app_version"),
+            {key: {"installs": value} for key, value in versions.items()},
+        ),
+    ):
+        previous = records.query(
+            f"""SELECT * EXCEPT (row_version, is_deleted)
+                           FROM {table} FINAL WHERE app_id = %s AND day BETWEEN %s AND %s""",
+            [app_id, first_day, last_day],
+        )
+        replacements = [
+            {**dict(zip(keys, key, strict=True)), **value} for key, value in values.items()
+        ]
+        records.replace_keys(table, replacements, previous, keys)
 
 
 def rows(storage, game, first_day, last_day):
@@ -326,28 +430,48 @@ def rows(storage, game, first_day, last_day):
     if not app_id:
         return []
     first_sdk = config["first_sdk_version"]
-    with _registry(storage) as connection:
-        _install(connection)
-        found = [
-            dict(row)
-            for row in connection.execute(
-                """SELECT day, network, campaign, cost, installs FROM campaign_costs
-                   WHERE app_id=? AND day BETWEEN ? AND ? AND lower(network) != ?
-                   ORDER BY day""",
-                (app_id, str(first_day), str(last_day), ORGANIC),
+    if records := storage.records:
+        bounds = [app_id, str(first_day), str(last_day)]
+        found = records.query(
+            """SELECT day, network, campaign, cost, installs FROM campaign_costs FINAL
+                               WHERE app_id = %s AND day BETWEEN %s AND %s AND lower(network) != %s
+                               ORDER BY day""",
+            [*bounds, ORGANIC],
+        )
+        by_version = (
+            records.query(
+                """SELECT day, network, campaign, app_version AS version, installs
+                                    FROM campaign_cost_versions FINAL
+                                    WHERE app_id = %s AND day BETWEEN %s AND %s""",
+                bounds,
             )
-        ]
-        sdk = {}
-        if first_sdk:
-            for row in connection.execute(
-                """SELECT day, network, campaign, version, installs FROM campaign_cost_versions
-                   WHERE app_id=? AND day BETWEEN ? AND ?""",
-                (app_id, str(first_day), str(last_day)),
-            ):
-                key = (row["day"], row["network"], row["campaign"])
-                sdk[key] = sdk.get(key, 0) + (
-                    row["installs"] if at_least(row["version"], first_sdk) else 0
+            if first_sdk
+            else []
+        )
+    else:
+        with _registry(storage) as connection:
+            _install(connection)
+            found = [
+                dict(row)
+                for row in connection.execute(
+                    """SELECT day, network, campaign, cost, installs FROM campaign_costs
+                   WHERE app_id=? AND day BETWEEN ? AND ? AND lower(network) != ? ORDER BY day""",
+                    (app_id, str(first_day), str(last_day), ORGANIC),
                 )
+            ]
+            by_version = (
+                connection.execute(
+                    """SELECT day, network, campaign, version, installs FROM campaign_cost_versions
+                   WHERE app_id=? AND day BETWEEN ? AND ?""",
+                    (app_id, str(first_day), str(last_day)),
+                ).fetchall()
+                if first_sdk
+                else []
+            )
+    sdk = {}
+    for row in by_version:
+        key = (row["day"], row["network"], row["campaign"])
+        sdk[key] = sdk.get(key, 0) + (row["installs"] if at_least(row["version"], first_sdk) else 0)
     for row in found:
         row["sdk_installs"] = sdk.get((row["day"], row["network"], row["campaign"]))
     return found

@@ -238,6 +238,8 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             storage.bind_records(app.state.clickhouse)
             app.state.event_ingest = EventIngest(storage, connections)
             storage.initialize()
+            if admin and storage.records:
+                materialize.install_record_control(storage)
             if admin or not storage.records:
                 accounts.initialize()
             if admin:
@@ -1168,8 +1170,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         # Scoped game authorization is inherited from the router. Do not expose global jobs,
         # control revisions, identities, or errors to ordinary game readers.
         storage.get_game(str(game_id))
-        with storage.connect(storage.root / "registry.sqlite3") as connection:
-            desired = materialize.read_control(connection)["desired"]
+        desired = materialize.current_control(storage)["desired"]
         return {"paused": desired == "stopped"}
 
     @admin_api.get("/v1/games/{game_id}/insights/facets")

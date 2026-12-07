@@ -10,6 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from . import analytics, materialize, retention, summaries
+from .ch.records import registry_lock
 from .models import timestamp
 
 HISTORY_DAYS = 7
@@ -58,6 +59,8 @@ def install(connection):
 
 def record_checkpoint(storage, game_id, at=None):
     """Remember a confirmed full checkpoint without writing to the game's WAL again."""
+    if storage.records:
+        return False
     try:
         with storage.connect(storage.root / "registry.sqlite3", timeout=BUSY_SECONDS) as connection:
             return bool(
@@ -213,6 +216,8 @@ def step(storage, game_id, now):
     the turn on lock contention."""
     now = now.astimezone(UTC)
     day = now.date()
+    if storage.records:
+        return _step_records(storage, game_id, now)
     registry = storage.root / "registry.sqlite3"
     try:
         with storage.connect(registry, timeout=BUSY_SECONDS) as connection:
@@ -260,6 +265,82 @@ def step(storage, game_id, now):
             raise
         # The game was deleted after it was measured.
         return False
+
+
+def _step_records(storage, game_id, now):
+    records = storage.records
+    day = now.date()
+    with registry_lock:
+        if records.one("db_health", game_id=game_id, date=day.isoformat()):
+            return False
+        if storage.settings.events_store == "clickhouse":
+            parts = records.query(
+                """SELECT sum(bytes_on_disk) AS bytes_on_disk, sum(data_compressed_bytes)
+                          AS data_compressed_bytes, sum(data_uncompressed_bytes)
+                          AS data_uncompressed_bytes, sum(rows) AS rows, count() AS active_parts
+                   FROM system.parts WHERE database = currentDatabase() AND table = 'events'
+                     AND active AND position(partition, %s) > 0""",
+                [game_id],
+            )[0]
+            times = records.query(
+                """SELECT minOrNull(server_time) AS oldest_server_time,
+                          maxOrNull(server_time) AS newest_server_time
+                   FROM events WHERE game_id = %s""",
+                [game_id],
+            )[0]
+            oldest = times["oldest_server_time"]
+            days = (
+                min(HISTORY_DAYS, (day - datetime.fromisoformat(oldest).date()).days)
+                if oldest
+                else 0
+            )
+            counts = records.query(
+                """SELECT sumIf(accepted, day = %s) AS events_received,
+                          sumIf(accepted, day < %s) AS earlier
+                   FROM ingest_tally WHERE game_id = %s AND day BETWEEN %s AND %s""",
+                [day, day, game_id, day - timedelta(days=max(days, 0)), day],
+            )[0]
+            arrivals = {
+                "events_received": counts["events_received"],
+                "events_per_day": counts["earlier"] / days if days > 0 else None,
+            }
+        else:
+            path = storage.game_path(game_id)
+            file_bytes, wal_bytes = _sizes(path)
+            if file_bytes is None:
+                return False
+            with closing(
+                sqlite3.connect(
+                    path.resolve().as_uri() + "?mode=ro", uri=True, timeout=BUSY_SECONDS
+                )
+            ) as connection:
+                until = time.monotonic() + READ_SECONDS
+                connection.set_progress_handler(lambda: time.monotonic() >= until, 1000)
+                connection.execute("BEGIN")
+                _, _, rows, _, received, per_day, oldest, newest, _, _ = _measure(connection, day)
+            parts = {
+                "bytes_on_disk": file_bytes + wal_bytes,
+                "data_compressed_bytes": 0,
+                "data_uncompressed_bytes": 0,
+                "rows": rows,
+                "active_parts": 0,
+            }
+            times = {"oldest_server_time": oldest, "newest_server_time": newest}
+            arrivals = {"events_received": received, "events_per_day": per_day}
+        records.write(
+            "db_health",
+            [
+                {
+                    "game_id": game_id,
+                    "date": day.isoformat(),
+                    "measured_at": timestamp(now),
+                    **parts,
+                    **times,
+                    **arrivals,
+                }
+            ],
+        )
+        return True
 
 
 def _growth(history):
@@ -321,102 +402,121 @@ def describe(storage, now=None):
     if disk.free * 100 < disk.total * settings.warn_disk_percent:
         warnings.append({"kind": "disk", "free_percent": 100 * disk.free / disk.total})
     games = []
-    archive_problem = retention.directory_problem(storage)
-    with storage.connect(storage.root / "registry.sqlite3") as connection:
-        control = materialize.read_control(connection)
-        status = connection.execute("SELECT * FROM analytics_worker_status WHERE id=1").fetchone()
-        checkpoints = dict(connection.execute("SELECT game_id, at FROM db_health_checkpoint"))
-        archive_status = {
-            row["game_id"]: row for row in connection.execute("SELECT * FROM retention_status")
-        }
-        overrides = dict(connection.execute("SELECT game_id, days FROM retention_settings"))
-        problems = {}
-        for row in connection.execute("SELECT * FROM retention_problems ORDER BY kind"):
-            problems.setdefault(row["game_id"], {})[row["kind"]] = row["reason"]
-        for game in registered:
-            game_id = game["id"]
-            rows = connection.execute(
-                "SELECT * FROM db_health WHERE game_id=? AND date<=? ORDER BY date DESC LIMIT ?",
-                (game_id, day.isoformat(), HISTORY_DAYS + 1),
-            ).fetchall()
-            file_bytes, wal_bytes = _sizes(storage.game_path(game_id))
-            kept_days = retention.days(settings, overrides.get(game_id))
-            archived = archive_status.get(game_id)
-            snapshot = dict(rows[0]) if rows else None
-            history = [
-                {
-                    "date": row["date"],
-                    "measured_at": row["measured_at"],
-                    "bytes": row["file_bytes"] + row["wal_bytes"],
-                    **(
-                        {
-                            "used_bytes": max(
-                                0, row["file_bytes"] + row["wal_bytes"] - row["free_bytes"]
-                            )
-                        }
-                        if archived and archived["rows_deleted"]
-                        else {}
-                    ),
-                }
-                for row in reversed(rows)
-                if row["date"] >= cutoff
-            ]
-            if file_bytes is not None and wal_bytes > settings.warn_wal_mb * MIB:
-                warnings.append({"kind": "wal", "game_id": game_id, "bytes": wal_bytes})
-            if snapshot is not None:
-                rate = snapshot["facts_per_minute"]
-                measured = json.loads(snapshot["summary_lag"])
-                snapshot["lag_measured_at"] = measured.pop("_at", None) or snapshot["measured_at"]
-                lag = {
-                    name: {
-                        "facts": facts,
-                        "minutes": facts / rate if rate else None,
-                        "enabled": name in enabled_summaries,
-                    }
-                    for name, facts in measured.items()
-                }
-                snapshot["summary_lag"] = lag
-                for name, item in lag.items():
-                    minutes = item["minutes"]
-                    if (
-                        item["enabled"]
-                        # Below this backlog the worker leaves a summary to the readers' live
-                        # tail on purpose (small games), so it is not a warning.
-                        and item["facts"] > summaries.CATCH_UP_ROWS
-                        and minutes is not None
-                        and minutes > settings.warn_lag_minutes
-                    ):
-                        warnings.append(
-                            {"kind": "lag", "game_id": game_id, "summary": name, "minutes": minutes}
-                        )
-            games.append(
-                {
-                    "id": game_id,
-                    "name": game["name"],
-                    "platform": game["platform"],
-                    "file_bytes": file_bytes,
-                    "wal_bytes": wal_bytes if file_bytes is not None else None,
-                    "snapshot": snapshot,
-                    "history": history,
-                    "growth_bytes_per_day": _growth(history) if file_bytes is not None else None,
-                    "table_sizes": None,
-                    "last_full_checkpoint_at": checkpoints.get(game_id),
-                    "retention": {
-                        "days": kept_days,
-                        "last_month": archived["last_month"] if archived else None,
-                        "rows_deleted": archived["rows_deleted"] if archived else 0,
-                        **({"problems": problems[game_id]} if game_id in problems else {}),
+    archive_problem = None if storage.records else retention.directory_problem(storage)
+    if storage.records:
+        control, status = materialize.status_rows(storage)
+        archive_problem = None
+        games = _record_games(storage, registered, cutoff, day)
+    else:
+        with storage.connect(storage.root / "registry.sqlite3") as connection:
+            control = materialize.read_control(connection)
+            status = connection.execute(
+                "SELECT * FROM analytics_worker_status WHERE id=1"
+            ).fetchone()
+            checkpoints = dict(connection.execute("SELECT game_id, at FROM db_health_checkpoint"))
+            archive_status = {
+                row["game_id"]: row for row in connection.execute("SELECT * FROM retention_status")
+            }
+            overrides = dict(connection.execute("SELECT game_id, days FROM retention_settings"))
+            problems = {}
+            for row in connection.execute("SELECT * FROM retention_problems ORDER BY kind"):
+                problems.setdefault(row["game_id"], {})[row["kind"]] = row["reason"]
+            for game in registered:
+                game_id = game["id"]
+                rows = connection.execute(
+                    "SELECT * FROM db_health WHERE game_id=? AND date<=? "
+                    "ORDER BY date DESC LIMIT ?",
+                    (game_id, day.isoformat(), HISTORY_DAYS + 1),
+                ).fetchall()
+                file_bytes, wal_bytes = _sizes(storage.game_path(game_id))
+                kept_days = retention.days(settings, overrides.get(game_id))
+                archived = archive_status.get(game_id)
+                snapshot = dict(rows[0]) if rows else None
+                history = [
+                    {
+                        "date": row["date"],
+                        "measured_at": row["measured_at"],
+                        "bytes": row["file_bytes"] + row["wal_bytes"],
                         **(
-                            {"history_from": archived["history_from"]}
-                            if archived and archived["history_from"]
+                            {
+                                "used_bytes": max(
+                                    0, row["file_bytes"] + row["wal_bytes"] - row["free_bytes"]
+                                )
+                            }
+                            if archived and archived["rows_deleted"]
                             else {}
                         ),
-                        "reason": (archive_problem or (archived["reason"] if archived else None))
-                        if kept_days
+                    }
+                    for row in reversed(rows)
+                    if row["date"] >= cutoff
+                ]
+                if file_bytes is not None and wal_bytes > settings.warn_wal_mb * MIB:
+                    warnings.append({"kind": "wal", "game_id": game_id, "bytes": wal_bytes})
+                if snapshot is not None:
+                    rate = snapshot["facts_per_minute"]
+                    measured = json.loads(snapshot["summary_lag"])
+                    snapshot["lag_measured_at"] = (
+                        measured.pop("_at", None) or snapshot["measured_at"]
+                    )
+                    lag = {
+                        name: {
+                            "facts": facts,
+                            "minutes": facts / rate if rate else None,
+                            "enabled": name in enabled_summaries,
+                        }
+                        for name, facts in measured.items()
+                    }
+                    snapshot["summary_lag"] = lag
+                    for name, item in lag.items():
+                        minutes = item["minutes"]
+                        if (
+                            item["enabled"]
+                            # Below this backlog the worker leaves a summary to the readers' live
+                            # tail on purpose (small games), so it is not a warning.
+                            and item["facts"] > summaries.CATCH_UP_ROWS
+                            and minutes is not None
+                            and minutes > settings.warn_lag_minutes
+                        ):
+                            warnings.append(
+                                {
+                                    "kind": "lag",
+                                    "game_id": game_id,
+                                    "summary": name,
+                                    "minutes": minutes,
+                                }
+                            )
+                games.append(
+                    {
+                        "id": game_id,
+                        "name": game["name"],
+                        "platform": game["platform"],
+                        "file_bytes": file_bytes,
+                        "wal_bytes": wal_bytes if file_bytes is not None else None,
+                        "snapshot": snapshot,
+                        "history": history,
+                        "growth_bytes_per_day": _growth(history)
+                        if file_bytes is not None
                         else None,
-                    },
-                }
-            )
+                        "table_sizes": None,
+                        "last_full_checkpoint_at": checkpoints.get(game_id),
+                        "retention": {
+                            "days": kept_days,
+                            "last_month": archived["last_month"] if archived else None,
+                            "rows_deleted": archived["rows_deleted"] if archived else 0,
+                            **({"problems": problems[game_id]} if game_id in problems else {}),
+                            **(
+                                {"history_from": archived["history_from"]}
+                                if archived and archived["history_from"]
+                                else {}
+                            ),
+                            "reason": (
+                                archive_problem or (archived["reason"] if archived else None)
+                            )
+                            if kept_days
+                            else None,
+                        },
+                    }
+                )
     games.sort(
         key=lambda game: (
             -(game["file_bytes"] or 0) - (game["wal_bytes"] or 0),
@@ -440,3 +540,52 @@ def describe(storage, now=None):
         "games": games,
         "warnings": warnings,
     }
+
+
+def _record_games(storage, registered, cutoff, day):
+    records = storage.records
+    rows = records.query(
+        """SELECT * EXCEPT (row_version, is_deleted) FROM db_health FINAL
+           WHERE date BETWEEN %s AND %s ORDER BY date""",
+        [cutoff, day],
+    )
+    by_game = {}
+    for row in rows:
+        by_game.setdefault(row["game_id"], []).append(row)
+    games = []
+    for game in registered:
+        samples = by_game.get(game["id"], [])
+        latest = samples[-1] if samples else None
+        history = [
+            {"date": row["date"], "measured_at": row["measured_at"], "bytes": row["bytes_on_disk"]}
+            for row in samples
+        ]
+        snapshot = None
+        if latest:
+            snapshot = {
+                **latest,
+                "file_bytes": latest["bytes_on_disk"],
+                "wal_bytes": 0,
+                "free_bytes": 0,
+                "events": latest["rows"],
+                "oldest_server_ts": latest["oldest_server_time"],
+                "newest_server_ts": latest["newest_server_time"],
+                "summary_lag": {},
+                "last_full_checkpoint_at": None,
+            }
+        games.append(
+            {
+                "id": game["id"],
+                "name": game["name"],
+                "platform": game["platform"],
+                "file_bytes": latest["bytes_on_disk"] if latest else None,
+                "wal_bytes": 0 if latest else None,
+                "snapshot": snapshot,
+                "history": history,
+                "growth_bytes_per_day": _growth(history),
+                "table_sizes": {"events": latest["bytes_on_disk"]} if latest else None,
+                "last_full_checkpoint_at": None,
+                "retention": {"days": 0, "last_month": None, "rows_deleted": 0, "reason": None},
+            }
+        )
+    return games
