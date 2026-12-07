@@ -78,6 +78,7 @@ class Storage:
     def __init__(self, settings: Settings, *, clickhouse=None):
         self.settings = settings
         self.root = settings.data_dir
+        self.clickhouse = clickhouse
         self.records = None
         self.game_records = None
         if clickhouse is not None:
@@ -89,6 +90,7 @@ class Storage:
         self.scans = ReadCache(settings.read_cache_seconds, 12)
 
     def bind_records(self, clickhouse):
+        self.clickhouse = clickhouse
         if self.settings.records_store == "clickhouse":
             self.records = Records(clickhouse)
             self.game_records = GameRecords(self, self.records)
