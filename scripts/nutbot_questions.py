@@ -47,7 +47,7 @@ WHALE = "whale-player"
 
 
 def missing(*reads):
-    return [READS[read] for read in reads if read not in SOURCE]
+    return [READS[read] for read in reads if read.rstrip("(") not in SOURCE]
 
 
 def player_of(event):

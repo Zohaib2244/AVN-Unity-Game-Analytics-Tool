@@ -223,7 +223,8 @@ class PlayerTools(SegmentedTools):
     def tool_get_level_attempts(self, run, game_id, args):
         level = _need(args, "level", "the level number.")
         start, end = self._range(run, args)
-        return level_attempts.attempts(
+        return self._read(
+            level_attempts.attempts,
             self.storage,
             game_id,
             start,
@@ -236,7 +237,8 @@ class PlayerTools(SegmentedTools):
 
     def tool_get_level_designs(self, run, game_id, args):
         start, end = self._range(run, args)
-        return level_attempts.designs(
+        return self._read(
+            level_attempts.designs,
             self.storage,
             game_id,
             start,
@@ -249,7 +251,8 @@ class PlayerTools(SegmentedTools):
 
     def tool_get_level_outliers(self, run, game_id, args):
         start, end = self._range(run, args)
-        return level_difficulty.find(
+        return self._read(
+            level_difficulty.find,
             self.storage,
             game_id,
             start,
@@ -260,7 +263,8 @@ class PlayerTools(SegmentedTools):
 
     def tool_get_who_stays(self, run, game_id, args):
         start, end = self._range(run, args)
-        return separators.analyse(
+        return self._read(
+            separators.analyse,
             self.storage,
             game_id,
             start,
@@ -271,19 +275,24 @@ class PlayerTools(SegmentedTools):
         )
 
     def tool_get_churn_risk(self, run, game_id, args):
-        return churn_risk.at_risk(
-            self.storage, game_id, args.get("state") or "any", args.get("limit") or 25
+        return self._read(
+            churn_risk.at_risk,
+            self.storage,
+            game_id,
+            args.get("state") or "any",
+            args.get("limit") or 25,
         )
 
     def tool_get_player_profile(self, run, game_id, args):
         player = _need(args, "player", "the player id.")
         start, end = self._range(run, args)
-        return player_tools.profile(self.storage, game_id, str(player), start, end)
+        return self._read(player_tools.profile, self.storage, game_id, str(player), start, end)
 
     def tool_get_player_raw_events(self, run, game_id, args):
         player = _need(args, "player", "the player id.")
         start, end = self._range(run, args)
-        return player_tools.raw_events(
+        return self._read(
+            player_tools.raw_events,
             self.storage,
             game_id,
             str(player),
@@ -299,7 +308,8 @@ class PlayerTools(SegmentedTools):
     def tool_count_events(self, run, game_id, args):
         event = _need(args, "event", "the exact event name.")
         start, end = self._range(run, args)
-        return counting.count_events(
+        return self._read(
+            counting.count_events,
             self.storage,
             game_id,
             start,

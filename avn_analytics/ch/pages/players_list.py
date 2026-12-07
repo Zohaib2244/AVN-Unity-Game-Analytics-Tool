@@ -92,6 +92,8 @@ def players(
     order="desc",
     conditions=(),
     metrics=(),
+    sample_below=None,
+    only_player=None,
 ):
     """insights.players for the questions `supports` accepts."""
     storage.get_game(game_id)
@@ -105,6 +107,11 @@ def players(
     clickhouse = exact(clickhouse)
     b = Binder()
     chosen = filters
+    if only_player is not None:
+        chosen = {
+            **(filters or {}),
+            "segments": [*(filters or {}).get("segments", []), {"players": [str(only_player)]}],
+        }
     scope = Scope(b, game_id, start, end, chosen, environment=True)
 
     columns, kinds = [], []
@@ -176,9 +183,10 @@ def players(
             WHERE {scope.where} AND NOT {IDENTIFIED}""",
         b.values,
     )
+    sampled = f"WHERE CRC32(player) < {b.integer(sample_below)}" if sample_below is not None else ""
     found = rows(
         clickhouse,
-        f"""SELECT * FROM ({listed})
+        f"""SELECT * FROM ({listed}) {sampled}
             ORDER BY {order_by} IS NULL, {order_by} {direction}, last_seen DESC, player
             LIMIT {b.integer(limit)} OFFSET {b.integer(offset)}""",
         b.values,

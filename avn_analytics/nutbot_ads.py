@@ -57,7 +57,8 @@ class AdTools(SegmentedTools):
 
     def _ad_read(self, function, run, game_id, args):
         start, end = self._range(run, args)
-        return function(
+        return self._read(
+            function,
             self.storage,
             game_id,
             start,

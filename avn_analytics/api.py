@@ -271,6 +271,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             if admin or settings.events_store == "sqlite" or settings.records_store == "clickhouse":
                 app.state.clickhouse = connections.enter_context(ch.connect(settings))
             storage.bind_records(app.state.clickhouse)
+            nutbot.clickhouse = app.state.clickhouse
             app.state.event_ingest = EventIngest(storage, connections)
             storage.initialize()
             if admin and storage.records:

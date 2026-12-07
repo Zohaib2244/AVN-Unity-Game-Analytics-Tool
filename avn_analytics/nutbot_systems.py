@@ -94,11 +94,14 @@ class SystemTools(SegmentedTools):
 
     def tool_get_ad_impact(self, run, game_id, args):
         start, end = self._range(run, args)
-        return ads.impact(self.storage, game_id, start, end, self._segment_filters(run, args))
+        return self._read(
+            ads.impact, self.storage, game_id, start, end, self._segment_filters(run, args)
+        )
 
     def tool_get_stability(self, run, game_id, args):
         start, end = self._range(run, args)
-        return stability.stability(
+        return self._read(
+            stability.stability,
             self.storage,
             game_id,
             start,
@@ -110,7 +113,8 @@ class SystemTools(SegmentedTools):
 
     def tool_get_where_it_breaks(self, run, game_id, args):
         start, end = self._range(run, args)
-        return segment_performance.report(
+        return self._read(
+            segment_performance.report,
             self.storage,
             game_id,
             start,
@@ -121,7 +125,8 @@ class SystemTools(SegmentedTools):
 
     def tool_get_economy(self, run, game_id, args):
         start, end = self._range(run, args)
-        return systems.economy(
+        return self._read(
+            systems.economy,
             self.storage,
             game_id,
             start,
@@ -133,13 +138,14 @@ class SystemTools(SegmentedTools):
 
     def tool_get_onboarding(self, run, game_id, args):
         start, end = self._range(run, args)
-        return systems.onboarding(
-            self.storage, game_id, start, end, self._segment_filters(run, args)
+        return self._read(
+            systems.onboarding, self.storage, game_id, start, end, self._segment_filters(run, args)
         )
 
     def tool_get_store(self, run, game_id, args):
         start, end = self._range(run, args)
-        return systems.store(
+        return self._read(
+            systems.store,
             self.storage,
             game_id,
             start,

@@ -96,17 +96,18 @@ class ExtraTools(SegmentedTools):
 
     def tool_get_game_setup(self, run, game_id, args):
         start, end = self._range(run, args)
-        return game_setup.setup(self.storage, game_id, start, end)
+        return self._read(game_setup.setup, self.storage, game_id, start, end)
 
     def tool_get_data_health(self, run, game_id, args):
-        return game_setup.data_health(self.storage, game_id, args.get("days"))
+        return self._read(game_setup.data_health, self.storage, game_id, args.get("days"))
 
     def tool_get_analysis_guide(self, run, game_id, args):
         return game_setup.guide(args.get("topic"))
 
     def tool_compare_versions(self, run, game_id, args):
         start, end = self._range(run, args)
-        return compare.versions(
+        return self._read(
+            compare.versions,
             self.storage,
             game_id,
             start,

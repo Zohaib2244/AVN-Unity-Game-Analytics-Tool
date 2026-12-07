@@ -210,10 +210,10 @@ def _row(value, players, total, last_day):
     }
 
 
-def acquisition(storage, game_id, start, end, filters, group_by=None, limit=15):
+def acquisition(storage, game_id, start, end, filters, group_by=None, limit=15, *, loader=_load):
     """Installs by source, campaign, channel, creative or site, with what each group did."""
     group_by = _choice(group_by, GROUPS, "media_source", "group_by")
-    data = _load(storage, game_id, start, end, filters)
+    data = loader(storage, game_id, start, end, filters)
     if "players" not in data:
         return data
     players, last_day = data["players"], data["last_day"]
@@ -239,13 +239,13 @@ def acquisition(storage, game_id, start, end, filters, group_by=None, limit=15):
     return result
 
 
-def ltv(storage, game_id, start, end, filters, group_by=None, days=None, limit=15):
+def ltv(storage, game_id, start, end, filters, group_by=None, days=None, limit=15, *, loader=_load):
     """Cumulative ad revenue per player by day since first open, by install source."""
     group_by = _choice(group_by, GROUPS, "media_source", "group_by")
     days = sorted({int(day) for day in days or LTV_DAYS})
     if not days or days[0] < 0 or days[-1] > MAX_LTV_DAY:
         raise ValueError(f"days are whole numbers from 0 to {MAX_LTV_DAY}.")
-    data = _load(storage, game_id, start, end, filters)
+    data = loader(storage, game_id, start, end, filters)
     if "players" not in data:
         return data
     players, last_day = data["players"], data["last_day"]

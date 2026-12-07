@@ -662,6 +662,10 @@ def _leaving_on_ads(connection, source, start, end, filters):
            FROM app_events WHERE state='Launch' AND exit_ad IS NOT NULL
                  AND exit_ad NOT IN ('None', '') GROUP BY 1, 2 ORDER BY launches DESC, reason"""
     ).fetchall()
+    return leaving_answer(backgrounds, away, launches, on_ad, total)
+
+
+def leaving_answer(backgrounds, away, launches, on_ad, total, away_stats=None):
     formats = {}
     for row in on_ad:
         entry = formats.setdefault(row["format"], {"launches": 0, "previous_exit_reasons": {}})
@@ -680,9 +684,15 @@ def _leaving_on_ads(connection, source, start, end, filters):
             },
         },
         "coming_back_from_an_ad": {
-            "events": len(away),
-            "median_away_seconds": round(median(away), 1) if away else None,
-            "p90_away_seconds": round(_percentile(away, 0.9), 1) if away else None,
+            **(
+                away_stats
+                if away_stats is not None
+                else {
+                    "events": len(away),
+                    "median_away_seconds": round(median(away), 1) if away else None,
+                    "p90_away_seconds": round(_percentile(away, 0.9), 1) if away else None,
+                }
+            ),
         },
         "launches_after_an_ad_on_screen": {
             "launches": launches,
@@ -749,6 +759,10 @@ def _first_day_retention(connection, source, start, end, filters):
     last_day = connection.execute(f"SELECT substr({newest}, 1, 10) FROM {table}").fetchone()[0]
     for item in cohort:
         item["ads"] = shown.get(item["pid"], 0)
+    return impact_retention_answer(cohort, days, last_day)
+
+
+def impact_retention_answer(cohort, days, last_day):
     buckets = []
     for label, low, high in EXPOSURE_BUCKETS:
         members = [
@@ -788,6 +802,10 @@ def impact(storage, game_id, start, end, filters):
         source = insights.read_source(storage, connection)
         leaving = _leaving_on_ads(connection, source, start, end, filters)
         retention = _first_day_retention(connection, source, start, end, filters)
+    return impact_answer(leaving, retention)
+
+
+def impact_answer(leaving, retention):
     if not leaving["available"] and not retention["available"]:
         if retention.get("history_from"):
             return retention

@@ -632,7 +632,6 @@ def values_answer(storage, game, found):
     """player_values from {pid: {campaign, cday, earned}} (shared with ch/pages/players_chips)."""
     from . import costs
 
-
     days = sorted({item["cday"] for item in found.values() if item["cday"]})
     spend, bought = {}, {}
     if days and storage.settings.cost_api_url:

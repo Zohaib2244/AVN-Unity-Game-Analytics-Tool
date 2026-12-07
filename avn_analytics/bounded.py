@@ -182,11 +182,23 @@ def _hint(days):
     )
 
 
-def answer(settings, name, args, defaults, call, *, history_bounds=None):
+def answer(settings, name, args, defaults, call, *, history_bounds=None, clickhouse=None):
     """Run `call(arguments)` for a tier 3 tool; returns its result or an unavailable answer.
 
     `call` is the tool handler with the arguments it should use. HTTP errors that are not about
     size or time (a bad argument) pass through unchanged."""
+    if clickhouse is not None:
+        from .ch import QueryStopped
+
+        try:
+            return call(args)
+        except QueryStopped as error:
+            return unavailable(
+                f"ClickHouse stopped this read ({error.reason}).",
+                "Narrow the date range or add a version, country or platform filter, "
+                "then ask again.",
+                outcome="timeout" if error.reason in ("timeout", "cancelled") else "too_many",
+            )
     if name not in TOOLS:
         return call(args)
     cut = None

@@ -112,6 +112,10 @@ def _flow(connection, currency, state):
            GROUP BY detail ORDER BY amount DESC, detail LIMIT 5""",
         (currency, state),
     ).fetchall()
+    return flow_answer(total, sources, details)
+
+
+def flow_answer(total, sources, details):
     amount = total["amount"]
     return {
         "amount": _money(amount),
@@ -192,6 +196,10 @@ def _currencies(connection, source, start, end, filters, band):
                 "median_balance_by_level_band": _bands(connection, name, band),
             }
         )
+    return currencies_answer(currencies, band)
+
+
+def currencies_answer(currencies, band):
     return {
         "available": True,
         "view": "currency",
@@ -266,6 +274,10 @@ def _powerups(storage, connection, source, start, end, filters):
             "FROM powerups GROUP BY 1"
         )
     }
+    return powerups_answer(rows, breakdown, players)
+
+
+def powerups_answer(rows, breakdown, players):
     found = defaultdict(lambda: {"obtained": None, "used": None})
     for row in rows:
         found[row["powerup"]][row["state"].lower()] = row
@@ -324,6 +336,10 @@ def _with_and_without(storage, connection, source, start, end, filters):
            FROM level_results WHERE state IN ('Completed', 'Failed') AND used IS NOT NULL
            GROUP BY 1"""
     ).fetchall()
+    return completion_answer(rows)
+
+
+def completion_answer(rows):
     if not rows:
         return {
             "available": False,
@@ -372,6 +388,10 @@ def economy(storage, game_id, start, end, filters, view=None, band=None):
             return _currencies(connection, source, start, end, filters, band)
         powerups = _powerups(storage, connection, source, start, end, filters)
         completion = _with_and_without(storage, connection, source, start, end, filters)
+    return economy_answer(powerups, completion)
+
+
+def economy_answer(powerups, completion):
     if not powerups["available"] and not completion["available"]:
         return _absent("power-up events", "POWERUP_ANALYSIS or POWERUPS_USED on level results")
     return {
@@ -413,6 +433,10 @@ def _tutorials(connection, source, start, end, filters):
             (MAX_ROWS,),
         )
     )
+    return tutorials_answer(rows, seconds)
+
+
+def tutorials_answer(rows, seconds):
     return {
         "available": True,
         "means": (
@@ -460,6 +484,10 @@ def _first_session(connection, source, start, end, filters):
             GROUP BY first_cohort.pid""",
         [LEVEL_EVENT],
     ).fetchall()
+    return first_session_answer(cohort, rows)
+
+
+def first_session_answer(cohort, rows):
     levels = [row["level"] for row in rows if row["level"] is not None]
     seconds = [round(row["seconds"], 1) for row in rows if row["seconds"] is not None]
     return {
@@ -490,6 +518,10 @@ def onboarding(storage, game_id, start, end, filters):
         source = insights.read_source(storage, connection)
         tutorials = _tutorials(connection, source, start, end, filters)
         first = _first_session(connection, source, start, end, filters)
+    return onboarding_answer(tutorials, first)
+
+
+def onboarding_answer(tutorials, first):
     if not tutorials["available"] and not first["available"]:
         return _absent("tutorial events or first opens", "TUTORIAL_ANALYSIS or first_open")
     return {"available": True, "tutorials": tutorials, "first_session": first}
@@ -538,6 +570,10 @@ def _screens(connection, source, start, end, filters, limit, active):
             "ORDER BY 3 DESC, 2"
         )
     )
+    return screens_answer(rows, seconds, closed, actions, active)
+
+
+def screens_answer(rows, seconds, closed, actions, active):
     result = []
     for row in rows:
         name = row["screen"]
@@ -622,6 +658,10 @@ def _purchases(storage, connection, source, start, end, filters, limit):
         "SELECT coalesce(sum(events) FILTER (WHERE state='Clicked'), 0),"
         " coalesce(sum(events) FILTER (WHERE state='Purchased'), 0) FROM iap"
     ).fetchone()
+    return purchases_answer(rows, money, totals, reasons, counts)
+
+
+def purchases_answer(rows, money, totals, reasons, counts):
     result = {
         "available": True,
         "products": [
@@ -667,6 +707,10 @@ def store(storage, game_id, start, end, filters, limit=15):
         active = connection.execute(f"SELECT count(DISTINCT player) FROM {table}").fetchone()[0]
         screens = _screens(connection, source, start, end, filters, limit, active)
         purchases = _purchases(storage, connection, source, start, end, filters, limit)
+    return store_answer(screens, purchases, active)
+
+
+def store_answer(screens, purchases, active):
     if not screens["available"] and not purchases["available"]:
         return _absent("screen or purchase events", "SCREEN_ANALYSIS or IAP_ANALYSIS")
     return {

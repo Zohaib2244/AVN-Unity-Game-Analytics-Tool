@@ -173,7 +173,8 @@ class McpServer:
 
     def _run_tool(self, key, name, arguments):
         readbudget.name(f"mcp {name}")
-        readbudget.check()
+        if self.nutbot._ch_reader() is None:
+            readbudget.check()
         if not self._within_rate(key["id"]):
             return "Too many calls this minute. Wait a little and try again.", True
         self.keys.used(key["id"])
@@ -198,7 +199,8 @@ class McpServer:
             defaults=self.nutbot._defaults({}),
         )
         result = self.nutbot._answer_tool(run, name, {**arguments, "game_id": game_id})
-        readbudget.check()
+        if self.nutbot._ch_reader() is None:
+            readbudget.check()
         return result
 
     def _list_games(self, games):

@@ -176,7 +176,19 @@ def _rows(players, group_by, state, cost_rows, last_day):
     return rows
 
 
-def report(storage, game_id, start, end, filters, start_day, end_day, group_by=None, limit=25, *, loader=acquisition._load):
+def report(
+    storage,
+    game_id,
+    start,
+    end,
+    filters,
+    start_day,
+    end_day,
+    group_by=None,
+    limit=25,
+    *,
+    loader=acquisition._load,
+):
     """Install sources with installs, retention, value per install by day, cost and return.
     Media-source rows carry their campaigns; campaign rows say their media source."""
     group_by = group_by or "campaign"
@@ -238,7 +250,19 @@ def _picked(player, source, campaign):
     return campaign == ALL_PAID or _label(player, "campaign") == campaign
 
 
-def cohorts(storage, game_id, start, end, filters, start_day, end_day, campaign=None, source=None, *, loader=acquisition._load):
+def cohorts(
+    storage,
+    game_id,
+    start,
+    end,
+    filters,
+    start_day,
+    end_day,
+    campaign=None,
+    source=None,
+    *,
+    loader=acquisition._load,
+):
     """Install-day cohorts of one campaign, one media source or every paid install: cost,
     installs both ways, cost per install and the return by day since install; plus revenue and
     cost by calendar day. `campaign` is a campaign name or "All paid" (the whole `source` when one

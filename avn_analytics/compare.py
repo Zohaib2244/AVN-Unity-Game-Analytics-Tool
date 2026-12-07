@@ -44,6 +44,11 @@ def _one(storage, game_id, start, end, filters, version):
     exits = stability.stability(storage, game_id, start, end, narrowed)
     completed = _count(storage, game_id, start, end, narrowed, "Completed") or 0
     failed = _count(storage, game_id, start, end, narrowed, "Failed") or 0
+    seconds = _count(storage, game_id, start, end, narrowed, "Completed", "median", "SECONDS")
+    return one_answer(overview, retention, money, loading, exits, completed, failed, seconds)
+
+
+def one_answer(overview, retention, money, loading, exits, completed, failed, seconds):
     available = lambda data: data if data.get("available") else {}  # noqa: E731
     return {
         "players": overview["players"],
@@ -55,9 +60,7 @@ def _one(storage, game_id, start, end, filters, version):
         "level_completion_rate": round(completed / (completed + failed), 4)
         if completed + failed
         else None,
-        "median_seconds_to_complete_a_level": _count(
-            storage, game_id, start, end, narrowed, "Completed", "median", "SECONDS"
-        ),
+        "median_seconds_to_complete_a_level": seconds,
         "ad_revenue_per_active_player": _path(available(money), "revenue_per_active_player"),
         "arpdau": _path(available(money), "arpdau"),
         "ads_load_success_rate": _path(available(loading), "total", "load_success_rate"),
@@ -66,14 +69,14 @@ def _one(storage, game_id, start, end, filters, version):
     }
 
 
-def versions(storage, game_id, start, end, filters, first, second):
+def versions(storage, game_id, start, end, filters, first, second, *, one_read=_one):
     first, second = str(first or "").strip(), str(second or "").strip()
     if not first or not second or first == second:
         raise ValueError("Give two different app versions, for example 0.0.8 and 0.0.9.")
     storage.get_game(game_id)
     try:
-        one = _one(storage, game_id, start, end, filters, first)
-        two = _one(storage, game_id, start, end, filters, second)
+        one = one_read(storage, game_id, start, end, filters, first)
+        two = one_read(storage, game_id, start, end, filters, second)
     except HTTPException as error:
         raise ValueError(str(error.detail)) from error
     rows = []

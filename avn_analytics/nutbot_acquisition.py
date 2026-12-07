@@ -49,7 +49,8 @@ class AcquisitionTools(SegmentedTools):
 
     def tool_get_acquisition(self, run, game_id, args):
         start, end = self._range(run, args)
-        return acquisition.acquisition(
+        return self._read(
+            acquisition.acquisition,
             self.storage,
             game_id,
             start,
@@ -61,7 +62,8 @@ class AcquisitionTools(SegmentedTools):
 
     def tool_get_ltv(self, run, game_id, args):
         start, end = self._range(run, args)
-        return acquisition.ltv(
+        return self._read(
+            acquisition.ltv,
             self.storage,
             game_id,
             start,
