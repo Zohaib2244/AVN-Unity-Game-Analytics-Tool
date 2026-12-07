@@ -126,6 +126,29 @@ def at_risk(clickhouse, storage, game_id, which="any", limit=100, everything=Fal
     return churn_risk.answer(as_of, totals, listing, which, limit, everything, early)
 
 
+def members(clickhouse, storage, game_id, which="any"):
+    """churn_risk.members: the ids of the players at risk, in player order."""
+    if which not in churn_risk.CHOICES:
+        raise ValueError(f"State is one of: {', '.join(churn_risk.CHOICES)}.")
+    b = Binder()
+    scope = Scope(b, game_id, None, None, churn_risk.EXCLUDED)
+    (last,) = clickhouse.read(
+        f"SELECT maxOrNull({_day()}) FROM {scope.from_sql} WHERE {scope.where}", b.values
+    ).result_rows[0]
+    if last is None:
+        return []
+    b = Binder()
+    wanted = churn_risk.STATES if which == "any" else (which,)
+    return [
+        row[0]
+        for row in clickhouse.read(
+            f"SELECT pid FROM ({_players(b, game_id, last)}) WHERE state IN {b.texts(wanted)}"
+            " ORDER BY pid",
+            b.values,
+        ).result_rows
+    ]
+
+
 def _last_day(clickhouse, game_id):
     """The UTC day of the latest client time of any event (churn_risk._last_day)."""
     b = Binder()

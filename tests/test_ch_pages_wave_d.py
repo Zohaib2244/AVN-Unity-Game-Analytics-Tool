@@ -108,6 +108,49 @@ def test_chips(ch_games, game):
         _same(player_chips.resolved(s, gid, [chip]), ch_chips.resolved(ch, s, gid, [chip]))
 
 
+def test_cost_chips(ch_games, monkeypatch):
+    """Cost, paid-back and churn chips with cost rows for every campaign: the same players, the
+    same group counts and the same listed values."""
+    from dataclasses import replace
+
+    from avn_analytics import acquisition, costs
+
+    s, gid, ch = ch_games.storage, ch_games.sdk, ch_games.clickhouse
+    data = acquisition._load(s, gid, "1900-01-01T00:00:00Z", "2299-12-31T00:00:00Z", {})
+    keys = sorted(
+        {(p["media_source"], p["campaign"], p["cday"]) for p in data["players"] if p["campaign"]},
+        key=str,
+    )
+    assert keys
+    cost_rows = [
+        {"network": source, "campaign": campaign, "day": day, "cost": 3.5 + i, "installs": 2}
+        for i, (source, campaign, day) in enumerate(keys)
+    ]
+    monkeypatch.setattr(s, "settings", replace(s.settings, cost_api_url="https://cost.invalid"))
+    monkeypatch.setattr(costs, "ensure", lambda *a, **k: {"state": "ok"})
+    monkeypatch.setattr(costs, "rows", lambda *a, **k: cost_rows)
+    chips = (
+        {"kind": "cost", "min": 0},
+        {"kind": "cost", "min": 4, "max": 6},
+        {"kind": "paid_back", "min": 1},
+        {"kind": "churn_risk", "value": "any"},
+        {"kind": "churn_risk", "value": "gone"},
+    )
+    for chip in chips:
+        expected = player_chips.resolved(s, gid, [chip])
+        _same(expected, ch_chips.resolved(ch, s, gid, [chip]))
+    assert player_chips.resolved(s, gid, [chips[0]])[0]["players"]
+    items = [{"id": f"g{i}", "definition": {"chips": [chip]}} for i, chip in enumerate(chips)]
+    _same(
+        player_chips.counts(s, gid, *MONTH, None, items),
+        ch_chips.counts(ch, s, gid, *MONTH, None, items),
+    )
+    ids = sorted({p["pid"] for p in data["players"]})[:40]
+    _same(player_chips.player_values(s, gid, ids), ch_chips.player_values(ch, s, gid, ids))
+    chosen = {"player_group": [chips[0]]}
+    _same(player_chips.apply_filters(s, gid, chosen), ch_chips.apply_filters(ch, s, gid, chosen))
+
+
 def test_setup_routes(ch_games, apps):
     for gid in (ch_games.sdk, ch_games.parity):
         for suffix in ("dictionary/discovery", "dictionary", "standard"):

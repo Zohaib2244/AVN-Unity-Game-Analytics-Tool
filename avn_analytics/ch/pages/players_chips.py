@@ -11,7 +11,7 @@ player_chips.resolve_costs turns them into player lists first, as on the SQLite 
 
 from functools import partial
 
-from ... import player_chips, segments
+from ... import player_chips
 from ..filters import IDENTIFIED, Binder, Scope, segment_sql
 from ..players import summary, summary_sql
 from . import acquisition, churn, exact, rows
@@ -95,52 +95,23 @@ def player_values(clickhouse, storage, game_id, players):
 
 
 def resolved(clickhouse, storage, game_id, chips):
-    """Resolve cost and churn chips using ClickHouse event reads and the cost records."""
-    found = player_chips.conditions(chips)
-    value = None
-    result = []
-    for item in found:
-        if "churn" in item:
-            b = Binder()
-            scope = Scope(b, game_id, None, None, churn.churn_risk.EXCLUDED)
-            last = clickhouse.read(
-                f"SELECT maxOrNull({churn._day()}) FROM {scope.from_sql} WHERE {scope.where}",
-                b.values,
-            ).result_rows[0][0]
-            b = Binder()
-            wanted = churn.churn_risk.STATES if item["churn"] == "any" else (item["churn"],)
-            ids = (
-                []
-                if last is None
-                else [
-                    row[0]
-                    for row in clickhouse.read(
-                        f"SELECT pid FROM ({churn._players(b, game_id, last)}) "
-                        f"WHERE state IN {b.texts(wanted)}",
-                        b.values,
-                    ).result_rows
-                ]
-            )
-            result.append({"players": ids})
-        elif "cost" in item:
-            if value is None:
-                value = player_chips._cost_values(
-                    storage, game_id, loader=partial(acquisition.load, exact(clickhouse))
-                )
-            low, high = segments.money(item["min"]), segments.money(item["max"])
-            result.append(
-                {
-                    "players": [
-                        pid
-                        for pid, numbers in value.items()
-                        if (low is None or numbers[item["cost"]] >= low)
-                        and (high is None or numbers[item["cost"]] <= high)
-                    ]
-                }
-            )
-        else:
-            result.append(item)
-    return result
+    """player_chips.resolved: cost and churn chips resolved from ClickHouse event reads (and the
+    cost records), as player lists."""
+    clickhouse = exact(clickhouse)
+    return player_chips.resolve_costs(
+        storage,
+        game_id,
+        player_chips.conditions(chips),
+        members=partial(churn.members, clickhouse, storage, game_id),
+        cost_values=lambda: storage.scans.get(
+            storage,
+            game_id,
+            ("ch-player-cost-values",),
+            lambda: player_chips._cost_values(
+                storage, game_id, loader=partial(acquisition.load, clickhouse)
+            ),
+        ),
+    )
 
 
 def apply_filters(clickhouse, storage, game_id, filters):
