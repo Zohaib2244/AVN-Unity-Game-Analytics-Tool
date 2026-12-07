@@ -185,6 +185,36 @@ def test_player_groups(ch_games, kind):
     assert not differences(expected, actual)
 
 
+@pytest.mark.parametrize("game", ["parity", "sdk"])
+def test_find_players_values(ch_games, game, monkeypatch):
+    """Money sorts and value columns: the same players and values from both stores, and the
+    same cap on how many players a money sort ranks."""
+    from avn_analytics import bounded
+
+    event, param = ("LEVEL_ANALYSIS", "STATE") if game == "sdk" else ("level_start", "level")
+    metrics = [
+        {"event": event, "agg": agg, "of": param}
+        for agg in ("value_last", "value_first", "value_common")
+    ]
+    gid = getattr(ch_games, game)
+    asked = [
+        *({"sort": sort, "limit": 10} for sort in bounded.VALUE_SORTS),
+        {"metrics": metrics, "sort": "metric2"},
+        {"metrics": metrics, "sort": "metric0", "order": "asc"},
+    ]
+    for args in asked:
+        answers = [
+            _bot(ch_games, mode)._answer_tool(_run(gid), "find_players", args)
+            for mode in ("sqlite", "clickhouse")
+        ]
+        assert not answers[0][1] and answers[0] == answers[1], args
+    monkeypatch.setattr(bounded, "MAX_VALUE_SORT_PLAYERS", 1)
+    text, error = _bot(ch_games, "clickhouse")._answer_tool(
+        _run(gid), "find_players", {"sort": "earned"}
+    )
+    assert not error and '"available": false' in text
+
+
 def test_questions_from_clickhouse(ch_games, tmp_path):
     """The script's raw-event questions run through ClickHouse tool dispatch, without allowance."""
     import importlib.util

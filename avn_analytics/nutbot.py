@@ -1023,8 +1023,8 @@ Analysis guide
         limit = min(int(args.get("limit") or 15), 25)
         parsed = player_rules(args.get("conditions"), args.get("metrics"))
         sort = str(args.get("sort") or "last_seen")
-        if sort in bounded.VALUE_SORTS and self._ch_reader() is None:
-            # These sorts read every matching player's history one by one: count them first.
+        if sort in bounded.VALUE_SORTS:
+            # These sorts work out every matching player's value before ranking: count them first.
             matching = self._read(
                 insights.players,
                 self.storage,
