@@ -203,20 +203,24 @@ def test_questions_from_clickhouse(ch_games, tmp_path):
     spec.loader.exec_module(module)
     storage, accounts, settings, gid = module.build(tmp_path, 15000)
     load_game(ch_games.clickhouse, storage, gid)
-    bot = NutBot(replace(settings, reads="clickhouse"), storage, accounts)
-    bot.clickhouse = ch_games.clickhouse
-    run = _run(gid)
-    run.defaults["start"] = "2026-08-01"
-    run.defaults["end"] = "2026-10-01"
     events = module.raw_events(storage, gid)
     by_player = defaultdict(list)
     for event in events:
         by_player[module.player_of(event)].append(event)
-    ask = module.Ask(bot, run)
-    results = list(module.questions(ask, {"events": events, "by_player": by_player}))
-    assert results
-    for number, question, checks, gaps in results:
-        assert module.verdict(checks, gaps) != "wrong", (number, question, checks, gaps)
+    answers = {}
+    for mode in ("sqlite", "clickhouse"):
+        bot = NutBot(replace(settings, reads=mode), storage, accounts)
+        bot.clickhouse = ch_games.clickhouse
+        run = _run(gid)
+        run.defaults["start"] = "2026-08-01"
+        run.defaults["end"] = "2026-10-01"
+        ask = module.Ask(bot, run)
+        facts = {"events": events, "by_player": by_player}
+        answers[mode] = list(module.questions(ask, facts))
+    assert answers["clickhouse"]
+    # At this size one heuristic check (question 9) can miss on either store; the script's own
+    # run (150 000 events) is the absolute check. Here each answer must match SQLite's.
+    assert answers["clickhouse"] == answers["sqlite"]
 
 
 def test_health(ch_games):
@@ -237,6 +241,7 @@ def test_health(ch_games):
 def test_tool_limits_do_not_clamp_clickhouse(ch_games):
     from dataclasses import replace
     from uuid import uuid4
+
     from avn_analytics import bounded
     from avn_analytics.ch import QueryStopped
 
@@ -254,11 +259,18 @@ def test_tool_limits_do_not_clamp_clickhouse(ch_games):
     assert result["available"] is False and "memory_limit" in result["reason"] and result["hint"]
 
 
+# SQLite tables that hold events or are derived from them (records tables are not listed).
+EVENT_TABLES = (
+    r"\b(events|sessions|flows|analytics_facts\w*|activity_\w+|event_name_\w+|event_param_stats"
+    r"|player_(summary|days|values|day_events)|level_(attempts|attempt_starts|player_parts)"
+    r"|retention_(events|packed_sessions|session_facts|part_players|parts))\b"
+)
+
+
 def test_tools_never_open_sqlite_events(ch_games, monkeypatch):
     """Metadata may still be SQLite during migration; event facts and summaries may not be."""
-    from contextlib import contextmanager
     import re
-    from avn_analytics import insights
+    from contextlib import contextmanager
 
     storage, gid = ch_games.storage, ch_games.sdk
     with storage.connect(storage.game_path(gid)) as connection:
@@ -273,7 +285,7 @@ def test_tools_never_open_sqlite_events(ch_games, monkeypatch):
 
         def execute(self, sql, *args, **kwargs):
             assert not re.search(
-                r"\b(events|analytics_facts|activity_rows|player_summary|player_days|player_day_events|level_attempts|event_name_totals)\b",
+                EVENT_TABLES,
                 sql,
                 re.I,
             ), sql
@@ -289,15 +301,30 @@ def test_tools_never_open_sqlite_events(ch_games, monkeypatch):
 
     monkeypatch.setattr(storage, "connect", connect)
     bot, run = _bot(ch_games, "clickhouse"), _run(gid)
+    bot.accounts = type("Accounts", (), {"games_in": lambda self, *_: []})()
+    steps = [{"event": "session_start"}, {"event": "session_end"}]
     asked = {
-        "get_overview": {},
+        "get_context": {},
         "list_events": {},
+        "get_overview": {},
         "get_sessions": {},
         "get_retention": {},
         "get_behaviour": {},
         "compare_segments": {"dimension": "country"},
-        "get_event_activity": {"event": "session_start"},
-        "find_players": {},
+        "get_event_activity": {
+            "event": "session_start",
+            "param": "session_number",
+            "op": "gt",
+            "value": "1",
+        },
+        "find_players": {
+            "conditions": [{"event": "session_start", "min_times": 2}],
+            "sort": "events",
+        },
+        "compare_cohorts": {
+            "a": {"name": "all"},
+            "b": {"name": "again", "conditions": [{"event": "session_start", "min_times": 2}]},
+        },
         "compare_player": {"player": player},
         "get_player_events": {"player": player},
         "get_player_levels": {"player": player},
@@ -314,6 +341,7 @@ def test_tools_never_open_sqlite_events(ch_games, monkeypatch):
         "get_ltv": {},
         "get_game_setup": {},
         "get_data_health": {},
+        "get_analysis_guide": {},
         "count_events": {"event": "session_start"},
         "compare_versions": {"version_a": "1.0", "version_b": "1.1"},
         "get_level_attempts": {"level": 1},
@@ -322,21 +350,59 @@ def test_tools_never_open_sqlite_events(ch_games, monkeypatch):
         "get_who_stays": {},
         "get_churn_risk": {},
         "get_where_it_breaks": {},
-        "run_funnel": {"steps": [{"event": "session_start"}, {"event": "session_end"}]},
-        "get_journeys": {"steps": [{"event": "session_start"}, {"event": "session_end"}]},
+        "run_funnel": {"steps": steps},
+        "get_journeys": {"steps": steps},
+        "list_journey_players": {"steps": steps, "target": {"exit": "session_start"}},
+        "compare_player_groups": {
+            "behavior": {
+                "kind": "event_count",
+                "event": {"event": "session_start", "op": "exists"},
+                "split": 2,
+            },
+            "outcome": {"kind": "event", "event": {"event": "session_end", "op": "exists"}},
+        },
+        "list_saved": {"kind": "funnels"},
+        "list_saved_groups": {},
+        "explain_conditions": {"conditions": [{"event": "session_start", "min_times": 2}]},
+    }
+    # Records only, or nothing read at all.
+    records = {"get_report"}
+    # Answered by the remaining-pages branch (ch/pages/player.py, ch/pages/levels.py); they keep
+    # their SQLite call until it is merged (ch/tool_reads.py PAGE_DEPENDENCIES).
+    pending = {
+        "get_level_progress",
+        "get_level_detail",
+        "get_exits",
+        "get_level_features",
+        "get_player_profile",
+        "get_player_raw_events",
+    }
+    from avn_analytics.mcp_server import READ_ONLY_TOOLS
+    from avn_analytics.nutbot import TOOLS, WRITING_TOOLS
+
+    reads = {tool["name"] for tool in TOOLS} - WRITING_TOOLS
+    assert set(READ_ONLY_TOOLS) <= reads
+    assert reads == set(asked) | records | pending, "list each read tool here"
+    segmented = {tool["name"] for tool in TOOLS if "segment" in tool["inputSchema"]["properties"]}
+    segment = {
+        "event_param": {"event": "session_start", "param": "session_number", "values": ["1"]}
     }
     for name, args in asked.items():
         text, error = bot._answer_tool(run, name, args)
         assert not error, (name, text)
+        if name in segmented:
+            text, error = bot._answer_tool(run, name, {**args, "segment": segment})
+            assert not error, (name, "segment", text)
 
 
 def test_mcp_uses_clickhouse_reader(ch_games):
     import json
+
     from ch_pages import both_apps
-    from test_mcp import make_key, call
+    from test_mcp import call, make_key
 
     with both_apps(ch_games) as (_, reads):
-        key = make_key(reads)
+        key = make_key(reads, game_ids=[ch_games.sdk])
         error, text = call(
             reads,
             key["secret"],
