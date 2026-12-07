@@ -48,7 +48,12 @@ def test_migrations_run_in_order_and_retry_after_failure(clickhouse, tmp_path, m
     )
     migrate(clickhouse.writer)
     assert clickhouse.read(sql).result_rows == [(990,), (991,), (992,)]
-    assert clickhouse.read("SELECT * FROM migration_test").column_names == ("id", "value", "flag")
+    columns = clickhouse.read(
+        """SELECT name FROM system.columns
+        WHERE database = currentDatabase() AND table = 'migration_test'
+        ORDER BY position"""
+    ).result_rows
+    assert columns == [("id",), ("value",), ("flag",)]
 
 
 def test_startup_migrates_empty_database(clickhouse_settings):
