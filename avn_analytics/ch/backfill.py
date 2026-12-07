@@ -157,25 +157,58 @@ def _sqlite_totals(
     return {day: tuple(values) for day, *values in totals}
 
 
+_ID_SLICES = 16
+
+
 def _clickhouse_totals(clickhouse: ClickHouse, game_id: str, cutoff: str | None = None):
-    totals = clickhouse.read(
-        r"""
-        WITH toString(toDate32(client_time)) AS day,
-             trimBoth(params[{param:String}]) AS value,
-             toFloat64OrZero(value) AS amount
-        SELECT if(GROUPING(day) = 1, 'ALL', day) AS utc_day,
-               count(), uniqExactIf(player, player != ''), uniqExact(event_id),
-               min(toUnixTimestamp64Micro(client_time)), max(toUnixTimestamp64Micro(client_time)),
-               sumKahanIf(amount, isFinite(amount) AND
-                   match(value, '^[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$'))
-        FROM events FINAL WHERE game_id = {game:UUID}
-          AND ({cutoff:Nullable(String)} IS NULL
-               OR server_time <= parseDateTime64BestEffort({cutoff:Nullable(String)}, 6, 'UTC'))
-        GROUP BY GROUPING SETS ((day), ())
-        """,
-        {"game": game_id, "param": _SUM_PARAM, "cutoff": cutoff},
+    """Exact totals per UTC day and for the whole game, holding at most one day's (or one
+    slice of the game's) distinct IDs at a time. One query over every day of a big game
+    went past the per-query memory cap (6.4M distinct event IDs)."""
+    where = r"""
+        game_id = {game:UUID}
+        AND ({cutoff:Nullable(String)} IS NULL
+             OR server_time <= parseDateTime64BestEffort({cutoff:Nullable(String)}, 6, 'UTC'))
+    """
+    base = {"game": game_id, "cutoff": cutoff}
+    days = clickhouse.read(
+        f"SELECT DISTINCT toString(toDate32(client_time)) FROM events WHERE {where}", base
     ).result_rows
-    return {day: tuple(values) for day, *values in totals}
+    totals = {}
+    for (day,) in sorted(days):
+        (row,) = clickhouse.read(
+            rf"""
+            WITH trimBoth(params[{{param:String}}]) AS value, toFloat64OrZero(value) AS amount
+            SELECT count(), uniqExactIf(player, player != ''), uniqExact(event_id),
+                   min(toUnixTimestamp64Micro(client_time)),
+                   max(toUnixTimestamp64Micro(client_time)),
+                   sumKahanIf(amount, isFinite(amount) AND
+                       match(value, '^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$'))
+            FROM events FINAL WHERE {where} AND toString(toDate32(client_time)) = {{day:String}}
+            """,
+            {**base, "param": _SUM_PARAM, "day": day},
+        ).result_rows
+        totals[day] = tuple(row)
+    if not totals:
+        return totals
+    players = ids = 0
+    for part in range(_ID_SLICES):
+        (row,) = clickhouse.read(
+            f"""
+            WITH {{part:UInt8}} AS part, {_ID_SLICES} AS slices
+            SELECT uniqExactIf(player, player != '' AND cityHash64(player) % slices = part),
+                   uniqExactIf(event_id, cityHash64(event_id) % slices = part)
+            FROM events FINAL WHERE {where}
+            """,
+            {**base, "part": part},
+        ).result_rows
+        players += row[0]
+        ids += row[1]
+    rows = totals.values()
+    totals[_ALL] = (
+        sum(r[0] for r in rows), players, ids,
+        min(r[3] for r in rows), max(r[4] for r in rows), math.fsum(r[5] for r in rows),
+    )  # fmt: skip
+    return totals
 
 
 def verify_game(clickhouse: ClickHouse, game_id: str, path: Path, *, pause_ms: int = 0) -> bool:

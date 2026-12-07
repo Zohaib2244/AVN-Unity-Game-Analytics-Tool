@@ -168,3 +168,25 @@ def test_verify_ignores_events_received_while_it_runs(clickhouse, clickhouse_set
 
     monkeypatch.setattr(backfill, "_clickhouse_totals", late_arrivals)
     assert backfill.verify_game(clickhouse, game_id, path)
+
+
+def test_verify_never_counts_every_event_id_in_one_query(
+    clickhouse, clickhouse_settings, monkeypatch
+):
+    # One query over a whole 6.4M-event game went past the per-query memory cap on the server.
+    storage, game_id, path = _game(clickhouse_settings)
+    for country, batch in generate(400, days=3):
+        storage.ingest(game_id, Batch.model_validate(batch), country=country)
+    backfill.copy_game(clickhouse, game_id, path)
+    queries = []
+    real = clickhouse.read
+
+    def spy(sql, *args, **kwargs):
+        queries.append(sql)
+        return real(sql, *args, **kwargs)
+
+    monkeypatch.setattr(clickhouse, "read", spy)
+    assert backfill.verify_game(clickhouse, game_id, path)
+    distinct = [sql for sql in queries if "uniqExact" in sql]
+    assert len(distinct) > 3
+    assert all("{day:String}" in sql or "% slices = part" in sql for sql in distinct)
