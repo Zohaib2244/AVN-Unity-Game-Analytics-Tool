@@ -5,7 +5,7 @@ import logging
 import signal
 import sqlite3
 import zlib
-from contextlib import aclosing, asynccontextmanager
+from contextlib import ExitStack, aclosing, asynccontextmanager
 from datetime import UTC, date, datetime, timedelta, timezone
 from threading import BoundedSemaphore
 from typing import Annotated, Literal
@@ -64,6 +64,7 @@ from . import (
     usage,
 )
 from .auth import AccessVerifier, Accounts, Principal
+from .ch.ingest import EventIngest
 from .config import Settings
 from .exports import build_export, period_bounds
 from .mcp_keys import McpKeys
@@ -230,8 +231,11 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     @asynccontextmanager
     async def lifespan(app):
-        with ch.connect(settings) as clickhouse:
-            app.state.clickhouse = clickhouse
+        with ExitStack() as connections:
+            app.state.clickhouse = None
+            if admin or settings.events_store == "sqlite":
+                app.state.clickhouse = connections.enter_context(ch.connect(settings))
+            app.state.event_ingest = EventIngest(storage, connections)
             storage.initialize()
             accounts.initialize()
             if admin:
@@ -335,7 +339,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
         delivery = delivery_path(headers.get("x-avn-delivery"))
         try:
-            storage.record_rejected(game_id, text("platform"), text("app_version"), delivery)
+            app.state.event_ingest.record_rejected(
+                game_id, text("platform"), text("app_version"), delivery
+            )
         except sqlite3.Error as error:
             logger.warning("Could not count a rejected batch: %s", error)
 
@@ -381,7 +387,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             cf_ipcountry: Annotated[str | None, Header()] = None,
             x_avn_delivery: Annotated[str | None, Header()] = None,
         ):
-            return storage.ingest(
+            return app.state.event_ingest.write(
                 game_id,
                 batch,
                 country=normalize_country(cf_ipcountry),

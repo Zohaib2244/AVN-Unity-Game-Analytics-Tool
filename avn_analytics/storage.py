@@ -60,6 +60,17 @@ def full_event(row):
     return whole
 
 
+def received_event(event, server_ts, country, delivery):
+    """Build the stored envelope once for both event stores."""
+    envelope = event.model_dump(mode="json")
+    envelope["client_ts"] = timestamp(event.client_ts)
+    envelope["server_ts"] = server_ts
+    envelope["country"] = country
+    if delivery:
+        envelope["delivery"] = delivery
+    return envelope
+
+
 class Storage:
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -622,25 +633,19 @@ class Storage:
             )
             return key["game_id"]
 
-    def ingest(self, game_id, batch: Batch, country: str | None = None, delivery=None):
+    def ingest(
+        self, game_id, batch: Batch, country: str | None = None, delivery=None, *, mirror_rows=None
+    ):
         server_ts = timestamp()
         rows = defaultdict(list)  # the app that sent them -> events, to tally each app's own
         for event in batch.resolved:
-            # The event ID, name and both times are columns of the row already: the stored JSON
-            # leaves them out (full_event() puts them back for whoever needs the whole event).
-            payload = event.model_dump(mode="json", exclude=set(ENVELOPE_COLUMNS))
-            client_ts = timestamp(event.client_ts)
-            payload["country"] = country  # set from the request IP by the server, never by clients
-            if delivery:
-                payload["delivery"] = delivery  # how the SDK sent the batch, X-AVN-Delivery
+            envelope = received_event(event, server_ts, country, delivery)
+            # full_event() puts these four columns back for whoever needs the whole envelope.
+            payload = {key: value for key, value in envelope.items() if key not in ENVELOPE_COLUMNS}
             rows[(event.platform or "unknown", event.app_version or "unknown")].append(
                 (
-                    str(event.event_id),
-                    event.name,
-                    client_ts,
-                    server_ts,
-                    # Without the spaces json.dumps puts after "," and ":" (the same JSON,
-                    # about 7% smaller): every byte here is kept for as long as the event.
+                    *(envelope[column] for column in ENVELOPE_COLUMNS),
+                    # Compact JSON saves about 7% on the stored events.
                     json.dumps(payload, ensure_ascii=True, allow_nan=False, separators=(",", ":")),
                 )
             )
@@ -681,6 +686,15 @@ class Storage:
             ):
                 self.map_standard_levels(connection)
                 self._levels_mapped.add(game_id)
+            if mirror_rows is not None:
+                # Reuse the original receipt even when an SDK retry follows a failed mirror write.
+                ids = [str(event.event_id) for event in batch.resolved]
+                placeholders = ",".join("?" for _ in ids)
+                mirror_rows.extend(
+                    connection.execute(
+                        f"SELECT * FROM events WHERE event_id IN ({placeholders})", ids
+                    )
+                )
         return {
             "accepted": accepted,
             "duplicates": len(batch.resolved) - accepted,

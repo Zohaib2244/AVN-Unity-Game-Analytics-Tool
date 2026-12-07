@@ -84,8 +84,8 @@ class ClickHouse:
 
 
 @contextmanager
-def connect(settings: Settings) -> Iterator[ClickHouse | None]:
-    """Open both pooled clients and apply the schema when ClickHouse is configured."""
+def connect(settings: Settings, *, apply_migrations: bool = True) -> Iterator[ClickHouse | None]:
+    """Open both pooled clients and apply the schema unless explicitly skipped."""
     if not settings.clickhouse_url:
         yield None
         return
@@ -111,14 +111,15 @@ def connect(settings: Settings) -> Iterator[ClickHouse | None]:
         "query_retries": 0,
         "send_receive_timeout": max(30, settings.query_seconds + 10),
     }
-    with clickhouse_connect.get_client(
-        **connection,
-        username=settings.clickhouse_user,
-        password=settings.clickhouse_password,
-    ) as bootstrap:
-        bootstrap.command(
-            f"CREATE DATABASE IF NOT EXISTS {quote_identifier(settings.clickhouse_database)}"
-        )
+    if apply_migrations:
+        with clickhouse_connect.get_client(
+            **connection,
+            username=settings.clickhouse_user,
+            password=settings.clickhouse_password,
+        ) as bootstrap:
+            bootstrap.command(
+                f"CREATE DATABASE IF NOT EXISTS {quote_identifier(settings.clickhouse_database)}"
+            )
 
     with ExitStack() as stack:
         writer = stack.enter_context(
@@ -129,7 +130,8 @@ def connect(settings: Settings) -> Iterator[ClickHouse | None]:
                 password=settings.clickhouse_password,
             )
         )
-        migrate(writer)
+        if apply_migrations:
+            migrate(writer)
         reader = stack.enter_context(
             clickhouse_connect.get_client(
                 **connection,
