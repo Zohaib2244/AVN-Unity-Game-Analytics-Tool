@@ -219,7 +219,12 @@ def for_player(storage, game_id, player):
                     ORDER BY client_ts DESC, event_id DESC LIMIT 1""",
                 (player,),
             ).fetchone()
-    model = str(row["model"]).strip() if row and row["model"] is not None else ""
+    return specs(row["model"] if row else None)
+
+
+def specs(model):
+    """The answer for a player's latest device model as sent (None when they sent none)."""
+    model = str(model).strip() if model is not None else ""
     if not model:
         raise DeviceSpecsNotFound("This player has not sent a device model")
     return {"requested_model": model, **lookup(model)}

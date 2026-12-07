@@ -12,16 +12,26 @@ from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
-from ch_pages import both_apps, differences, same_answer
+from ch_pages import AUTH, both_apps, differences, same_answer
 from parity import FILTERS
 from synthetic import ANCHOR
 from test_ch_filters import _segment_filters
-from test_ch_pages_wave_a import CASE_IDS, CASES, MONTH, SEGMENTED, _register
+from test_ch_pages_wave_a import CASE_IDS, CASES, MONTH, SEGMENTED, _device_batches, _register
 
-from avn_analytics import acquisition_report, ad_report, ads, costs, insights
+from avn_analytics import (
+    acquisition_report,
+    ad_report,
+    ads,
+    cleanup,
+    costs,
+    device_specs,
+    insights,
+)
 from avn_analytics.ch.pages import acquisition as ch_acquisition
 from avn_analytics.ch.pages import ads as ch_ads
+from avn_analytics.ch.pages import device_specs as ch_device_specs
 from avn_analytics.ch.pages import retention as ch_retention
+from avn_analytics.ch.pages import versions as ch_versions
 from avn_analytics.models import Batch, EventDefinition, GameCreate, timestamp
 
 
@@ -491,3 +501,69 @@ def test_ads_routes(ch_games, ad_game, apps):
     )
     assert not differences(_failure_settled(sqlite), _failure_settled(reads))
     assert sqlite["available"]
+
+
+# --- Version data, device specs ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("game", ["ads", "sdk", "parity", "mapped"])
+def test_version_data_matches(ch_games, ad_game, mapped, game):
+    storage = ch_games.storage
+    game_id = mapped if game == "mapped" else _ad_game_id(ch_games, ad_game, game)
+    expected = cleanup.versions(storage, game_id)
+    actual = ch_versions.versions(ch_games.clickhouse, storage, game_id)
+    if game == "parity":
+        # The old row with "app_version": 7 (DIFFERENCES.md, "Envelope values that were
+        # numbers"): SQLite read its text '7' here too, so only its place in the order differs.
+        expected["versions"].sort(key=lambda row: row["app_version"])
+    assert not differences(expected, actual)
+    assert expected["versions"]
+
+
+def _players_with_models(storage, game_id):
+    with storage.connect(storage.game_path(game_id)) as connection:
+        return [
+            row[0]
+            for row in connection.execute(
+                "SELECT DISTINCT coalesce(json_extract(payload, '$.user_id'),"
+                " json_extract(payload, '$.device_id')) FROM events ORDER BY 1 LIMIT 25"
+            )
+        ]
+
+
+@pytest.fixture(scope="module")
+def devices(ch_games):
+    """Wave A's device game: models sent as text and as numbers, several session starts."""
+    return _made_game(ch_games, "DeviceSpecs", _device_batches(), country="IN")
+
+
+@pytest.mark.parametrize("game", ["ads", "sdk", "devices"])
+def test_device_specs_match(ch_games, ad_game, devices, monkeypatch, game):
+    monkeypatch.setattr(device_specs, "lookup", lambda model: {"looked_up": model.lower()})
+    storage = ch_games.storage
+    game_id = devices if game == "devices" else _ad_game_id(ch_games, ad_game, game)
+    found = 0
+    for player in [*_players_with_models(storage, game_id), "nobody"]:
+        try:
+            expected = device_specs.for_player(storage, game_id, player)
+        except device_specs.DeviceSpecsNotFound as error:
+            with pytest.raises(device_specs.DeviceSpecsNotFound, match=str(error)):
+                ch_device_specs.for_player(ch_games.clickhouse, storage, game_id, player)
+            continue
+        found += 1
+        assert ch_device_specs.for_player(ch_games.clickhouse, storage, game_id, player) == (
+            expected
+        )
+    assert found or game == "sdk"
+
+
+def test_version_data_and_device_specs_routes(ch_games, ad_game, apps, monkeypatch):
+    monkeypatch.setattr(device_specs, "lookup", lambda model: {"looked_up": model})
+    sqlite, reads = same_answer(apps, f"/v1/games/{ad_game}/versions")
+    assert not differences(sqlite, reads) and sqlite["versions"]
+    player = _players_with_models(ch_games.storage, ad_game)[0]
+    path = f"/v1/games/{ad_game}/insights/device-specs"
+    sqlite, reads = same_answer(apps, path, player=player)
+    assert reads == sqlite
+    for client in apps:
+        assert client.get(path, params={"player": "nobody"}, headers=AUTH).status_code == 404

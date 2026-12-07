@@ -70,10 +70,12 @@ from .ch.ingest import EventIngest
 from .ch.pages import acquisition as ch_acquisition
 from .ch.pages import ads as ch_ads
 from .ch.pages import churn as ch_churn
+from .ch.pages import device_specs as ch_device_specs
 from .ch.pages import performance as ch_performance
 from .ch.pages import retention as ch_retention
 from .ch.pages import sessions as ch_sessions
 from .ch.pages import summary as ch_summary
+from .ch.pages import versions as ch_versions
 from .config import Settings
 from .exports import build_export, period_bounds
 from .mcp_keys import McpKeys
@@ -840,7 +842,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     @admin_api.get("/v1/games/{game_id}/versions")
     def list_versions(game_id: UUID, principal: Current):
-        return cleanup.versions(storage, str(game_id))
+        return ch_or_sqlite(ch_versions.versions, cleanup.versions, str(game_id))()
 
     @admin_api.post("/v1/games/{game_id}/versions/delete", status_code=202)
     def delete_versions(game_id: UUID, body: DeleteVersions, principal: Manager):
@@ -1689,7 +1691,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         player: Annotated[str, Query(min_length=1, max_length=128)],
     ):
         try:
-            return device_specs.for_player(storage, str(game_id), player)
+            return ch_or_sqlite(
+                ch_device_specs.for_player, device_specs.for_player, str(game_id), player
+            )()
         except device_specs.DeviceSpecsNotFound as error:
             raise HTTPException(404, str(error)) from error
         except device_specs.DeviceSpecsUnavailable as error:

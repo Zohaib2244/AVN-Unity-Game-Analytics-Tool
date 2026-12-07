@@ -5,13 +5,16 @@ Each entry holds the keyword arguments of that script's `Page`: `sqlite(storage,
 `end`, `filters` and `offset` (the viewer's time zone). `ranged` False means the page is asked
 once per game, not once per range.
 
+Device specs are left out: they ask a public website about one player's phone, so both sides
+would mostly time that website.
+
 Registered in the script with `PAGES += [Page(**entry) for entry in compare_wave_c.ENTRIES]`.
 """
 
 from datetime import date, timedelta
 
-from ... import acquisition_report, ad_report, ads, insights
-from . import acquisition, retention
+from ... import acquisition_report, ad_report, ads, cleanup, insights
+from . import acquisition, retention, versions
 from . import ads as ch_ads
 
 
@@ -81,4 +84,13 @@ ENTRIES = [
             ("failures", "Ad failures", ad_report.failures, ch_ads.failures, ()),
         )
     ),
+    {
+        "name": "versions",
+        "label": "Version data",
+        "sqlite": lambda storage, case: cleanup.versions(storage, case.game),
+        "clickhouse": lambda clickhouse, storage, case: versions.versions(
+            clickhouse, storage, case.game
+        ),
+        "ranged": False,
+    },
 ]
