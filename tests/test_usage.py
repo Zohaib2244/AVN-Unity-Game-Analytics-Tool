@@ -124,7 +124,7 @@ def test_page_and_mcp_usage_preserve_shape_only(system):
     assert report["totals"] == {"count": 5, "failed": 1, "background": 0}
     assert report["by_game"][0]["game_id"] == game
     assert report["failing"][0]["what"] == "/mcp"
-    assert any(item.get("facts") for item in report["reads_events"])
+    assert all(not item.get("facts") for item in report["reads_events"])
 
 
 def test_nutbot_and_export_are_recorded(system):

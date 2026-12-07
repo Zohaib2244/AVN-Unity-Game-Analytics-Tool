@@ -177,11 +177,12 @@ them to its sorter, which gave either order depending on the query plan.
 - Pinned by: `_serving_settled` and `_failure_settled` in `tests/test_ch_pages_wave_c.py` (both
   answers with ties ordered by value must be equal); every other Ads list is compared as is.
 
-### Parameter values sent as numbers, shown as groups (Ads, Acquisition)
+### Parameter values sent as numbers, shown as groups (Ads, Acquisition, count_events)
 
 As on Performance (above): an ad's FORMAT, PLACEMENT, NETWORK, AD_UNIT, REASON or CREATIVE_ID, and
 an install record's MEDIA_SOURCE, CAMPAIGN, CHANNEL, AD, SITE_ID or AF_STATUS, sent as a JSON
 number is shown as its text (`"3"`); SQLite showed the number `3`. The SDK sends them as text.
+`count_events` parameter grouping likewise returns text keys, including level numbers.
 
 ### No size refusal (Retention)
 
@@ -405,7 +406,8 @@ ClickHouse app-record DateTime64 values use the server's canonical six-digit mic
 A `fetched_at` with zero microseconds may therefore show `.000000` where the former SQLite
 answer omitted the fraction. `test_ch_pages_wave_d` settles only this timestamp precision before
 comparing; the instant and every other value remain exact. Status no longer returns the two
-archive-directory warning fields because there is no archive service.
+archive-directory warning fields or a per-game retention setting because there is no archive or
+retention service.
 
 Racing ingest retries can each report their submitted batch as accepted before either insert
 flushes. Every request still accounts for all its rows and exact `FINAL` reads count one event;

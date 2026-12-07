@@ -577,8 +577,8 @@ def test_count_events_groups_orders_and_limits(game):
     done = [{"param": "STATE", "op": "eq", "value": "Completed"}]
     by_level = count(storage, game, "LEVEL_ANALYSIS", where=done, group_by=["param:LEVEL_NUMBER"])
     assert by_level["rows"] == [
-        {"group": {"param:LEVEL_NUMBER": 5}, "value": 2, "events": 2, "players": 2},
-        {"group": {"param:LEVEL_NUMBER": 7}, "value": 1, "events": 1, "players": 1},
+        {"group": {"param:LEVEL_NUMBER": "5"}, "value": 2, "events": 2, "players": 2},
+        {"group": {"param:LEVEL_NUMBER": "7"}, "value": 1, "events": 1, "players": 1},
     ]
     assert by_level["groups"] == 2
     low = count(
@@ -590,7 +590,7 @@ def test_count_events_groups_orders_and_limits(game):
         order="value_asc",
         limit=1,
     )
-    assert [r["group"]["param:LEVEL_NUMBER"] for r in low["rows"]] == [7]
+    assert [r["group"]["param:LEVEL_NUMBER"] for r in low["rows"]] == ["7"]
     assert "2 groups matched; showing 1" in low["note"]
     medians = count(
         storage,
@@ -602,8 +602,8 @@ def test_count_events_groups_orders_and_limits(game):
         param="SECONDS",
     )
     assert [(r["group"]["param:LEVEL_NUMBER"], r["value"]) for r in medians["rows"]] == [
-        (7, 300),
-        (5, 150.0),
+        ("7", 300),
+        ("5", 150.0),
     ]
     by_group = count(
         storage,
@@ -615,7 +615,7 @@ def test_count_events_groups_orders_and_limits(game):
         param="SECONDS",
         order="group",
     )
-    assert [r["group"]["param:LEVEL_NUMBER"] for r in by_group["rows"]] == [5, 7]
+    assert [r["group"]["param:LEVEL_NUMBER"] for r in by_group["rows"]] == ["5", "7"]
     two = count(
         storage,
         game,
