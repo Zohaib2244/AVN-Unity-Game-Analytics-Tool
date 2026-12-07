@@ -1,14 +1,16 @@
 """Previous exits and device groups counted in ClickHouse."""
 
 from ... import stability as old
+from ...ads import _absent, _choice
+from ...systems import _limit
 from ..filters import Binder, Scope, has, param, real
 from . import exact, rows
 from .performance import latest_devices, latest_models
 
 
 def stability(clickhouse, storage, game_id, start, end, filters, group_by=None, limit=15):
-    group_by = old._choice(group_by, old.GROUPS, "none", "group_by")
-    limit = old._limit(limit)
+    group_by = _choice(group_by, old.GROUPS, "none", "group_by")
+    limit = _limit(limit)
     storage.get_game(game_id)
     clickhouse = exact(clickhouse)
     b = Binder()
@@ -32,7 +34,7 @@ def stability(clickhouse, storage, game_id, start, end, filters, group_by=None, 
                 problems_on_ad"""
     total = rows(clickhouse, f"SELECT {counts} FROM ({launches})", b.values)[0]
     if not total["launches"]:
-        return old._absent("app launches", "APP_ANALYSIS Launch events")
+        return _absent("app launches", "APP_ANALYSIS Launch events")
     reasons = [
         (r["reason"], r["n"])
         for r in rows(

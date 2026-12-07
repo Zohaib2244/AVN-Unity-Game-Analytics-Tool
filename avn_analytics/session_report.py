@@ -100,3 +100,10 @@ def quality_rows(sessions, middles, tally):
             }
         )
     return sorted(result, key=lambda row: (version_key(row["app_version"]), row["platform"]))[::-1]
+
+
+def _bars(values, buckets):
+    counts = Counter()
+    for value in values:
+        counts[next(label for top, label in buckets if top is None or value <= top)] += 1
+    return [{"label": label, "sessions": counts[label]} for _, label in buckets]

@@ -243,3 +243,31 @@ def answer(found, outcome, window_days, eligible, met, facts_tried):
         "more_likely": more,
         "less_likely": fewer,
     }
+
+
+def compare(features, outcome_set, eligible, min_group=None, min_points=None, z=None):
+    """Pure: `features` is a list of {"label", "kind", "players": set}; `outcome_set` the eligible
+    players who met the outcome; `eligible` all players counted. Returns the findings (ranked by
+    the gap), each with both sides' counts and a sentence."""
+
+    def counted():
+        for feature in features:
+            with_ = feature["players"] & eligible
+            yield {
+                **feature,
+                "players": with_,
+                "count": len(with_),
+                "reached": len(with_ & outcome_set),
+            }
+
+    everyone = frozenset(eligible)
+    return ranked(
+        counted(),
+        len(outcome_set),
+        len(eligible),
+        lambda feature: frozenset(feature["players"]),
+        lambda signature: everyone - signature,
+        min_group,
+        min_points,
+        z,
+    )

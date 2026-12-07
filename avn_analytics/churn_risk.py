@@ -17,6 +17,7 @@ staying (`separators.py`).
 """
 
 from datetime import date, timedelta
+from statistics import median
 
 from . import insights
 from .exports import period_bounds
@@ -173,3 +174,31 @@ def csv_text(result):
     for row in result["players"]:
         writer.writerow([_cell(row.get(key)) for key, _ in COLUMNS])
     return out.getvalue()
+
+
+def classify(day_numbers, as_of):
+    """Pure: from the (ordinal) days a player started a session and the ordinal of the day the
+    data runs to, the player's state or None. Returns {"state", ...numbers} for a player with
+    enough days, state being steady, slipping, gone or long_gone."""
+    days = sorted(set(day_numbers))
+    if len(days) < MIN_ACTIVE_DAYS:
+        return None
+    usual = max(1.0, float(median(b - a for a, b in zip(days, days[1:], strict=False))))
+    away = max(0, as_of - days[-1])
+    ratio = away / usual
+    if away > MAX_AWAY:
+        state = "long_gone"
+    elif ratio >= GONE_RATIO and away >= GONE_MIN_AWAY:
+        state = "gone"
+    elif ratio >= SLIPPING_RATIO and away >= SLIPPING_MIN_AWAY:
+        state = "slipping"
+    else:
+        state = "steady"
+    return {
+        "state": state,
+        "days_played": len(days),
+        "usual_gap": usual,
+        "days_away": away,
+        "ratio": round(ratio, 2),
+        "last_day": date.fromordinal(days[-1]).isoformat(),
+    }

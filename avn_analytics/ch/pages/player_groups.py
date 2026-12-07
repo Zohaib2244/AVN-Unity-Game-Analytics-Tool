@@ -8,21 +8,23 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 from ... import player_groups as old
+from ...models import timestamp
 from .. import levels
-from ..filters import JSON_NUMBER, Binder, Scope, has, micros, param, step_sql
+from ..filters import JSON_NUMBER, Binder, Scope, has, micros, param, segment_sql, step_sql
 from . import exact, rows
+from .players_chips import apply_filters, resolved
 
 
 def compare(clickhouse, storage, game_id, start, end, query, now=None):
     storage.get_game(game_id)
-    now = now or old.datetime.now(UTC)
-    cutoff = old.timestamp(now)
-    followup = old.timestamp(
+    now = now or datetime.now(UTC)
+    cutoff = timestamp(now)
+    followup = timestamp(
         min(now, datetime.fromisoformat(end) + timedelta(hours=query["outcome"]["window_hours"]))
     )
     clickhouse = exact(clickhouse)
     b = Binder()
-    filters = query["filters"]
+    filters = apply_filters(clickhouse, storage, game_id, query["filters"])
     selected = Scope(b, game_id, start, min(end, cutoff), filters)
     env = {k: filters[k] for k in ("environments", "exclude_environments") if k in filters}
     history = Scope(b, game_id, end=cutoff, filters=env)
@@ -40,8 +42,18 @@ def compare(clickhouse, storage, game_id, start, end, query, now=None):
     )[0]["n"]
     candidate_count = rows(clickhouse, f"SELECT count() AS n FROM ({candidates})", b.values)[0]["n"]
     behavior, outcome = query["behavior"], query["outcome"]
-    if behavior["kind"] == "saved_groups":
-        raise ValueError("Use the saved-group page comparison for saved_groups.")
+    saved = behavior["kind"] == "saved_groups"
+    labels = old._labels(behavior)
+    saved_labels = {
+        "a": labels[0],
+        "b": labels[1],
+        "missing": "Neither saved group",
+        "overlap": "In both saved groups · outside A/B",
+    }
+    memberships = []
+    for key in ("group_a", "group_b"):
+        conditions = resolved(clickhouse, storage, game_id, behavior[key]["chips"]) if saved else []
+        memberships.append(" AND ".join(segment_sql(b, game_id, c) for c in conditions) or "1")
     moment = levels.moment_sql(
         b,
         storage.get_dictionary(game_id),
@@ -67,12 +79,13 @@ def compare(clickhouse, storage, game_id, start, end, query, now=None):
                    events.event_id AS eid,({selected.where}) AS selected,{moment} AS moment,
                    ({exclusion}) AS excluded,({behavior_match}) AS matched,
                    {has(b, value_key)} AS has_value,{text} AS text_value,{number} AS number_value,
-                   ({outcome_match}) AS outcome
+                   ({outcome_match}) AS outcome,
+                   ({memberships[0]}) AS saved_a, ({memberships[1]}) AS saved_b
             FROM {recent.from_sql} WHERE {recent.where}
               AND events.player IN (SELECT player FROM ({firsts}) WHERE
                 first_time>={b.time(start)})"""
     stream = f"""SELECT player,arraySort(groupArray((t,eid,selected,moment,excluded,matched,
-                            has_value,text_value,number_value,outcome))) AS stream
+                            has_value,text_value,number_value,outcome,saved_a,saved_b))) AS stream
                 FROM ({raw}) GROUP BY player"""
     duration = b.integer(outcome["window_hours"] * 3600 * 1_000_000)
     entry_level = query["entry_level"]
@@ -93,7 +106,21 @@ def compare(clickhouse, storage, game_id, start, end, query, now=None):
                           deadline>{b.integer(micros(now))},'pending',
                           {int(entry_level is not None)} AND entry.4.1='','no_entry','') AS reason
                SELECT *,t0,deadline,ev,entry,reason FROM ({stream})"""
-    if behavior["kind"] == "level_duration":
+    if saved:
+        which = (
+            "multiIf(stream[1].11 AND stream[1].12, 'overlap', "
+            "stream[1].11, 'a', stream[1].12, 'b', 'missing')"
+        )
+        value = (
+            f"multiIf({which}='a', {b.text(labels[0])}, {which}='b', {b.text(labels[1])}, "
+            f"{which}='overlap', {b.text(saved_labels['overlap'])}, "
+            f"{b.text(saved_labels['missing'])})"
+        )
+        measurement = (
+            f"SELECT *, '' AS missing, {which} AS saved_group, "
+            f"{value} AS value, t0 AS grouped_at FROM ({basic})"
+        )
+    elif behavior["kind"] == "level_duration":
         target = b.integer(behavior["level"])
         complete = f"arrayFirstIndex(x->x.4.1='completed' AND x.4.2={target},ev)"
         started = f"arrayFirstIndex(x->x.4.1 IN ('started','restarted') AND x.4.2={target},ev)"
@@ -122,16 +149,23 @@ def compare(clickhouse, storage, game_id, start, end, query, now=None):
                                 matched[idx] AS p,{missing} AS missing,{value} AS value,p.1
                 AS grouped_at
                             SELECT *,missing,value,grouped_at FROM ({basic})"""
-    split = (
-        f"value={b.text(behavior['value'])}"
-        if behavior["kind"] == "parameter" and behavior["comparison"] == "equals"
-        else f"value<={b.number(behavior['split'])}"
-    )
-    classified = f"""WITH arrayFilter(x->x.10,ev) AS outcomes,
-                         missing='' AND arrayExists(x->x.1<=grouped_at,outcomes) AS before_group,
-                         if(missing!='','missing',if({split},'a','b')) AS group_id,
-                         arrayExists(x->missing!='' OR x.1>grouped_at,outcomes) AS reached
-                    SELECT *,before_group,group_id,reached FROM ({measurement})"""
+    if saved:
+        classified = (
+            "SELECT *, 0 AS before_group, saved_group AS group_id, "
+            f"arrayExists(x->x.10,ev) AS reached FROM ({measurement})"
+        )
+    else:
+        split = (
+            f"value={b.text(behavior['value'])}"
+            if behavior["kind"] == "parameter" and behavior["comparison"] == "equals"
+            else f"value<={b.number(behavior['split'])}"
+        )
+        classified = f"""WITH arrayFilter(x->x.10,ev) AS outcomes,
+                             missing='' AND arrayExists(x->x.1<=grouped_at,outcomes)
+                                AS before_group,
+                             if(missing!='','missing',if({split},'a','b')) AS group_id,
+                             arrayExists(x->missing!='' OR x.1>grouped_at,outcomes) AS reached
+                        SELECT *,before_group,group_id,reached FROM ({measurement})"""
     found = rows(
         clickhouse,
         f"""SELECT reason,missing,before_group,group_id,count() AS players,
@@ -142,11 +176,19 @@ def compare(clickhouse, storage, game_id, start, end, query, now=None):
         b.values,
     )
     minimum = storage.analytics_thresholds(game_id)["levels_min_players"]
-    labels = old._labels(behavior)
     groups = {
         k: {"id": k, "label": label, "players": 0, "reached": 0, "examples": []}
         for k, label in [("a", labels[0]), ("b", labels[1]), ("missing", "No recorded behavior")]
     }
+    if saved:
+        groups["missing"]["label"] = saved_labels["missing"]
+        groups["overlap"] = {
+            "id": "overlap",
+            "label": saved_labels["overlap"],
+            "players": 0,
+            "reached": 0,
+            "examples": [],
+        }
     counts = {
         "candidates": candidate_count,
         "eligible": 0,

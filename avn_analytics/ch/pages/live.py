@@ -17,7 +17,7 @@ def counts(clickhouse, game_id, recent_from, versions_from, hours_from, versions
     recent = b.time(recent_from)
     hour = f"formatDateTime(toStartOfHour({received}), '%Y-%m-%dT%H', 'UTC')"
     last, events, players, hours, versions = clickhouse.read(
-        f"""SELECT toNullable(max({received})),
+        f"""SELECT maxOrNull({received}),
                    countIf({received} >= {recent}),
                    uniqExactIf(events.player, {IDENTIFIED} AND {received} >= {recent}),
                    sumMapIf([{hour}], [toUInt64(1)], {received} >= {b.time(hours_from)}),

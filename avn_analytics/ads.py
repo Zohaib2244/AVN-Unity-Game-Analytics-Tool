@@ -17,7 +17,11 @@ A game that sends none of these gets `available: false` and a sentence saying so
 Revenue is taken to be USD (only some networks say so).
 """
 
+import math
 from collections import defaultdict
+from statistics import median
+
+from .acquisition import _day_after, _over
 
 AD_EVENT = "AD_ANALYSIS"
 HEALTH_EVENT = "AD_HEALTH_ANALYSIS"
@@ -291,4 +295,110 @@ def creatives_answer(total, rows, judged):
         "minimum_shows": MIN_CREATIVE_SHOWS,
         "usual_share": _ratio(total["left_after"], total["shown"]),
         "rows": [{**row, "left_share": _ratio(row["left_after"], row["shown"])} for row in rows],
+    }
+
+
+EXPOSURE_BUCKETS = (("0", 0, 0), ("1-3", 1, 3), ("4-8", 4, 8), ("9+", 9, None))
+
+
+IMPACT_RETENTION_DAYS = (1, 7)
+
+
+MAX_IMPACT_PLAYERS = 200_000
+
+
+def _percentile(values, fraction):
+    """Nearest-rank percentile of a list of numbers (None when empty)."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(fraction * len(ordered)) - 1)]
+
+
+def leaving_answer(backgrounds, away, launches, on_ad, total, away_stats=None):
+    formats = {}
+    for row in on_ad:
+        entry = formats.setdefault(row["format"], {"launches": 0, "previous_exit_reasons": {}})
+        entry["launches"] += row["launches"]
+        entry["previous_exit_reasons"][row["reason"]] = row["launches"]
+    for entry in formats.values():
+        entry["share_of_launches"] = _ratio(entry["launches"], launches)
+    after_ad = sum(entry["launches"] for entry in formats.values())
+    return {
+        "available": True,
+        "leaving_the_app": {
+            "backgrounds": total,
+            "by_cause": {
+                row["cause"]: {"events": row["events"], "share": _ratio(row["events"], total)}
+                for row in backgrounds
+            },
+        },
+        "coming_back_from_an_ad": {
+            **(
+                away_stats
+                if away_stats is not None
+                else {
+                    "events": len(away),
+                    "median_away_seconds": round(median(away), 1) if away else None,
+                    "p90_away_seconds": round(_percentile(away, 0.9), 1) if away else None,
+                }
+            ),
+        },
+        "launches_after_an_ad_on_screen": {
+            "launches": launches,
+            "after_an_ad": after_ad,
+            "share_of_launches": _ratio(after_ad, launches),
+            "by_format": dict(sorted(formats.items(), key=lambda item: -item[1]["launches"])),
+        },
+    }
+
+
+def impact_retention_answer(cohort, days, last_day):
+    buckets = []
+    for label, low, high in EXPOSURE_BUCKETS:
+        members = [
+            item for item in cohort if item["ads"] >= low and (high is None or item["ads"] <= high)
+        ]
+        row = {"ads_seen_on_first_day": label, "players": len(members)}
+        for offset in IMPACT_RETENTION_DAYS:
+            eligible = [item for item in members if _over(item, offset, last_day)]
+            returned = sum(
+                1 for item in eligible if _day_after(item["cday"], offset) in days[item["pid"]]
+            )
+            row[f"day_{offset}"] = {
+                "eligible_players": len(eligible),
+                "returned": returned,
+                "rate": _ratio(returned, len(eligible)),
+            }
+        buckets.append(row)
+    return {
+        "available": True,
+        "cohort_players": len(cohort),
+        "means": (
+            "Players who opened the game for the first time in the range, by the number of "
+            "different ads shown on their first day (Show events). Day N is the share who came "
+            "back on exactly that day after their first open; only players whose day N is "
+            "already over are counted. This shows association, not cause: players who play "
+            "more on day one also see more ads, so heavier players land in the higher buckets."
+        ),
+        "buckets": buckets,
+    }
+
+
+def impact_answer(leaving, retention):
+    if not leaving["available"] and not retention["available"]:
+        if retention.get("history_from"):
+            return retention
+        return _absent("app events or first opens", "APP_ANALYSIS or first_open")
+    return {
+        "available": True,
+        "means": (
+            "Two reads. leaving_the_app: how often players leave the app and why (cause Ad = "
+            "an ad took them away), how long they were away after an ad, and how many launches "
+            "came after a run that ended while an ad was on screen (the previous run was "
+            "closed or killed on an ad). first_day_retention: day 1 and day 7 retention of new "
+            "players by how many ads they saw on their first day, as association, not cause."
+        ),
+        "leaving_on_ads": leaving,
+        "first_day_retention": retention,
     }

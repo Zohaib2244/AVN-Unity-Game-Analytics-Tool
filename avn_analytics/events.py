@@ -450,3 +450,23 @@ def set_mappings(storage, game_id, event, canonical):
     )
     storage.set_definition(game_id, event, definition)
     return definition.model_dump()["canonical"]
+
+
+def activity_answer(totals, active_players, days, start, end, timezone_offset_minutes=0):
+    return {
+        **totals,
+        "active_players": active_players,
+        "anonymous_events": totals["events"] - totals["identified_events"],
+        "per_matching_player": totals["identified_events"] / totals["players"]
+        if totals["players"]
+        else 0,
+        "per_active_player": totals["identified_events"] / active_players if active_players else 0,
+        "days": [
+            {
+                "day": item,
+                "events": days.get(item, {}).get("events", 0),
+                "players": days.get(item, {}).get("players", 0),
+            }
+            for item in _days(start, end, timezone_offset_minutes)
+        ],
+    }

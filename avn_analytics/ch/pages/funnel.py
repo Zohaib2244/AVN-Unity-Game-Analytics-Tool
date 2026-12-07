@@ -131,22 +131,29 @@ def funnel(clickhouse, storage, game_id, start, end, query):
     dimension = scope.dimension(breakdown) if breakdown else None
     players = _players(b, scope, steps, window, query.get("scope") == "session", dimension)
 
-    # Per step: players who reached it, and the gaps from the step before (sorted).
-    gaps = ", ".join(
-        _stats(
-            f"arraySort(groupArrayIf(times[{i + 1}] - times[{i}], done > {i}))"
-            if i
-            else "CAST([], 'Array(Float64)')"
+    # Keep one gap aggregate expression regardless of the number of steps: expanding the
+    # percentile expression once per step exceeds ClickHouse's AST limit at 100 steps.
+    gap_rows = (
+        rows(
+            clickhouse,
+            f"""SELECT i, {_stats("samples")} AS stats FROM (
+            SELECT i, arraySort(groupArrayIf(times[i + 1] - times[i], done > i)) AS samples
+            FROM ({players}) ARRAY JOIN range(1, {count}) AS i GROUP BY i) ORDER BY i""",
+            b.values,
         )
-        for i in range(count)
+        if count > 1
+        else []
     )
+    gaps = [(0,) * len(STATS) for _ in range(count)]
+    for row in gap_rows:
+        gaps[row["i"]] = row["stats"]
     complete = _stats(
         f"arraySort(groupArrayIf(times[{count}] - times[1], done = {count} AND {count} > 1))"
     )
     (totals,) = rows(
         clickhouse,
         f"""SELECT sumForEach(arrayMap(i -> toUInt64(i < done), range({count}))) AS reached,
-                   [{gaps}] AS gaps, {complete} AS complete,
+                   {complete} AS complete,
                    uniqExact(ifNull(segment, 'None')) AS segments_total
             FROM ({players})""",
         b.values,
@@ -204,7 +211,7 @@ def funnel(clickhouse, storage, game_id, start, end, query):
                 "players": reached[index],
                 "of_first": round(100 * reached[index] / reached[0], 1) if reached[0] else 0,
                 "of_previous": round(100 * reached[index] / previous, 1) if previous else 0,
-                "time_from_previous": _times(totals["gaps"][index]),
+                "time_from_previous": _times(gaps[index]),
                 "dropped": dropped_counts[index] if not last else 0,
                 "dropped_sample": dropped.get(index, []) if not last else [],
             }

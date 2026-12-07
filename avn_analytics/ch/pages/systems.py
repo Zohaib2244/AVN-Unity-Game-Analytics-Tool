@@ -3,6 +3,7 @@
 from collections import defaultdict
 
 from ... import systems as old
+from ...ads import _choice
 from ..filters import Binder, Scope, has, param, real
 from ..players import sqlite_integer
 from . import exact, rows
@@ -150,7 +151,7 @@ def _completion(r):
 
 
 def economy(clickhouse, storage, game_id, start, end, filters, view=None, band=None):
-    view = old._choice(view, old.ECONOMY_VIEWS, "currency", "view")
+    view = _choice(view, old.ECONOMY_VIEWS, "currency", "view")
     try:
         band = old.DEFAULT_BAND if band is None else int(band)
     except (TypeError, ValueError):

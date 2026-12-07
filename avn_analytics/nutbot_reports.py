@@ -9,7 +9,7 @@ workspace leads and admins can change or delete one (a deleted report can come b
 
 import json
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from .ch.records import registry_lock
 from .models import timestamp
@@ -120,6 +120,10 @@ class Reports:
             return self._public(row, body=True)
 
     def get(self, report_id, game_id, include_deleted=False):
+        try:
+            UUID(str(report_id))
+        except ValueError:
+            return None
         records = self.storage.records
         row = records.one("nutbot_reports", id=report_id, game_id=game_id)
         if row is None or (row["deleted_at"] and not include_deleted):
