@@ -111,6 +111,12 @@ def _row(value, exits, shows):
     }
 
 
+def group_rows(exits, shows):
+    """One row per group from the launch counts ({value: {players, launches, known, problems}})
+    and the ad counts ({value: {players, asked, failed}}) of the groups."""
+    return [_row(value, exits.get(value), shows.get(value)) for value in {*exits, *shows}]
+
+
 def _group_rows(connection, grp_launch, grp_ad, joins_launch, joins_ad):
     exits = {
         row["grp"]: row
@@ -133,7 +139,7 @@ def _group_rows(connection, grp_launch, grp_ad, joins_launch, joins_ad):
                 FROM ad_events a {joins_ad} WHERE a.state IN ('Show', 'Failed') GROUP BY grp"""
         )
     }
-    return [_row(value, exits.get(value), shows.get(value)) for value in {*exits, *shows}]
+    return group_rows(exits, shows)
 
 
 def _dimension_rows(connection, name):
@@ -246,26 +252,33 @@ def report(storage, game_id, start, end, filters, min_sample=MIN_SAMPLE):
                 "SELECT coalesce(sum(events), 0) FROM ad_events WHERE state='Failed'"
             ).fetchone()[0],
         }
-        dimensions = {}
-        for name, label in DIMENSIONS.items():
-            rows = flag(_dimension_rows(connection, name), min_sample)
-            known = [row for row in rows if row["value"] != "unknown"]
-            order = ORDERS.get(name, [])
-            rows.sort(
-                key=lambda row: (
-                    row["value"] == "unknown",
-                    order.index(row["value"]) if row["value"] in order else len(order),
-                    -(row["exit_total"] + row["ad_total"]),
-                    str(row["value"]),
-                )
+        rows = {name: _dimension_rows(connection, name) for name in DIMENSIONS}
+    return answer(everyone, rows, min_sample)
+
+
+def answer(everyone, groups, min_sample=MIN_SAMPLE):
+    """The page from the totals of everyone in the range and each dimension's group rows
+    (group_rows), shared by the SQLite and ClickHouse readers."""
+    dimensions = {}
+    for name, label in DIMENSIONS.items():
+        rows = flag(groups[name], min_sample)
+        known = [row for row in rows if row["value"] != "unknown"]
+        order = ORDERS.get(name, [])
+        rows.sort(
+            key=lambda row: (
+                row["value"] == "unknown",
+                order.index(row["value"]) if row["value"] in order else len(order),
+                -(row["exit_total"] + row["ad_total"]),
+                str(row["value"]),
             )
-            dimensions[name] = {
-                "label": label,
-                "available": len(known) > 0,
-                "unknown_players": next((r["players"] for r in rows if r["value"] == "unknown"), 0),
-                "groups": len(rows),
-                "rows": rows[:MAX_ROWS],
-            }
+        )
+        dimensions[name] = {
+            "label": label,
+            "available": len(known) > 0,
+            "unknown_players": next((r["players"] for r in rows if r["value"] == "unknown"), 0),
+            "groups": len(rows),
+            "rows": rows[:MAX_ROWS],
+        }
     findings = [
         {
             "dimension": name,

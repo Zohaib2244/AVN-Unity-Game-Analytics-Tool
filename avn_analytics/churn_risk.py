@@ -178,14 +178,51 @@ def _ranked(risky, which):
     return rows
 
 
-def _missing_early(storage, game_id, rows):
+def _last_day(storage, game_id):
+    with storage.connect(storage.game_path(game_id)) as connection:
+        return connection.execute("SELECT max(substr(client_ts, 1, 10)) FROM events").fetchone()[0]
+
+
+def _first_day_keys(storage, game_id, ids, keys):
+    """{(player, key)}: which of `keys` (event name, plus " STATE" when it has one) each listed
+    player sent on the UTC day of their first event."""
+    with storage.connect(storage.game_path(game_id)) as connection:
+        source = insights.read_source(storage, connection)
+        connection.execute("DROP TABLE IF EXISTS temp.churn_ids")
+        connection.execute("CREATE TEMP TABLE churn_ids(pid TEXT PRIMARY KEY)")
+        connection.executemany("INSERT OR IGNORE INTO churn_ids VALUES (?)", [(i,) for i in ids])
+        connection.execute("DROP TABLE IF EXISTS temp.churn_firsts")
+        connection.execute(
+            f"""CREATE TEMP TABLE churn_firsts AS
+                SELECT {source.player} AS pid, substr(min(client_ts), 1, 10) AS cday
+                FROM {source.table} WHERE {source.player} IN (SELECT pid FROM churn_ids)
+                GROUP BY pid"""
+        )
+        marks = ",".join("?" * len(keys))
+        key_sql = f"name || coalesce(' ' || nullif({source.param('STATE')}, ''), '')"
+        return {
+            (row[0], row[1])
+            for row in connection.execute(
+                f"""SELECT {source.player}, {key_sql}
+                    FROM {source.table} JOIN churn_firsts ON {source.player} = churn_firsts.pid
+                    WHERE substr(client_ts, 1, 10) = churn_firsts.cday
+                          AND {key_sql} IN ({marks})
+                    GROUP BY {source.player}, 2""",
+                list(keys),
+            )
+        }
+
+
+def _missing_early(storage, game_id, rows, last_day=None, first_day_keys=None):
     """Adds `missing` (the event's name) and `note` (a sentence) to players who lack the first-day
     behaviour that goes with coming back (the strongest event facts from the separators over the
-    last SEPARATOR_DAYS days). Returns those facts with their rates, or []."""
+    last SEPARATOR_DAYS days). Returns those facts with their rates, or [].
+
+    `last_day()` (the data's last UTC day, text) and `first_day_keys(ids, keys)` read the events;
+    by default from SQLite."""
     from . import separators
 
-    with storage.connect(storage.game_path(game_id)) as connection:
-        last = connection.execute("SELECT max(substr(client_ts, 1, 10)) FROM events").fetchone()[0]
+    last = (last_day or (lambda: _last_day(storage, game_id)))()
     if not last or not rows:
         return []
     end = date.fromisoformat(last) + timedelta(days=1)
@@ -202,31 +239,8 @@ def _missing_early(storage, game_id, rows):
         return []
     keys = {item["key"]: item for item in wanted}
     ids = [row["player"] for row in rows]
-    with storage.connect(storage.game_path(game_id)) as connection:
-        source = insights.read_source(storage, connection)
-        connection.execute("DROP TABLE IF EXISTS temp.churn_ids")
-        connection.execute("CREATE TEMP TABLE churn_ids(pid TEXT PRIMARY KEY)")
-        connection.executemany("INSERT OR IGNORE INTO churn_ids VALUES (?)", [(i,) for i in ids])
-        connection.execute("DROP TABLE IF EXISTS temp.churn_firsts")
-        connection.execute(
-            f"""CREATE TEMP TABLE churn_firsts AS
-                SELECT {source.player} AS pid, substr(min(client_ts), 1, 10) AS cday
-                FROM {source.table} WHERE {source.player} IN (SELECT pid FROM churn_ids)
-                GROUP BY pid"""
-        )
-        marks = ",".join("?" * len(keys))
-        key_sql = f"name || coalesce(' ' || nullif({source.param('STATE')}, ''), '')"
-        had = {
-            (row[0], row[1])
-            for row in connection.execute(
-                f"""SELECT {source.player}, {key_sql}
-                    FROM {source.table} JOIN churn_firsts ON {source.player} = churn_firsts.pid
-                    WHERE substr(client_ts, 1, 10) = churn_firsts.cday
-                          AND {key_sql} IN ({marks})
-                    GROUP BY {source.player}, 2""",
-                list(keys),
-            )
-        }
+    read = first_day_keys or (lambda ids, keys: _first_day_keys(storage, game_id, ids, keys))
+    had = read(ids, list(keys))
     for row in rows:
         for key, item in keys.items():
             if (row["player"], key) not in had:
@@ -254,27 +268,45 @@ def at_risk(storage, game_id, which="any", limit=100, everything=False):
         raise ValueError(f"state is one of: {', '.join(CHOICES)}.")
     storage.get_game(game_id)
     scan = _scan(storage, game_id)
-    if not scan["as_of"]:
+
+    def listing(cap):
+        rows = _ranked(scan["risky"], which)
+        return rows[:cap], len(rows)
+
+    return answer(
+        scan["as_of"],
+        scan["totals"],
+        listing,
+        which,
+        limit,
+        everything,
+        lambda shown: _missing_early(storage, game_id, shown),
+    )
+
+
+def answer(as_of, totals, listing, which, limit, everything, early):
+    """The page from the day the data runs to, the totals per state, `listing(cap)` (the first
+    `cap` ranked players of the state asked for, and how many there are in all) and
+    `early(shown)` (_missing_early); shared by the SQLite and ClickHouse readers."""
+    if not as_of:
         return {
             "available": False,
             "note": "No sessions yet (the SDK sends session_start): nobody to measure.",
         }
-    totals = scan["totals"]
     if not totals["players"] - totals["too_new"]:
         return {
             "available": False,
             "note": f"No player has played on {MIN_ACTIVE_DAYS} different days yet, so nobody "
             "has a usual rhythm to compare with.",
         }
-    rows = _ranked(scan["risky"], which)
     cap = MAX_EXPORT if everything else max(1, min(int(limit), MAX_LISTED))
-    shown = rows[:cap]
-    early = _missing_early(storage, game_id, shown)
+    shown, total = listing(cap)
+    early_facts = early(shown)
     for row in shown:
         row["words"] = sentence(row)
     return {
         "available": True,
-        "as_of": scan["as_of"],
+        "as_of": as_of,
         "means": (
             f"Each player's usual gap is the median number of days between two days they started "
             f"a session (players with at least {MIN_ACTIVE_DAYS} days played). Slipping: away at "
@@ -291,9 +323,9 @@ def at_risk(storage, game_id, which="any", limit=100, everything=False):
             "too_new": totals["too_new"],
         },
         "state": which,
-        "early_facts": early,
+        "early_facts": early_facts,
         "listed": len(shown),
-        "total": len(rows),
+        "total": total,
         "players": shown,
     }
 

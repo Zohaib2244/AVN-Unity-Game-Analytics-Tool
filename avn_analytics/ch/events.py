@@ -52,6 +52,14 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
 
 
+def _text(value):
+    """Envelope text as sent. Rows stored before the API checked types may hold a number where
+    text is expected now (`"app_version": 7`); it is kept as its JSON text."""
+    if value is None or isinstance(value, str):
+        return value
+    return _json(value)
+
+
 def client_stamp(event: dict, parsed: datetime | None) -> tuple[int, str | None]:
     if parsed is not None and 1900 <= parsed.year <= 2299:
         return _micros(parsed), None
@@ -68,16 +76,16 @@ def row_for(event: dict, game_id: str, client_time: datetime | None = None) -> E
         name=event["name"],
         client_time=client_us,
         server_time=_micros(datetime.fromisoformat(event["server_ts"])),
-        user_id=event.get("user_id"),
-        device_id=event.get("device_id"),
-        session_id=event.get("session_id") or "",
-        app_version=event.get("app_version") or "",
-        build=event.get("build") or "",
-        platform=event.get("platform") or "",
-        environment=event.get("environment"),
-        country=event.get("country"),
-        delivery=event.get("delivery"),
-        standard=event.get("standard"),
+        user_id=_text(event.get("user_id")),
+        device_id=_text(event.get("device_id")),
+        session_id=_text(event.get("session_id")) or "",
+        app_version=_text(event.get("app_version")) or "",
+        build=_text(event.get("build")) or "",
+        platform=_text(event.get("platform")) or "",
+        environment=_text(event.get("environment")),
+        country=_text(event.get("country")),
+        delivery=_text(event.get("delivery")),
+        standard=_text(event.get("standard")),
         standard_version=event.get("standard_version"),
         params={
             key: value if isinstance(value, str) else _json(value)

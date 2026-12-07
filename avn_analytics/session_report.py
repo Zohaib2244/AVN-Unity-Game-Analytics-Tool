@@ -302,10 +302,20 @@ def _keeps(filters, platform, app_version):
     return True
 
 
-def _tally(connection, start, end, filters):
-    # This tally has no player, environment or country: it cannot answer those filters.
+def tally_answers(filters):
+    """Whether the ingest tally can be read under these filters: it has no player, environment
+    or country, so it cannot answer those."""
     supported = {"app_versions", "exclude_app_versions", "platforms", "exclude_platforms"}
-    if any(value for key, value in (filters or {}).items() if key not in supported):
+    return not any(value for key, value in (filters or {}).items() if key not in supported)
+
+
+def kept_tally(rows, filters):
+    """The tally rows (dicts by platform, app_version, delivery) the filters keep."""
+    return [dict(row) for row in rows if _keeps(filters or {}, row["platform"], row["app_version"])]
+
+
+def _tally(connection, start, end, filters):
+    if not tally_answers(filters):
         return None
     rows = connection.execute(
         """SELECT platform, app_version, delivery, sum(accepted) AS accepted,
@@ -313,7 +323,7 @@ def _tally(connection, start, end, filters):
            FROM ingest_tally WHERE day>=? AND day<=? GROUP BY platform, app_version, delivery""",
         (start[:10], end[:10]),
     ).fetchall()
-    return [dict(row) for row in rows if _keeps(filters or {}, row["platform"], row["app_version"])]
+    return kept_tally(rows, filters)
 
 
 def _delivery(connection, source, start, end, filters, tally):
@@ -354,11 +364,18 @@ def _delivery(connection, source, start, end, filters, tally):
                 )
             if tally is None:
                 events[row["delivery"]] += 1
+    return delivery_rows(events, {name: _middle(values) for name, values in delays.items()}, tally)
+
+
+def delivery_rows(events, middles, tally):
+    """The delivery table: `events` per delivery path in the order they were met (the scanned
+    events', when the tally can't answer), the median end delay per path, and the tally."""
+    events = Counter(events)
     for row in tally or []:
         if row["delivery"]:
             events[row["delivery"]] += row["accepted"]
     return [
-        {"delivery": name, "events": count, "median_end_delay": _middle(delays[name])}
+        {"delivery": name, "events": count, "median_end_delay": middles.get(name)}
         for name, count in events.most_common()
     ]
 
@@ -375,6 +392,14 @@ def _quality(chosen, outcomes, tally):
         row["client"] += outcome["closed_by"] == "client"
         row["inferred"] += outcome["end_reason"] == "inferred"
         delays[key] += session.end_delays
+    return quality_rows(rows, {key: _middle(values) for key, values in delays.items()}, tally)
+
+
+def quality_rows(sessions, middles, tally):
+    """The data-quality table from the chosen sessions' counts per (platform, app version)
+    ({"sessions", "closed", "client", "inferred"}), their median end delays and the tally."""
+    rows = defaultdict(lambda: {"sessions": 0, "closed": 0, "client": 0, "inferred": 0})
+    rows.update(sessions)
     counts = defaultdict(Counter)
     for row in tally or []:
         for field in ("accepted", "duplicates", "rejected"):
@@ -391,7 +416,7 @@ def _quality(chosen, outcomes, tally):
                 **row,
                 "client_percent": round(row["client"] * share, 1) if share else None,
                 "inferred_percent": round(row["inferred"] * share, 1) if share else None,
-                "median_end_delay": _middle(delays[key]),
+                "median_end_delay": middles.get(key),
                 "events": sent if tally is not None else None,
                 "duplicate_percent": round(100 * count["duplicates"] / sent, 2) if sent else None,
                 "rejected": count["rejected"] if tally is not None else None,
