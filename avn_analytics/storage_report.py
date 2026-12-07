@@ -83,6 +83,32 @@ def report(path):
     return result
 
 
+def clickhouse_report(clickhouse, game_id):
+    """One game's physical event parts and exact event count; no SQLite files or summaries."""
+    from .ch.filters import Binder
+
+    b = Binder()
+    game = b.game(game_id)
+    (events,) = clickhouse.read(
+        f"SELECT count() FROM events WHERE game_id = {game}", b.values, final=True
+    ).result_rows[0]
+    disk, compressed, uncompressed, parts = clickhouse.read(
+        """SELECT sum(bytes_on_disk), sum(data_compressed_bytes),
+                  sum(data_uncompressed_bytes), count()
+           FROM system.parts WHERE database = currentDatabase() AND table = 'events'
+             AND active AND position(partition, {game:String}) > 0""",
+        {"game": str(game_id)},
+    ).result_rows[0]
+    return {
+        "events": events,
+        "bytes_on_disk": disk,
+        "compressed_bytes": compressed,
+        "uncompressed_bytes": uncompressed,
+        "active_parts": parts,
+        "bytes_per_event": round(disk / events) if events else None,
+    }
+
+
 SLIM_ROWS = 5000  # events rewritten per short transaction
 # The envelope fields the events table keeps as columns (storage.ENVELOPE_COLUMNS). A key is
 # removed only where its value is exactly the column's, so nothing the row says is lost.
@@ -200,6 +226,35 @@ def main(arguments=None):
     parser.add_argument("--yes", action="store_true", help="confirm a database maintenance action")
     options = parser.parse_args(arguments)
     settings = Settings.from_env()
+    if settings.clickhouse_url and (
+        settings.reads == "clickhouse" or settings.events_store == "clickhouse"
+    ):
+        if any(
+            (
+                options.slim,
+                options.compact,
+                options.enable_incremental_vacuum,
+                options.discard_retention_plan,
+                options.seal_damaged_retention_plan,
+            )
+        ):
+            print("SQLite maintenance does not apply to ClickHouse events", file=sys.stderr)
+            return 2
+        with ch.connect(settings, apply_migrations=False) as clickhouse:
+            storage = Storage(settings, clickhouse=clickhouse)
+            games = [game for game in storage.list_games() if options.game in (None, game["id"])]
+            for game in games:
+                print(
+                    json.dumps(
+                        {
+                            "game": game["id"],
+                            "name": game["name"],
+                            "platform": game["platform"],
+                            **clickhouse_report(clickhouse, game["id"]),
+                        }
+                    )
+                )
+        return 0 if games else 1
     root = settings.data_dir
     registry = root / "registry.sqlite3"
     if settings.records_store == "clickhouse":

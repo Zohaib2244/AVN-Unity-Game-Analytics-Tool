@@ -181,6 +181,11 @@ def worker_state(control, status, now):
     return "catching_up" if status["observed"] == "catching_up" else "running"
 
 
+def _clickhouse_events(storage):
+    """SQLite facts and summaries have no worker lifecycle for a ClickHouse event store."""
+    return storage.clickhouse is not None and storage.settings.events_store == "clickhouse"
+
+
 def describe(storage, now=None):
     """What the website shows an admin: the requested state, the worker's, and its work."""
     now = now or datetime.now(UTC)
@@ -198,7 +203,7 @@ def describe(storage, now=None):
         reverse=True,
     )
     games = []
-    for game_id, name in names.items():
+    for game_id, name in names.items() if not _clickhouse_events(storage) else []:
         path = storage.game_path(game_id)
         if not path.exists():
             continue
@@ -379,9 +384,7 @@ class Worker:
             rest_ms = max(50, rest_ms)
         if worked and rest_ms:
             self._stopping.wait(rest_ms / 1000)
-        if self._stopping.is_set() or (
-            self.storage.records and self.storage.settings.events_store == "clickhouse"
-        ):
+        if self._stopping.is_set() or _clickhouse_events(self.storage):
             return
         try:
             listed, paths = self._wal_paths
@@ -549,13 +552,6 @@ class Worker:
         games = [game["id"] for game in self.storage.list_games()]
         if not games:
             return False
-        try:
-            with self._registry() as connection:
-                self._retention_overrides = dict(
-                    connection.execute("SELECT game_id, days FROM retention_settings")
-                )
-        except sqlite3.OperationalError:
-            self._retention_overrides = None
         if not self.should_stop(revision):
             # One separately bounded read per tick, even while a game's facts are rebuilding.
             health_game = games[self._db_health_turn % len(games)]
@@ -564,8 +560,15 @@ class Worker:
                 db_health.step(self.storage, health_game, self.clock())
             except (OSError, sqlite3.Error, ClickHouseError, QueryStopped) as error:
                 logger.warning("Database health for %s: %s", health_game, type(error).__name__)
-        if self.storage.records and self.storage.settings.events_store == "clickhouse":
+        if _clickhouse_events(self.storage):
             return False
+        try:
+            with self._registry() as connection:
+                self._retention_overrides = dict(
+                    connection.execute("SELECT game_id, days FROM retention_settings")
+                )
+        except sqlite3.OperationalError:
+            self._retention_overrides = None
         for offset in range(len(games)):
             if self.should_stop(revision):
                 return False
@@ -762,6 +765,9 @@ class Worker:
         return interrupt
 
     def _refresh_pending(self):
+        if _clickhouse_events(self.storage):
+            self.pending = {"waiting": 0, "facts_remaining": 0}
+            return
         if time.monotonic() - self._pending_at < PENDING_SECONDS:
             return
         self._pending_at = time.monotonic()
