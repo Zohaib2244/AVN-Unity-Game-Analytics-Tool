@@ -177,6 +177,15 @@ def test_health(ch_games, game):
     row = next(r for r in answer["games"] if r["id"] == gid)
     assert row["file_bytes"] > 0 and row["wal_bytes"] == 0
     assert row["snapshot"]["summary_lag"] == {} and row["table_sizes"]["events"] > 0
+    # The Status page's JSON shape, key for key.
+    from avn_analytics import db_health
+
+    sqlite = db_health.describe(s)
+    assert set(answer) == set(sqlite)
+    mine = next(r for r in sqlite["games"] if r["id"] == gid)
+    assert set(row) == set(mine)  # (no snapshot on SQLite until the worker samples it)
+    assert set(answer["disk"]) == set(sqlite["disk"])
+    assert {r["id"] for r in answer["games"]} == {r["id"] for r in sqlite["games"]}
 
 
 def test_live_receipt_cursor(ch_games):
