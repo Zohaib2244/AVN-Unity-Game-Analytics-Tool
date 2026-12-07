@@ -11,12 +11,13 @@ player_chips.resolve_costs turns them into player lists first, as on the SQLite 
 
 from ... import player_chips
 from ..filters import IDENTIFIED, Binder, Scope, segment_sql
-from ..players import summary
+from ..players import summary, summary_sql
 from . import exact, rows
 
 
 def options(clickhouse, storage, game_id):
-    """player_chips.options: each chip's values with their distinct players."""
+    """player_chips.options: each chip's values with their distinct players, and each
+    campaign's media source."""
     storage.get_game(game_id)
     clickhouse = exact(clickhouse)
 
@@ -40,7 +41,19 @@ def options(clickhouse, storage, game_id):
             b.values,
         )
 
-    return player_chips._option_lists(values)
+    # Each player's first install record, as the kept rows keep it.
+    b = Binder()
+    pairs = rows(
+        clickhouse,
+        f"""SELECT campaign, media_source AS source, count() AS players
+            FROM ({summary_sql(b, game_id)}) WHERE campaign IS NOT NULL
+            GROUP BY campaign, source""",
+        b.values,
+    )
+    return {
+        **player_chips._option_lists(values),
+        "campaign_sources": player_chips._campaign_sources(pairs),
+    }
 
 
 def counts(clickhouse, storage, game_id, start, end, filters, items):
