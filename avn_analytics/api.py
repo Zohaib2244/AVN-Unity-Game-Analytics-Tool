@@ -66,6 +66,7 @@ from . import (
 from .auth import AccessVerifier, Accounts, Principal
 from .ch import pages as ch_pages
 from .ch.ingest import EventIngest
+from .ch.pages import performance as ch_performance
 from .ch.pages import sessions as ch_sessions
 from .ch.pages import summary as ch_summary
 from .config import Settings
@@ -1429,7 +1430,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "performance",
             (days, chosen),
-            lambda: segment_performance.report(storage, str(game_id), *days, chosen),
+            ch_or_sqlite(
+                ch_performance.report, segment_performance.report, str(game_id), *days, chosen
+            ),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/churn-risk")

@@ -142,6 +142,18 @@ The parity fixture's old row with `"app_version": 7` (see "Envelope values that 
 above) appears in the Overview's version breakdown as the text `"7"`; SQLite showed the number
 `7` (and sorted it before every text value). Pinned by the same test.
 
+### Parameter values sent as numbers, shown as groups (Performance)
+
+Where it breaks groups players by parameters of their latest device snapshot and session start
+(`device_model`, `os_version`; tier and RAM band are derived and unaffected). A value sent as a
+JSON number (`"os_version": 11`) is shown as the text `"11"`; SQLite showed the number `11`, and
+kept it in a group apart from players who sent the text `"11"`.
+
+- Affected: only games whose SDK sends these as numbers; the SDK sends them as text.
+- Why: parameters are stored as text (see "Decimal text of numbers"); grouping by the JSON type
+  as well would need every snapshot's raw envelope.
+- Pinned by: `test_performance_device_groups_match` in `tests/test_ch_pages_wave_a.py`.
+
 ### Totals read without FINAL (Games list, live meter)
 
 The Games list totals and the live ingest meter count every event of a game (or every event by

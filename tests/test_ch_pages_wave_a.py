@@ -18,10 +18,12 @@ from test_ch_filters import _segment_filters
 from avn_analytics import (
     ingest_meter,
     insights,
+    segment_performance,
     session_report,
     session_state,
     website,
 )
+from avn_analytics.ch.pages import performance as ch_performance
 from avn_analytics.ch.pages import sessions as ch_sessions
 from avn_analytics.ch.pages import summary as ch_summary
 from avn_analytics.models import timestamp
@@ -371,3 +373,130 @@ def test_sessions_delivery_and_quality_match(ch_games, delivered, monkeypatch, c
         }
         assert sum(row["rejected"] for row in expected["quality"]) == 1
         assert sum(row["duplicate_percent"] or 0 for row in expected["quality"])
+
+
+# --- Performance (where it breaks) ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("min_sample", [segment_performance.MIN_SAMPLE, 1])
+@pytest.mark.parametrize(("game", "window", "start", "end", "label"), CASES, ids=CASE_IDS)
+def test_performance_matches(ch_games, game, window, start, end, label, min_sample):
+    storage, game_id, chosen = ch_games.storage, getattr(ch_games, game), FILTERS[label]
+    expected = segment_performance.report(storage, game_id, start, end, chosen, min_sample)
+    actual = ch_performance.report(
+        ch_games.clickhouse, storage, game_id, start, end, chosen, min_sample
+    )
+    assert not differences(expected, actual)
+    if game == "sdk":
+        assert expected["available"] and expected["everyone"]["launches"]
+        assert any(block["available"] for block in expected["dimensions"].values())
+
+
+@pytest.mark.parametrize(("kind", "key"), SEGMENTED)
+def test_performance_with_segments_matches(ch_games, kind, key):
+    storage, chosen = ch_games.storage, _segment_filters(kind, key)
+    expected = segment_performance.report(storage, ch_games.sdk, *MONTH, chosen, 1)
+    actual = ch_performance.report(ch_games.clickhouse, storage, ch_games.sdk, *MONTH, chosen, 1)
+    assert not differences(expected, actual)
+
+
+def test_performance_route(ch_games, apps):
+    for game in (ch_games.sdk, ch_games.parity):
+        path = f"/v1/games/{game}/insights/performance"
+        sqlite, reads = same_answer(apps, path, start="2026-09-01", end="2026-09-29")
+        assert not differences(sqlite, reads)
+
+
+def _device_batches():
+    """30 players on two phones: the low-tier one (12 players) crashes and fails to show ads. Some
+    snapshots test the rules: a newer snapshot without TIER, a later non-snapshot state, a
+    snapshot without STATE, RAM sent as text, an OS version sent as a number."""
+    counter = iter(range(1, 100_000))
+    batches = []
+    for number in range(30):
+        low = number < 12
+        device = f"dev-{number:02d}"
+        session = f"s-{number:02d}"
+
+        def event(name, minutes, params, device=device, session=session, number=number):
+            return {
+                "event_id": f"00000000-0000-4000-b000-{next(counter):012d}",
+                "device_id": device,
+                "session_id": session,
+                "app_version": "3.0" if number % 3 else "3.1",
+                "build": "300",
+                "platform": "android",
+                "environment": "production",
+                "name": name,
+                "params": params,
+                "client_ts": timestamp(ANCHOR - timedelta(days=3, minutes=minutes - number)),
+            }
+
+        model = {"device_model": "Redmi 9A" if low else "Pixel 7"}
+        model["os_version"] = 11 if number % 5 == 0 else ("Android 11" if low else "Android 14")
+        snapshot = {"STATE": "Snapshot", "TIER": "Low" if low else "HIGH"}
+        snapshot["RAM_MB"] = 2048 if low else ("8192" if number % 2 else 6144)
+        events = [
+            event("DEVICE_ANALYSIS", 900, snapshot),
+            event("session_start", 600, model),
+            event("APP_ANALYSIS", 500, {"STATE": "Launch"}),
+        ]
+        if number % 7 == 0:
+            events.append(event("DEVICE_ANALYSIS", 590, {"STATE": "Snapshot", "RAM_MB": 4096}))
+        if number % 4 == 1:
+            events.append(event("DEVICE_ANALYSIS", 580, {"STATE": "Changed", "TIER": "mid"}))
+        if number % 6 == 2:
+            events.append(event("DEVICE_ANALYSIS", 570, {"TIER": "medium", "RAM_MB": 3500}))
+        for step in range(4):
+            reason = "Crash" if low and step % 2 else ("Anr" if low and step == 2 else "")
+            launch = {"STATE": "Launch", "PREV_EXIT": "Killed"}
+            if reason or step:
+                launch["PREV_EXIT_REASON"] = reason or "UserRequested"
+            events.append(event("APP_ANALYSIS", 400 - step * 50, launch))
+            for ad in range(3):
+                state = "Failed" if low and ad != 1 else "Show"
+                events.append(
+                    event("AD_ANALYSIS", 390 - step * 50 - ad, {"STATE": state, "FORMAT": "Banner"})
+                )
+            events.append(event("AD_ANALYSIS", 380 - step * 50, {"STATE": "Blocked"}))
+        batches.append(events)
+    return batches
+
+
+@pytest.fixture(scope="module")
+def devices(ch_games):
+    from ch_load import load_game
+
+    from avn_analytics.models import Batch, GameCreate
+
+    storage = ch_games.storage
+    game_id = storage.register_game(
+        GameCreate(name="Devices", bundle_id="com.avn.chdevices", platform="android")
+    )["id"]
+    for events in _device_batches():
+        storage.ingest(game_id, Batch.model_validate({"events": events}), "IN")
+    load_game(ch_games.clickhouse, storage, game_id)
+    return game_id
+
+
+@pytest.mark.parametrize("min_sample", [segment_performance.MIN_SAMPLE, 1])
+@pytest.mark.parametrize(
+    "chosen", [{}, {"app_versions": ["3.0"]}, {"exclude_environments": ["editor"]}], ids=str
+)
+def test_performance_device_groups_match(ch_games, devices, chosen, min_sample):
+    storage = ch_games.storage
+    expected = segment_performance.report(storage, devices, *MONTH, chosen, min_sample)
+    actual = ch_performance.report(
+        ch_games.clickhouse, storage, devices, *MONTH, chosen, min_sample
+    )
+    # An OS version sent as a number is shown as its text (DIFFERENCES.md).
+    numbers = [row for row in expected["dimensions"]["os_version"]["rows"] if row["value"] == 11]
+    assert len(numbers) == 1
+    for row in numbers:
+        row["value"] = "11"
+    assert not differences(expected, actual)
+    dimensions = expected["dimensions"]
+    assert all(dimensions[name]["available"] for name in segment_performance.DIMENSIONS)
+    assert {row["value"] for row in dimensions["device_tier"]["rows"]} >= {"low", "high"}
+    if min_sample == 1 and "app_versions" not in chosen:  # 3.0 alone has too few low phones
+        assert expected["findings"]
