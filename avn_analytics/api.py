@@ -64,6 +64,7 @@ from . import (
     usage,
 )
 from .auth import AccessVerifier, Accounts, Principal
+from .ch import pages as ch_pages
 from .ch.ingest import EventIngest
 from .config import Settings
 from .exports import build_export, period_bounds
@@ -198,6 +199,10 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     if admin and len(settings.admin_token) < 32:
         raise ValueError("Set AVN_ADMIN_TOKEN to a random token of at least 32 characters")
     storage = Storage(settings)
+
+    def ch_reads():
+        """ClickHouse for the pages already moved there (AVN_READS=clickhouse), else None."""
+        return ch_pages.reader(settings, getattr(app.state, "clickhouse", None))
 
     def cached(game_id, kind, parts, compute):
         """The slow dashboard reads, kept for AVN_READ_CACHE_SECONDS (see readcache.py)."""
@@ -355,6 +360,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         )
         return JSONResponse(
             {"detail": "Storage temporarily unavailable"},
+            status_code=503,
+            headers={"Retry-After": "5"},
+        )
+
+    @app.exception_handler(ch.QueryStopped)
+    async def query_stopped(request, error):
+        logger.warning("ClickHouse read %s stopped (%s)", error.query_id, error.reason)
+        return JSONResponse(
+            {"detail": "This took too long to work out. Try a shorter range or fewer filters."},
             status_code=503,
             headers={"Retry-After": "5"},
         )
@@ -721,7 +735,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         workspace_id = accounts.pick_workspace(principal, str(workspace) if workspace else None)
         visible = {game["id"] for game in accounts.games_in(principal, workspace_id)}
         usage.mark("raw" if totals and visible else "registry")
-        result = website_overview(storage, visible, tz_offset, totals=totals)
+        result = website_overview(storage, visible, tz_offset, totals=totals, clickhouse=ch_reads())
         result["workspace"] = workspace_id
         result["analytics_thresholds"] = accounts.analytics_thresholds(workspace_id)
         return result
@@ -1117,13 +1131,14 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     @admin_api.get("/v1/games/{game_id}/health/live")
     def game_ingest_meter(game_id: UUID):
-        return ingest_meter.ingest_meter(storage, str(game_id))
+        return ingest_meter.ingest_meter(storage, str(game_id), clickhouse=ch_reads())
 
     @admin_api.get("/v1/health/live")
     def live_ingest_meters(principal: Current, games: Annotated[list[UUID], Query(max_length=100)]):
         game_ids = dict.fromkeys(str(game_id) for game_id in games)
+        clickhouse = ch_reads()
         return {
-            game_id: ingest_meter.ingest_meter(storage, game_id)
+            game_id: ingest_meter.ingest_meter(storage, game_id, clickhouse=clickhouse)
             for game_id in game_ids
             if accounts.can_see_game(principal, game_id)
         }

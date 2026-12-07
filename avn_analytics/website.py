@@ -9,8 +9,9 @@ from . import activity, event_stats, insights
 ASSETS = Path(__file__).parent / "static"
 
 
-def overview(storage, allowed=None, timezone_offset_minutes=0, *, totals=True):
-    """Workspace totals; `allowed` limits them to the games a team member can see."""
+def overview(storage, allowed=None, timezone_offset_minutes=0, *, totals=True, clickhouse=None):
+    """Workspace totals; `allowed` limits them to the games a team member can see. With a
+    `clickhouse` connection the per-game totals come from it in one query (ch/pages/games.py)."""
     games = [game for game in storage.list_games() if allowed is None or game["id"] in allowed]
     offset = timedelta(minutes=timezone_offset_minutes)
     local_now = datetime.now(UTC) + offset
@@ -29,7 +30,15 @@ def overview(storage, allowed=None, timezone_offset_minutes=0, *, totals=True):
         game["storage_bytes"] = sum(
             path.stat().st_size for path in storage.game_files(game["id"]) if path.exists()
         )
-    for game in games if totals else []:
+    if totals and clickhouse is not None:
+        from .ch.pages import games as ch_games
+
+        found = ch_games.totals(
+            clickhouse, [game["id"] for game in games], today, yesterday, tomorrow
+        )
+        for game in games:
+            game.update(found[game["id"]])
+    for game in games if totals and clickhouse is None else []:
         with storage.connect(storage.game_path(game["id"])) as connection:
             source = insights.read_source(storage, connection)
             count = (
