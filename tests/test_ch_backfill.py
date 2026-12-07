@@ -37,14 +37,14 @@ def test_backfill_matches_synthetic_and_rerun_is_noop(
     assert "2026-09-" in output and "MISMATCH" not in output
     assert "ClickHouse events 0" not in output
     assert _counts(clickhouse) == total
-    progress = clickhouse.read("SELECT * FROM backfill_progress").result_rows
+    progress = clickhouse.read("SELECT * FROM backfill_progress FINAL").result_rows
 
     def no_copy(*args, **kwargs):
         pytest.fail("A completed backfill should not attempt to insert a block")
 
     monkeypatch.setattr(backfill, "insert_events", no_copy)
     assert backfill.copy_game(clickhouse, game_id, path, block_rows=137) == 0
-    assert clickhouse.read("SELECT * FROM backfill_progress").result_rows == progress
+    assert clickhouse.read("SELECT * FROM backfill_progress FINAL").result_rows == progress
     assert _counts(clickhouse) == total
 
 
