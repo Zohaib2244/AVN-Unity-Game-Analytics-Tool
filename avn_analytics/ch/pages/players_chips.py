@@ -66,12 +66,14 @@ def counts(clickhouse, storage, game_id, start, end, filters, items):
 
 
 def player_values(clickhouse, storage, game_id, players):
-    """player_chips.player_values for the listed players (a page of them)."""
+    """player_chips.player_values for the listed players."""
     if not players:
         return {}
     game = storage.get_game(game_id)
     found = {
         pid: {
+            # The media source of the player's first install record, as the kept rows keep it.
+            "source": row["media_source"],
             "campaign": row["campaign_max"],
             "cday": row["open_time"].date().isoformat() if row["open_time"] else None,
             "earned": row["ad_revenue"] + row["banner_revenue"],
