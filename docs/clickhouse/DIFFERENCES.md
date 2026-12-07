@@ -54,3 +54,27 @@ Python's underscore spelling (`1_000`), which no SDK sends; such a value is comp
 
 `true` / `false` parameters can't be sent (the API accepts only text and numbers), so the builder
 does not treat them as numbers the way SQLite's JSON functions did (`true` = 1).
+
+## Sessions (`ch/sessions.py`)
+
+Every session's state, outcome, length and time away, `session_report.playtime` and the session
+numbers of the Sessions page (`session_report.report` without the delivery and data-quality
+tables, which read the ingest records and move with that page in phase 5) are identical on the
+test games, including a crafted game with every end rule (several ends, `seq` ordering, final and
+background reasons, returns inside and beyond the timeout, launches after a background exit).
+
+### `seq` sent as text
+
+SessionState only counts a `seq` sent as a number. The SQL reads `seq` from its text on every
+event (reading each event's raw envelope for the value's type would cost a full read of the
+biggest column), so a `seq` sent as text that is a number (`"7"`) counts too. The SDK always
+sends it as a number.
+
+### Ties in replay order
+
+Where SessionState depended on the order it met events (the last event's player, version and
+platform; which of two ends with the same `seq`, or two ends without `seq` at the same client
+time, counts; the order of sums and of ties in "most common" lists), SQLite's order was the
+facts' insertion order among events with the same client time. ClickHouse uses the event ID
+there (the events table's own order). Only events that share a client time to the microsecond
+can be affected; none do in the test games.
