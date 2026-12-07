@@ -126,13 +126,28 @@ def _cost_state(storage, game, start_day, end_day):
     return state, rows
 
 
-def report(storage, game_id, start, end, filters, start_day, end_day, group_by=None, limit=25):
-    """Install sources with installs, retention, value per install by day, cost and return."""
+def report(
+    storage,
+    game_id,
+    start,
+    end,
+    filters,
+    start_day,
+    end_day,
+    group_by=None,
+    limit=25,
+    *,
+    loader=acquisition._load,
+):
+    """Install sources with installs, retention, value per install by day, cost and return.
+
+    `loader` reads the cohort (acquisition._load's answer; ch/pages/acquisition.py's from
+    ClickHouse)."""
     group_by = group_by or "campaign"
     if group_by not in GROUPS:
         raise ValueError(f"group_by is one of: {', '.join(GROUPS)}.")
     game = storage.get_game(game_id)
-    data = acquisition._load(storage, game_id, start, end, filters)
+    data = loader(storage, game_id, start, end, filters)
     if "players" not in data:
         return data
     last_day, first_day = data["last_day"], data["first_day"]
@@ -202,11 +217,22 @@ def report(storage, game_id, start, end, filters, start_day, end_day, group_by=N
     }
 
 
-def cohorts(storage, game_id, start, end, filters, start_day, end_day, campaign=None):
+def cohorts(
+    storage,
+    game_id,
+    start,
+    end,
+    filters,
+    start_day,
+    end_day,
+    campaign=None,
+    *,
+    loader=acquisition._load,
+):
     """Install-day cohorts of one campaign (or every paid one): cost, installs both ways, cost per
     install and the return by day since install; plus revenue and cost by calendar day."""
     game = storage.get_game(game_id)
-    data = acquisition._load(storage, game_id, start, end, filters)
+    data = loader(storage, game_id, start, end, filters)
     if "players" not in data:
         return data
     last_day, first_day = data["last_day"], data["first_day"]

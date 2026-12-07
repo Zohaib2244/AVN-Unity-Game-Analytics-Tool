@@ -853,11 +853,7 @@ def retention(storage, game_id, start, end, filters, timezone_offset_minutes=0):
     storage.get_game(game_id)
     definitions = storage.get_dictionary(game_id)
     labeler = stories.Labeler(definitions)
-    mapped_names = {
-        name
-        for name, definition in definitions.items()
-        if any(rule.get("action") == "session_start" for rule in definition.get("canonical", []))
-    }
+    mapped_names = retention_names(definitions)
     candidate_names = sorted({"session_start", *mapped_names})
     marks = ",".join("?" * len(candidate_names))
     player_lifetime.refreshed(storage, game_id)
@@ -927,24 +923,44 @@ def retention(storage, game_id, start, end, filters, timezone_offset_minutes=0):
 
     start_moment, end_moment = datetime.fromisoformat(start), datetime.fromisoformat(end)
     cohorts = {}
-    for player, sessions in starts.items():
+    for sessions in starts.values():
         first_moment, first_day = sessions[0]
         if not start_moment <= first_moment < end_moment:
             continue
-        cohort = cohorts.setdefault(first_day, {"players": set(), "active": {}})
-        cohort["players"].add(player)
-        cohort["active"][player] = {day for _, day in sessions}
+        cohort = cohorts.setdefault(first_day, {"players": 0, "returned": {}})
+        cohort["players"] += 1
+        active = {day for _, day in sessions}
+        for day in RETENTION_DAYS:
+            back = first_day + timedelta(days=day) in active
+            cohort["returned"][day] = cohort["returned"].get(day, 0) + back
+    return retention_answer(
+        storage, game_id, cohorts, anonymous_events, mapped_names, timezone_offset_minutes
+    )
 
+
+def retention_names(definitions):
+    """The event names a game's dictionary maps to the canonical session_start action."""
+    return {
+        name
+        for name, definition in definitions.items()
+        if any(rule.get("action") == "session_start" for rule in definition.get("canonical", []))
+    }
+
+
+def retention_answer(storage, game_id, cohorts, anonymous_events, mapped_names, offset_minutes):
+    """The Retention page from its cohorts: {first day: {"players": n, "returned": {day: n}}},
+    where returned[d] counts the cohort's players with a session start on day first + d."""
+    offset = timedelta(minutes=offset_minutes)
     latest_complete_day = (datetime.now(UTC) + offset).date() - timedelta(days=1)
     threshold = storage.analytics_thresholds(game_id)["retention_min_users"]
     result = []
     for cohort_day in sorted(cohorts):
         cohort = cohorts[cohort_day]
-        size = len(cohort["players"])
+        size = cohort["players"]
         retained = {}
         for day in RETENTION_DAYS:
             target = cohort_day + timedelta(days=day)
-            count = sum(target in cohort["active"][player] for player in cohort["players"])
+            count = cohort["returned"].get(day, 0)
             retained[str(day)] = (
                 {
                     "players": count,
@@ -982,7 +998,7 @@ def retention(storage, game_id, start, end, filters, timezone_offset_minutes=0):
             "anonymous_events": anonymous_events,
             "minimum_players": threshold,
             "low_sample": 0 < total_players < threshold,
-            "timezone_offset_minutes": timezone_offset_minutes,
+            "timezone_offset_minutes": offset_minutes,
             "qualifying_event": "session_start",
             "mapped_event_names": sorted(mapped_names),
             "latest_complete_day": latest_complete_day.isoformat(),

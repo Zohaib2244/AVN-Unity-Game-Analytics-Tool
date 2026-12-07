@@ -67,8 +67,10 @@ from . import (
 from .auth import AccessVerifier, Accounts, Principal
 from .ch import pages as ch_pages
 from .ch.ingest import EventIngest
+from .ch.pages import acquisition as ch_acquisition
 from .ch.pages import churn as ch_churn
 from .ch.pages import performance as ch_performance
+from .ch.pages import retention as ch_retention
 from .ch.pages import sessions as ch_sessions
 from .ch.pages import summary as ch_summary
 from .config import Settings
@@ -1274,7 +1276,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "retention",
             (days, chosen, tz_offset),
-            lambda: insights.retention(storage, str(game_id), *days, chosen, tz_offset),
+            ch_or_sqlite(
+                ch_retention.retention, insights.retention, str(game_id), *days, chosen, tz_offset
+            ),
         )
 
     # ─── Ads and Acquisition pages (ads.py, acquisition_report.py, costs.py) ───
@@ -1524,8 +1528,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             "acquisition",
             (days, chosen, group_by),
             lambda: _readable(
-                lambda: acquisition_report.report(
-                    storage, str(game_id), *days, chosen, start, end, group_by
+                ch_or_sqlite(
+                    ch_acquisition.report,
+                    acquisition_report.report,
+                    str(game_id),
+                    *days,
+                    chosen,
+                    start,
+                    end,
+                    group_by,
                 )
             ),
         )
@@ -1544,8 +1555,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             "acquisition-cohorts",
             (days, chosen, cohort),
             lambda: _readable(
-                lambda: acquisition_report.cohorts(
-                    storage, str(game_id), *days, chosen, start, end, cohort or None
+                ch_or_sqlite(
+                    ch_acquisition.cohorts,
+                    acquisition_report.cohorts,
+                    str(game_id),
+                    *days,
+                    chosen,
+                    start,
+                    end,
+                    cohort or None,
                 )
             ),
         )
