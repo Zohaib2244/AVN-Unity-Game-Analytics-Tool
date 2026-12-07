@@ -93,7 +93,8 @@ def events_sql(b, game_id, start, end, chosen=None):
 
 def sessions_sql(b, game_id, start, end, chosen=None, now=None, *, everything=False):
     """One row per session that started in [start, end) (every session read when `everything`),
-    with SessionState.summary's values as of `now` and what the report adds up."""
+    with SessionState.summary's values as of `now` and what the report adds up (including
+    `end_delays`: how long each of its session_end events took to arrive, in seconds)."""
     now = now or session_state.clock()
     key = "(ct, eid)"
     grouped = f"""
@@ -112,6 +113,8 @@ def sessions_sql(b, game_id, start, end, chosen=None, now=None, *, everything=Fa
                argMaxIf(timeout_v, {key}, timeout_v > 0) AS last_timeout,
                countIf(isNotNull(reason_v)) AS text_reasons,
                countIf(name = 'session_end') AS ends,
+               groupArrayIf((toUnixTimestamp64Micro(st) - toUnixTimestamp64Micro(ct)) / 1e6,
+                            name = 'session_end') AS end_delays,
                maxOrNullIf(duration_v, duration_v >= 0) AS reported,
                argMaxIf((seq, ct, reason_v),
                         (isNotNull(seq), ifNull(seq, 0),
@@ -169,7 +172,8 @@ def sessions_sql(b, game_id, start, end, chosen=None, now=None, *, everything=Fa
                timeouts = 0 AND text_reasons = 0 AS old_way,
                arrayMap(r -> (r.3, r.4), returns_all) AS returns,
                arrayMap(r -> r.3, trips_all) AS trip_causes,
-               arrayMap(r -> (r.1, r.2), trips_all) AS trip_keys
+               arrayMap(r -> (r.1, r.2), trips_all) AS trip_keys,
+               end_delays
         FROM ({grouped})
         {chosen_range}"""
 

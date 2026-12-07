@@ -66,6 +66,7 @@ from . import (
 from .auth import AccessVerifier, Accounts, Principal
 from .ch import pages as ch_pages
 from .ch.ingest import EventIngest
+from .ch.pages import sessions as ch_sessions
 from .ch.pages import summary as ch_summary
 from .config import Settings
 from .exports import build_export, period_bounds
@@ -1237,7 +1238,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "sessions",
             (days, chosen, tz_offset),
-            lambda: session_report.report(storage, str(game_id), *days, chosen, tz_offset),
+            ch_or_sqlite(
+                ch_sessions.report, session_report.report, str(game_id), *days, chosen, tz_offset
+            ),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/retention")

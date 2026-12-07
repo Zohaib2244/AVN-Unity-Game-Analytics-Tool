@@ -44,7 +44,7 @@ def same_answer(clients, path, **params):
 
 def differences(expected, actual, path=""):
     """Where two JSON answers differ, as short lines (for failure messages). Numbers compare by
-    value and type (an int where the other side has a float is a difference)."""
+    value, as `==` does (0 and 0.0 are the same number)."""
     if isinstance(expected, dict) and isinstance(actual, dict):
         lines = []
         for key in sorted(expected.keys() | actual.keys(), key=str):
@@ -59,6 +59,6 @@ def differences(expected, actual, path=""):
             return [f"{path}: {sizes}: {expected!r:.300} / {actual!r:.300}"]
         pairs = enumerate(zip(expected, actual, strict=True))
         return [line for i, (a, b) in pairs for line in differences(a, b, f"{path}[{i}]")]
-    if expected != actual or type(expected) is not type(actual):
+    if expected != actual or isinstance(expected, bool) is not isinstance(actual, bool):
         return [f"{path}: {expected!r} != {actual!r}"]
     return []

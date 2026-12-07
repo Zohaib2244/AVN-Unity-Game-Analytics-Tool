@@ -124,6 +124,18 @@ which usually gave that same order but not always.
 - Pinned by: `_settled` in `tests/test_ch_pages_wave_a.py` (both answers with ties ordered by
   value must be equal).
 
+### Previous runs that tie (Sessions)
+
+The Sessions page lists launches after a background exit by reason, most first, and ties in the
+order their first launch was met; ClickHouse meets them in time order (client time, then event
+ID). SQLite met them in the order its query plan read the events: time order without a segment,
+but another order (by player) when a segment or chip narrowed the players. The ad formats under
+them are ordered the same way.
+
+- Affected: the order of reasons (and formats) with equally many launches, under a segment.
+- Pinned by: `_runs_settled` in `tests/test_ch_pages_wave_a.py` (the segment cases compare with
+  ties ordered by reason; without a segment the order must be identical).
+
 ### Envelope values that were numbers, shown
 
 The parity fixture's old row with `"app_version": 7` (see "Envelope values that were numbers"

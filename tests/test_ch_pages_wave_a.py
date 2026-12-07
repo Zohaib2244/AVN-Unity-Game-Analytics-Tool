@@ -7,7 +7,7 @@ Where the answers differ on purpose, docs/clickhouse/DIFFERENCES.md says why and
 """
 
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from ch_pages import both_apps, differences, same_answer
@@ -15,7 +15,14 @@ from parity import FILTERS, ranges
 from synthetic import ANCHOR
 from test_ch_filters import _segment_filters
 
-from avn_analytics import ingest_meter, insights, website
+from avn_analytics import (
+    ingest_meter,
+    insights,
+    session_report,
+    session_state,
+    website,
+)
+from avn_analytics.ch.pages import sessions as ch_sessions
 from avn_analytics.ch.pages import summary as ch_summary
 from avn_analytics.models import timestamp
 
@@ -190,3 +197,177 @@ def test_overview_with_segments_matches(ch_games, kind, key):
     actual = ch_summary.summary(ch_games.clickhouse, storage, ch_games.sdk, *MONTH, chosen, 60)
     assert not differences(_settled(expected)[0], _settled(actual)[0])
     assert expected["events"]
+
+
+# --- Sessions ---------------------------------------------------------------------------------
+
+SESSION_CASES = [
+    case for case in CASES if case[4] in ("none", "hide_test", "version", "country", "builds")
+]
+
+
+@pytest.mark.parametrize("offset", [0, -480])
+@pytest.mark.parametrize(
+    ("game", "window", "start", "end", "label"),
+    SESSION_CASES,
+    ids=[f"{game}-{window}-{label}" for game, window, _, _, label in SESSION_CASES],
+)
+def test_sessions_page_matches(ch_games, monkeypatch, game, window, start, end, label, offset):
+    monkeypatch.setattr(session_state, "clock", lambda: ANCHOR + timedelta(minutes=10))
+    storage, game_id, chosen = ch_games.storage, getattr(ch_games, game), FILTERS[label]
+    expected = session_report.report(storage, game_id, start, end, chosen, offset)
+    actual = ch_sessions.report(ch_games.clickhouse, storage, game_id, start, end, chosen, offset)
+    assert not differences(expected, actual)
+    assert expected["sessions"] or label == "builds"
+    assert expected["quality"] or label == "builds"
+
+
+def _runs_settled(answer):
+    """The Sessions page with previous runs that tie (as many launches) ordered by reason, and ad
+    formats that tie by name: under a segment SQLite met them in another order (DIFFERENCES.md,
+    "Ties in replay order")."""
+    answer = json.loads(json.dumps(answer))
+    runs = answer["previous_runs"]
+    runs["rows"].sort(key=lambda row: (-row["launches"], row["reason"], str(row["importance"])))
+    launches = {}
+    for row in runs["rows"]:
+        for name, count in row["ads"].items():
+            launches[name] = launches.get(name, 0) + count
+    runs["formats"].sort(key=lambda name: (-launches[name], name))
+    return answer
+
+
+@pytest.mark.parametrize(("kind", "key"), SEGMENTED)
+def test_sessions_page_with_segments_matches(ch_games, kind, key):
+    storage, chosen = ch_games.storage, _segment_filters(kind, key)
+    expected = session_report.report(storage, ch_games.sdk, *MONTH, chosen, 0)
+    actual = ch_sessions.report(ch_games.clickhouse, storage, ch_games.sdk, *MONTH, chosen, 0)
+    assert not differences(_runs_settled(expected), _runs_settled(actual))
+
+
+def test_sessions_route(ch_games, apps):
+    for game in (ch_games.sdk, ch_games.parity):
+        path = f"/v1/games/{game}/insights/sessions"
+        sqlite, reads = same_answer(apps, path, start="2026-09-10", end="2026-09-29")
+        assert not differences(sqlite, reads)
+        assert sqlite["sessions"]
+
+
+def _delivered_batches(now):
+    """Sessions sent the four delivery ways from two platforms and versions, received now: ends
+    that arrive late, a session still open, one without an end, a launch after a background exit."""
+    counter = iter(range(1, 10_000))
+
+    def event(session, device, name, minutes, params=None, version="2.0", platform="android"):
+        return {
+            "event_id": f"00000000-0000-4000-a000-{next(counter):012d}",
+            "device_id": device,
+            "session_id": session,
+            "app_version": version,
+            "build": "200",
+            "platform": platform,
+            "environment": "production",
+            "name": name,
+            "params": params or {},
+            "client_ts": timestamp(now - timedelta(minutes=minutes)),
+        }
+
+    timeout = {"session_timeout_seconds": 600, "seq": 1}
+    end = {"end_reason": "quit", "duration_seconds": 40, "seq": 9}
+    return [
+        (
+            "app",
+            [
+                event("d-1", "p-1", "session_start", 90, timeout),
+                event("d-1", "p-1", "level_start", 89, {"level": 1, "seq": 2}),
+            ],
+        ),
+        ("quit", [event("d-1", "p-1", "session_end", 88, end)]),
+        (
+            "pause",
+            [
+                event("d-2", "p-2", "session_start", 300, timeout, "1.0", "ios"),
+                event("d-2", "p-2", "session_end", 296, end, "1.0", "ios"),
+            ],
+        ),
+        (
+            "worker",
+            [
+                event("d-3", "p-1", "session_start", 3000, timeout),
+                event("d-3", "p-1", "session_end", 2990, end),
+                event("d-4", "p-3", "session_start", 2000, timeout, "1.0", "ios"),
+            ],
+        ),
+        (
+            None,
+            [
+                event(
+                    "d-5",
+                    "p-3",
+                    "APP_ANALYSIS",
+                    5,
+                    {
+                        "STATE": "Launch",
+                        "PREV_EXIT": "Background",
+                        "PREV_EXIT_REASON": "LowMemory",
+                        "PREV_EXIT_AD": "None",
+                    },
+                ),
+                event("d-5", "p-3", "session_start", 4, timeout, "1.0", "ios"),
+            ],
+        ),
+        (
+            "app",
+            [
+                event("d-6", "p-2", "session_start", 3, timeout, "2.0", "ios"),
+                event("d-6", "p-2", "level_start", 2, {"level": 4, "seq": 2}, "2.0", "ios"),
+            ],
+        ),
+    ]
+
+
+@pytest.fixture(scope="module")
+def delivered(ch_games):
+    """A game whose batches came the four delivery ways (one sent twice, one refused)."""
+    from ch_load import load_game
+
+    from avn_analytics.models import Batch, GameCreate
+
+    storage = ch_games.storage
+    game_id = storage.register_game(
+        GameCreate(name="Delivered", bundle_id="com.avn.chdelivered", platform="android")
+    )["id"]
+    now = datetime.now(UTC)
+    batches = _delivered_batches(now)
+    for delivery, events in [*batches, batches[2]]:
+        storage.ingest(game_id, Batch.model_validate({"events": events}), "US", delivery)
+    storage.record_rejected(game_id, "android", "2.0", "app")
+    load_game(ch_games.clickhouse, storage, game_id)
+    return game_id, now
+
+
+@pytest.mark.parametrize(
+    "chosen",
+    [{}, {"platforms": ["ios"]}, {"exclude_app_versions": ["1.0"]}, {"countries": ["US"]}],
+    ids=["none", "ios", "not-1.0", "country"],
+)
+@pytest.mark.parametrize("later", [timedelta(minutes=1), timedelta(hours=3)])
+def test_sessions_delivery_and_quality_match(ch_games, delivered, monkeypatch, chosen, later):
+    game_id, now = delivered
+    monkeypatch.setattr(session_state, "clock", lambda: now + later)
+    storage = ch_games.storage
+    start, end = timestamp(now - timedelta(days=2)), timestamp(now + timedelta(days=1))
+    expected = session_report.report(storage, game_id, start, end, chosen, 0)
+    actual = ch_sessions.report(ch_games.clickhouse, storage, game_id, start, end, chosen, 0)
+    assert not differences(expected, actual)
+    assert expected["quality"] and expected["delivery"]
+    assert expected["ingest_counts_available"] == ("countries" not in chosen)
+    if not chosen:
+        assert {row["delivery"] for row in expected["delivery"]} == {
+            "app",
+            "quit",
+            "pause",
+            "worker",
+        }
+        assert sum(row["rejected"] for row in expected["quality"]) == 1
+        assert sum(row["duplicate_percent"] or 0 for row in expected["quality"])
