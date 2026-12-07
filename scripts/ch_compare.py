@@ -52,6 +52,7 @@ from avn_analytics import (
     website,
 )
 from avn_analytics.ch.pages import churn as ch_churn
+from avn_analytics.ch.pages import compare_wave_c
 from avn_analytics.ch.pages import performance as ch_performance
 from avn_analytics.ch.pages import sessions as ch_sessions
 from avn_analytics.ch.pages import summary as ch_summary
@@ -149,6 +150,7 @@ PAGES = [
         ranged=False,
     ),
 ]
+PAGES += [Page(**entry) for entry in compare_wave_c.ENTRIES]
 
 
 @contextmanager

@@ -7,17 +7,19 @@ gone or long gone. Python receives the totals per state and only the players lis
 churn_risk.MAX_LISTED, or MAX_EXPORT for the CSV), and churn_risk.answer words the page.
 
 The first-day behaviour notes (churn_risk._missing_early) read the listed players' first days
-here; which behaviour matters comes from the Who stays analysis (separators.py), which is not
-ported yet and still reads SQLite.
+here, and which behaviour matters comes from the Who stays analysis read here too
+(ch/pages/separators.py).
 
 Read without FINAL: distinct days and the last day can't be changed by a duplicate event.
 """
 
 from datetime import date, timedelta
+from functools import partial
 
 from ... import churn_risk
 from ..filters import IDENTIFIED, Binder, Scope, has, param, python_round
 from . import rows
+from . import separators as ch_separators
 
 _EPOCH = date(1970, 1, 1)
 STATE = f"""multiIf(
@@ -118,6 +120,7 @@ def at_risk(clickhouse, storage, game_id, which="any", limit=100, everything=Fal
             shown,
             last_day=lambda: _last_day(clickhouse, game_id),
             first_day_keys=lambda ids, keys: _first_day_keys(clickhouse, game_id, ids, keys),
+            analyse=partial(ch_separators.analyse, clickhouse),
         )
 
     return churn_risk.answer(as_of, totals, listing, which, limit, everything, early)

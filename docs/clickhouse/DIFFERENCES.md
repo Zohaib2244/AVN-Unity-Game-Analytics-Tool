@@ -165,6 +165,50 @@ Churn risk counts distinct days and players only, which a duplicate cannot chang
 - Affected: only the seconds to minutes between such a race and the next merge; SQLite never
   stored the duplicate.
 
+### Order of rows that tie (Ads)
+
+The Ads lists cut at a limit or ordered by a count (revenue groups, health groups and load errors,
+serving groups, load failures, creatives, a failure's ad units, countries, versions, placements
+and players) order rows that tie on that count by value: first value first when every row fits
+under the limit, last value first when the limit cuts (`_top` in `ch/pages/ads.py`). SQLite left
+them to its sorter, which gave either order depending on the query plan.
+
+- Affected: only the order of tied rows, and which of them is last when a tie straddles a limit.
+- Pinned by: `_serving_settled` and `_failure_settled` in `tests/test_ch_pages_wave_c.py` (both
+  answers with ties ordered by value must be equal); every other Ads list is compared as is.
+
+### Parameter values sent as numbers, shown as groups (Ads, Acquisition)
+
+As on Performance (above): an ad's FORMAT, PLACEMENT, NETWORK, AD_UNIT, REASON or CREATIVE_ID, and
+an install record's MEDIA_SOURCE, CAMPAIGN, CHANNEL, AD, SITE_ID or AF_STATUS, sent as a JSON
+number is shown as its text (`"3"`); SQLite showed the number `3`. The SDK sends them as text.
+
+### No size refusal (Retention)
+
+SQLite answered 400 "Too many session starts to analyze" when the filtered session starts of all
+time passed `MAX_FUNNEL_EVENTS`, because it replayed them in Python. ClickHouse counts them in SQL
+and always answers (within the query limits, which give the usual 503 when hit).
+
+### Which players a very large cohort keeps (Acquisition)
+
+Acquisition reads at most `acquisition.MAX_PLAYERS` (200,000) players whose first open is in the
+range. SQLite kept whichever 200,000 its query met first; ClickHouse keeps the earliest first
+opens (then by player). No game is near the limit.
+
+### No size refusal (Funnels)
+
+Like Retention: SQLite answered 400 "Too many events in this range for a funnel" past
+`MAX_FUNNEL_EVENTS` step events; ClickHouse folds each player's steps in SQL and always answers
+within the query limits. Every number is otherwise the same (`test_funnel_matches`).
+
+### No size refusal (Journeys)
+
+The same for Journeys and its player list: SQLite answered 400 "Too many events in this range"
+past `MAX_FUNNEL_EVENTS` events in the range, because it walked them all in Python. ClickHouse
+walks each player's events in SQL and sends Python only the events between the two steps (at
+most `MAX_PLAYER_EVENTS` per player), so it answers. Both refusals are pinned by
+`test_no_size_refusal`; every answer is otherwise the same (`test_journeys_match`).
+
 ## Pages, wave B (`ch/pages/`, phase 5)
 
 Filter menus, the mappings verdict, Events and one event's detail, Content / catalog, one

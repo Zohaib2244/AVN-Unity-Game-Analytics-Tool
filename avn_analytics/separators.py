@@ -92,42 +92,75 @@ def _chip(feature):
     return None
 
 
-def compare(features, outcome_set, eligible, min_group=MIN_GROUP, min_points=MIN_POINTS, z=Z):
+def compare(features, outcome_set, eligible, min_group=None, min_points=None, z=None):
     """Pure: `features` is a list of {"label", "kind", "players": set}; `outcome_set` the eligible
     players who met the outcome; `eligible` all players counted. Returns the findings (ranked by
     the gap), each with both sides' counts and a sentence."""
+
+    def counted():
+        for feature in features:
+            readbudget.check()  # each one intersects sets of every eligible player
+            with_ = feature["players"] & eligible
+            yield {
+                **feature,
+                "players": with_,
+                "count": len(with_),
+                "reached": len(with_ & outcome_set),
+            }
+
+    everyone = frozenset(eligible)
+    return ranked(
+        counted(),
+        len(outcome_set),
+        len(eligible),
+        lambda feature: frozenset(feature["players"]),
+        lambda signature: everyone - signature,
+        min_group,
+        min_points,
+        z,
+    )
+
+
+COUNTS = ("players", "count", "reached", "signature")
+
+
+def ranked(features, reached, total, signature, opposite, min_group=None, min_points=None, z=None):
+    """Pure: the findings from counted features: each has `count` (eligible players with it) and
+    `reached` (of those, who met the outcome); `reached` and `total` are the same for everyone.
+    `signature(feature)` is equal for two features exactly when they hold the same players, and
+    `opposite(signature)` is the signature of the other eligible players. The limits default to
+    MIN_GROUP, MIN_POINTS and Z."""
+    min_group = MIN_GROUP if min_group is None else min_group
+    min_points = MIN_POINTS if min_points is None else min_points
+    z = Z if z is None else z
     candidates = []
-    total = len(eligible)
     for feature in features:
-        readbudget.check()  # each one intersects sets of every eligible player
-        with_ = feature["players"] & eligible
-        if len(with_) < min_group or total - len(with_) < min_group:
+        players = feature["count"]
+        if players < min_group or total - players < min_group:
             continue
-        a = {"reached": len(with_ & outcome_set), "players": len(with_)}
-        without = total - len(with_)
-        b = {"reached": len(outcome_set) - a["reached"], "players": without}
+        a = {"reached": feature["reached"], "players": players}
+        b = {"reached": reached - a["reached"], "players": total - players}
         gap = player_groups.difference(a, b, z)
         if gap is None or gap["includes_zero"] or abs(gap["percentage_points"]) < min_points:
             continue
         item = {
-            **{k: v for k, v in feature.items() if k != "players"},
+            **{k: v for k, v in feature.items() if k not in COUNTS},
             "with": {**a, "rate": round(a["reached"] / a["players"], 4)},
             "without": {**b, "rate": round(b["reached"] / b["players"], 4)},
             "points": gap["percentage_points"],
             "interval": gap["interval"],
         }
-        candidates.append((item, frozenset(with_)))
+        candidates.append((item, signature(feature)))
     # The same players, or exactly the opposite players ("completed" and "failed"), say the same
     # thing twice: keep the one that reads as "more likely", else the first.
     candidates.sort(
         key=lambda pair: (pair[0]["points"] < 0, -abs(pair[0]["points"]), pair[0]["label"])
     )
     found, seen = [], set()
-    everyone = frozenset(eligible)
-    for item, signature in candidates:
-        if signature in seen or (everyone - signature) in seen:
+    for item, signed in candidates:
+        if signed in seen or opposite(signed) in seen:
             continue
-        seen.add(signature)
+        seen.add(signed)
         found.append(item)
     found.sort(key=lambda item: (-abs(item["points"]), item["label"]))
     return found
@@ -167,8 +200,8 @@ def _cohort(connection, source, start, end, filters, outcome, window_days):
         )
 
 
-def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=1):
-    """Which first-day facts go with coming back (or paying), as ranked findings in words."""
+def checked(outcome, window_days):
+    """(the outcome's words, its day, the window) after checking the question."""
     if outcome not in OUTCOMES:
         raise ValueError(f"outcome is one of: {', '.join(OUTCOMES)}.")
     window_days = int(window_days or 1)
@@ -179,6 +212,56 @@ def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=
         raise ValueError(
             f"To look at {window_days} days of play, ask about day {window_days} or later."
         )
+    return label, day, window_days
+
+
+NO_PURCHASES = {
+    "available": False,
+    "note": "The game sends no purchases (IAP_ANALYSIS Purchased), so there is "
+    "nobody to compare payers with.",
+}
+NO_COHORT = {
+    "available": False,
+    "note": "No player opened the game for the first time in this range (with these filters).",
+}
+
+
+def too_few(eligible, met, label):
+    """The answer when the two sides are too small to compare, else None."""
+    if eligible < 2 * MIN_GROUP or not met or met == eligible:
+        return {
+            "available": False,
+            "note": f"Too few players to compare: {eligible:,} first-time players "
+            f"with their day over, {met:,} of whom {label}. Pick a wider range.",
+        }
+    return None
+
+
+def skipped_names(outcome):
+    """SDK bookkeeping says nothing about play (sessions have their own fact); attribution
+    arrives whenever; purchases are the outcome when the question is who pays."""
+    return sorted({*insights.SDK_EVENTS, ATTRIBUTION, *([IAP_EVENT] if outcome == "pays" else [])})
+
+
+def event_feature(labeler, key, window_days, at_least=1):
+    """An event fact (without its players): sent `key` (at least `at_least` times)."""
+    fact_label, human = _event_label(labeler, key, window_days, at_least)
+    if at_least <= 1:
+        return {"kind": "event", "key": key, "human": human, "label": fact_label}
+    return {"kind": "event", "key": key, "human": human, "at_least": at_least, "label": fact_label}
+
+
+def sessions_feature(window_days):
+    return {"kind": "sessions", "label": f"played two or more sessions {_times(window_days)}"}
+
+
+def category_feature(name, value):
+    return {"kind": name, "value": value, "label": CATEGORIES[name].format(value)}
+
+
+def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=1):
+    """Which first-day facts go with coming back (or paying), as ranked findings in words."""
+    label, day, window_days = checked(outcome, window_days)
     storage.get_game(game_id)
     player_lifetime.refreshed(storage, game_id)
     with storage.connect(storage.game_path(game_id)) as connection:
@@ -204,11 +287,7 @@ def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=
                 [IAP_EVENT],
             ).fetchone()
         ):
-            return {
-                "available": False,
-                "note": "The game sends no purchases (IAP_ANALYSIS Purchased), so there is "
-                "nobody to compare payers with.",
-            }
+            return dict(NO_PURCHASES)
         if kept is None:
             _cohort(connection, source, start, end, filters, outcome, window_days)
         cohort = {
@@ -216,11 +295,7 @@ def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=
             for row in connection.execute("SELECT pid, cday FROM sep_cohort")
         }
         if not cohort:
-            return {
-                "available": False,
-                "note": "No player opened the game for the first time in this range "
-                "(with these filters).",
-            }
+            return dict(NO_COHORT)
         last_day = connection.execute(
             f"SELECT substr({source.text(f'max({source.time})')}, 1, 10) FROM {table}"
         ).fetchone()[0]
@@ -254,17 +329,10 @@ def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=
                     )
                 }
         met &= eligible
-        if len(eligible) < 2 * MIN_GROUP or not met or len(met) == len(eligible):
-            return {
-                "available": False,
-                "note": f"Too few players to compare: {len(eligible):,} first-time players "
-                f"with their day over, {len(met):,} of whom {label}. Pick a wider range.",
-            }
-        # SDK bookkeeping says nothing about play (sessions have their own fact); attribution
-        # arrives whenever; purchases are the outcome when the question is who pays.
-        skipped = sorted(
-            {*insights.SDK_EVENTS, ATTRIBUTION, *([IAP_EVENT] if outcome == "pays" else [])}
-        )
+        refused = too_few(len(eligible), len(met), label)
+        if refused:
+            return refused
+        skipped = skipped_names(outcome)
         marks = ",".join("?" * len(skipped))
         # The first days of each player's play: a time range on the player index when the cohort
         # came from the kept rows (the same UTC days), else a test of every event's day.
@@ -327,47 +395,27 @@ def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=
     features = []
     popular = sorted(counts.items(), key=lambda item: (-len(item[1]), item[0]))[:MAX_KEYS]
     for key, per_player in readbudget.ticked(popular):
-        fact_label, human = _event_label(labeler, key, window_days)
-        features.append(
-            {
-                "kind": "event",
-                "key": key,
-                "human": human,
-                "label": fact_label,
-                "players": set(per_player),
-            }
-        )
+        features.append({**event_feature(labeler, key, window_days), "players": set(per_player)})
         values = sorted(per_player.values())
         usual = max(2, values[len(values) // 2])
         repeat = {pid for pid, n in readbudget.ticked(per_player.items()) if n >= usual}
         if repeat and len(repeat) != len(per_player):
-            features.append(
-                {
-                    "kind": "event",
-                    "key": key,
-                    "human": human,
-                    "at_least": usual,
-                    "label": _event_label(labeler, key, window_days, usual)[0],
-                    "players": repeat,
-                }
-            )
-    features.append(
-        {
-            "kind": "sessions",
-            "label": f"played two or more sessions {_times(window_days)}",
-            "players": sessions & eligible,
-        }
-    )
-    for name, phrase in CATEGORIES.items():
+            features.append({**event_feature(labeler, key, window_days, usual), "players": repeat})
+    features.append({**sessions_feature(window_days), "players": sessions & eligible})
+    for name in CATEGORIES:
         groups = {}
         for pid, value in readbudget.ticked(attributes[name].items()):
             if value and value != "unknown" and pid in eligible:
                 groups.setdefault(value, set()).add(pid)
         for value, members in groups.items():
-            features.append(
-                {"kind": name, "value": value, "label": phrase.format(value), "players": members}
-            )
+            features.append({**category_feature(name, value), "players": members})
     found = compare(features, met, eligible)
+    return answer(found, outcome, window_days, len(eligible), len(met), len(features))
+
+
+def answer(found, outcome, window_days, eligible, met, facts_tried):
+    """The page from the ranked findings and the counts."""
+    label = OUTCOMES[outcome][0]
     for item in found:
         item["words"] = _words(item, label)
         chip = _chip(item)
@@ -375,17 +423,16 @@ def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=
             item["chip"] = chip
     more = [item for item in found if item["points"] > 0][:MAX_SHOWN]
     fewer = [item for item in found if item["points"] < 0][:MAX_SHOWN]
-    base = len(met) / len(eligible)
+    base = met / eligible
     window = _times(window_days)
     if found:
         top = max(found, key=lambda item: abs(item["points"]))
         summary = (
-            f"{_pct(base)} of {len(eligible):,} new players {label}. The biggest gap: "
-            f"{top['words']}."
+            f"{_pct(base)} of {eligible:,} new players {label}. The biggest gap: {top['words']}."
         )
     else:
         summary = (
-            f"{_pct(base)} of {len(eligible):,} new players {label}. Nothing they did {window} "
+            f"{_pct(base)} of {eligible:,} new players {label}. Nothing they did {window} "
             "separates the two groups clearly."
         )
     return {
@@ -406,10 +453,10 @@ def analyse(storage, game_id, start, end, filters, outcome="day_7", window_days=
             f"{MIN_POINTS:g} points that holds up under a wide margin (99.9%), because many "
             "facts are tried. This is association, not cause."
         ),
-        "players": len(eligible),
-        "outcome_players": len(met),
+        "players": eligible,
+        "outcome_players": met,
         "rate": round(base, 4),
-        "facts_tried": len(features),
+        "facts_tried": facts_tried,
         "more_likely": more,
         "less_likely": fewer,
     }

@@ -67,18 +67,27 @@ from . import (
 from .auth import AccessVerifier, Accounts, Principal
 from .ch import pages as ch_pages
 from .ch.ingest import EventIngest
+from .ch.pages import acquisition as ch_acquisition
+from .ch.pages import ads as ch_ads
 from .ch.pages import catalog as ch_catalog
 from .ch.pages import churn as ch_churn
+from .ch.pages import device_specs as ch_device_specs
 from .ch.pages import events_page as ch_events
 from .ch.pages import facets as ch_facets
+from .ch.pages import funnel as ch_funnel
+from .ch.pages import journeys as ch_journeys
 from .ch.pages import levels_difficulty as ch_levels_difficulty
 from .ch.pages import mappings_status as ch_mappings_status
 from .ch.pages import performance as ch_performance
 from .ch.pages import players_chips as ch_players_chips
 from .ch.pages import players_list as ch_players_list
 from .ch.pages import players_summary as ch_players_summary
+from .ch.pages import retention as ch_retention
+from .ch.pages import separators as ch_separators
 from .ch.pages import sessions as ch_sessions
+from .ch.pages import story as ch_story
 from .ch.pages import summary as ch_summary
+from .ch.pages import versions as ch_versions
 from .config import Settings
 from .exports import build_export, period_bounds
 from .mcp_keys import McpKeys
@@ -845,7 +854,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     @admin_api.get("/v1/games/{game_id}/versions")
     def list_versions(game_id: UUID, principal: Current):
-        return cleanup.versions(storage, str(game_id))
+        return ch_or_sqlite(ch_versions.versions, cleanup.versions, str(game_id))()
 
     @admin_api.post("/v1/games/{game_id}/versions/delete", status_code=202)
     def delete_versions(game_id: UUID, body: DeleteVersions, principal: Manager):
@@ -1284,7 +1293,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "retention",
             (days, chosen, tz_offset),
-            lambda: insights.retention(storage, str(game_id), *days, chosen, tz_offset),
+            ch_or_sqlite(
+                ch_retention.retention, insights.retention, str(game_id), *days, chosen, tz_offset
+            ),
         )
 
     # ─── Ads and Acquisition pages (ads.py, acquisition_report.py, costs.py) ───
@@ -1311,8 +1322,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             "ad-revenue",
             (days, chosen, group_by, then_by, player),
             lambda: _readable(
-                lambda: ads.revenue(
-                    storage,
+                ch_or_sqlite(
+                    ch_ads.revenue,
+                    ads.revenue,
                     str(game_id),
                     *days,
                     chosen,
@@ -1338,7 +1350,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "ad-states",
             (days, chosen, player),
-            lambda: ad_report.states(storage, str(game_id), *days, chosen, player or None),
+            ch_or_sqlite(
+                ch_ads.states, ad_report.states, str(game_id), *days, chosen, player or None
+            ),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/ads/failures")
@@ -1355,7 +1369,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "ad-failures",
             (days, chosen, player),
-            lambda: ad_report.failures(storage, str(game_id), *days, chosen, player or None),
+            ch_or_sqlite(
+                ch_ads.failures, ad_report.failures, str(game_id), *days, chosen, player or None
+            ),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/ads/failure")
@@ -1376,8 +1392,16 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             "ad-failure",
             (days, chosen, format, kind, reason, player),
             lambda: _readable(
-                lambda: ad_report.failure(
-                    storage, str(game_id), *days, chosen, format, kind, reason, player or None
+                ch_or_sqlite(
+                    ch_ads.failure,
+                    ad_report.failure,
+                    str(game_id),
+                    *days,
+                    chosen,
+                    format,
+                    kind,
+                    reason,
+                    player or None,
                 )
             ),
         )
@@ -1395,7 +1419,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "ad-delivery",
             (days, chosen),
-            lambda: ads.delivery(storage, str(game_id), *days, chosen),
+            ch_or_sqlite(ch_ads.delivery, ads.delivery, str(game_id), *days, chosen),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/ads/placements")
@@ -1412,7 +1436,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "ad-placements",
             (days, chosen),
-            lambda: ads.placements(storage, str(game_id), *days, chosen),
+            ch_or_sqlite(ch_ads.placements, ads.placements, str(game_id), *days, chosen),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/ads/creatives")
@@ -1428,7 +1452,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "ad-creatives",
             (days, chosen),
-            lambda: ads.creatives(storage, str(game_id), *days, chosen, 40),
+            ch_or_sqlite(ch_ads.creatives, ads.creatives, str(game_id), *days, chosen, 40),
         )
 
     @admin_api.get("/v1/games/{game_id}/events/live")
@@ -1516,7 +1540,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "separators",
             (days, chosen, outcome, window_days),
-            lambda: separators.analyse(storage, str(game_id), *days, chosen, outcome, window_days),
+            ch_or_sqlite(
+                ch_separators.analyse,
+                separators.analyse,
+                str(game_id),
+                *days,
+                chosen,
+                outcome,
+                window_days,
+            ),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/acquisition")
@@ -1534,8 +1566,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             "acquisition",
             (days, chosen, group_by),
             lambda: _readable(
-                lambda: acquisition_report.report(
-                    storage, str(game_id), *days, chosen, start, end, group_by
+                ch_or_sqlite(
+                    ch_acquisition.report,
+                    acquisition_report.report,
+                    str(game_id),
+                    *days,
+                    chosen,
+                    start,
+                    end,
+                    group_by,
                 )
             ),
         )
@@ -1554,8 +1593,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             "acquisition-cohorts",
             (days, chosen, cohort),
             lambda: _readable(
-                lambda: acquisition_report.cohorts(
-                    storage, str(game_id), *days, chosen, start, end, cohort or None
+                ch_or_sqlite(
+                    ch_acquisition.cohorts,
+                    acquisition_report.cohorts,
+                    str(game_id),
+                    *days,
+                    chosen,
+                    start,
+                    end,
+                    cohort or None,
                 )
             ),
         )
@@ -1610,7 +1656,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "funnel",
             (days, body),
-            lambda: insights.funnel(storage, str(game_id), *days, body),
+            ch_or_sqlite(ch_funnel.funnel, insights.funnel, str(game_id), *days, body),
         )
 
     @admin_api.post("/v1/games/{game_id}/insights/journeys")
@@ -1622,7 +1668,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "journeys",
             (days, body),
-            lambda: journeys.journeys(storage, str(game_id), *days, body),
+            ch_or_sqlite(ch_journeys.journeys_page, journeys.journeys, str(game_id), *days, body),
         )
 
     @admin_api.post("/v1/games/{game_id}/insights/journeys/players")
@@ -1634,7 +1680,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "journey_players",
             (days, body),
-            lambda: journeys.journey_players(storage, str(game_id), *days, body),
+            ch_or_sqlite(
+                ch_journeys.journey_players, journeys.journey_players, str(game_id), *days, body
+            ),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/story")
@@ -1646,13 +1694,14 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         hidden: bool = False,
         tz_offset: TimezoneOffset = 0,
     ):
-        return journeys.player_story(
-            storage,
+        return ch_or_sqlite(
+            ch_story.player_story,
+            journeys.player_story,
             str(game_id),
             player,
             *day_range(start, end, tz_offset),
             show_hidden=hidden,
-        )
+        )()
 
     @admin_api.get("/v1/games/{game_id}/insights/player-summary")
     def insights_player_summary(
@@ -1672,7 +1721,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         player: Annotated[str, Query(min_length=1, max_length=128)],
     ):
         try:
-            return device_specs.for_player(storage, str(game_id), player)
+            return ch_or_sqlite(
+                ch_device_specs.for_player, device_specs.for_player, str(game_id), player
+            )()
         except device_specs.DeviceSpecsNotFound as error:
             raise HTTPException(404, str(error)) from error
         except device_specs.DeviceSpecsUnavailable as error:

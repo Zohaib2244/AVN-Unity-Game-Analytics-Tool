@@ -272,13 +272,35 @@ def player_story(storage, game_id, player, start, end, show_hidden=False):
                 values.pop("STATE", None)
                 values.pop("seq", None)
                 snapshots[key] = {"at": found["client_ts"], "values": values}
+    rows = [{**row, "params": json.loads(row["params"] or "{}")} for row in map(dict, rows)]
+    if latest_profile:
+        latest_profile = dict(latest_profile)
+        latest_profile["params"] = json.loads(latest_profile["params"] or "{}")
+    return story_answer(
+        labeler,
+        player,
+        rows,
+        dict(latest_info) if latest_info else None,
+        latest_profile,
+        snapshots,
+        show_hidden,
+        archive_note,
+    )
+
+
+def story_answer(
+    labeler, player, rows, latest_info, latest_profile, snapshots, show_hidden, archive_note=None
+):
+    """player_story's answer from the player's events of the range (time order, params parsed),
+    their latest event (envelope fields and environment), latest session start (params parsed)
+    and latest snapshots."""
     events = [
         {
             "name": row["name"],
             "client_ts": row["client_ts"],
             "server_ts": row["server_ts"],
             "session_id": row["session_id"],
-            "params": json.loads(row["params"] or "{}"),
+            "params": row["params"],
             "app_version": row["app_version"],
         }
         for row in rows
@@ -286,8 +308,8 @@ def player_story(storage, game_id, player, start, end, show_hidden=False):
     shown = events
     chapters = stories.story(shown, labeler, show_hidden)
     last = rows[-1] if rows else None
-    latest_payload = dict(latest_info) if latest_info else {}
-    profile = json.loads(latest_profile["params"] or "{}") if latest_profile else {}
+    latest_payload = latest_info or {}
+    profile = latest_profile["params"] if latest_profile else {}
     total_play_seconds = round(sum(chapter["seconds"] for chapter in chapters), 1)
     levels = [
         segment
@@ -329,8 +351,8 @@ def player_story(storage, game_id, player, start, end, show_hidden=False):
     }
 
 
-def _player_flows(storage, game_id, start, end, query):
-    """Per player: the events between the start step and the end step, and how it ended."""
+def route(query):
+    """(origin step, goal step, window in seconds or None, one session only, names ignored)."""
     steps = query["steps"]
     first, last = query.get("route_from", 1), query.get("route_to") or len(steps)
     if not 1 <= first < last <= len(steps):
@@ -338,7 +360,28 @@ def _player_flows(storage, game_id, start, end, query):
     origin, goal = steps[first - 1], steps[last - 1]
     window = query["window_hours"] * 3600 if query.get("window_hours") else None
     one_session = query.get("span", "session") == "session"
-    ignore = set(query.get("ignore") or [])
+    return origin, goal, window, one_session, set(query.get("ignore") or [])
+
+
+def flow(labeler, player, status, last, events, one_session):
+    """One player's flow: the shape of the events between the two steps and how it ended."""
+    chapters = stories.story(events, labeler)
+    signature = stories.story_signature(chapters, one_session)
+    shown = signature[:MAX_SIGNATURE] + (("…",) if len(signature) > MAX_SIGNATURE else ())
+    segments = [segment for chapter in chapters for segment in chapter["segments"]]
+    return {
+        "player": player,
+        "status": status or "stopped",
+        "last": last,
+        "signature": shown,
+        "exit": segments[-1].get("exit") if segments else None,
+        "line": " → ".join(segment["text"] for segment in segments[:6]),
+    }
+
+
+def _player_flows(storage, game_id, start, end, query):
+    """Per player: the events between the start step and the end step, and how it ended."""
+    origin, goal, window, one_session, ignore = route(query)
     labeler = stories.Labeler(_definitions(storage, game_id))
     results = []
     with (
@@ -369,19 +412,15 @@ def _player_flows(storage, game_id, start, end, query):
         def finish():
             if current is None:
                 return
-            chapters = stories.story(current["events"], labeler)
-            signature = stories.story_signature(chapters, one_session)
-            shown = signature[:MAX_SIGNATURE] + (("…",) if len(signature) > MAX_SIGNATURE else ())
-            segments = [segment for chapter in chapters for segment in chapter["segments"]]
             results.append(
-                {
-                    "player": current["player"],
-                    "status": current["status"] or "stopped",
-                    "last": current["last"],
-                    "signature": shown,
-                    "exit": segments[-1].get("exit") if segments else None,
-                    "line": " → ".join(segment["text"] for segment in segments[:6]),
-                }
+                flow(
+                    labeler,
+                    current["player"],
+                    current["status"],
+                    current["last"],
+                    current["events"],
+                    one_session,
+                )
             )
 
         for row in readbudget.ticked(rows):
@@ -445,7 +484,11 @@ def _cached_player_flows(storage, game_id, start, end, query):
 def journeys(storage, game_id, start, end, query):
     """Players grouped by the shape of what they did between two funnel steps."""
     storage.get_game(game_id)
-    flows, origin, goal = _cached_player_flows(storage, game_id, start, end, query)
+    return journeys_answer(*_cached_player_flows(storage, game_id, start, end, query))
+
+
+def journeys_answer(flows, origin, goal):
+    """The Journeys page from the players' flows (in player order)."""
     total = len(flows)
     groups = Counter((flow["signature"], flow["status"]) for flow in readbudget.ticked(flows))
     statuses = Counter(flow["status"] for flow in readbudget.ticked(flows))
@@ -487,7 +530,11 @@ def journey_players(storage, game_id, start, end, query):
     """The players behind one journey or one exit, latest first."""
     storage.get_game(game_id)
     flows, _, _ = _cached_player_flows(storage, game_id, start, end, query)
-    target = query["target"]
+    return players_answer(flows, query["target"])
+
+
+def players_answer(flows, target):
+    """The players behind one journey or one exit (`target`), from the flows in player order."""
     chosen = []
     for flow in readbudget.ticked(flows):
         if target.get("exit") is not None:

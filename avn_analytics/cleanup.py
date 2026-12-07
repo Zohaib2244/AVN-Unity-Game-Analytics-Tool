@@ -63,9 +63,15 @@ def versions(storage, game_id):
                     FROM {table} WHERE {version} IS NOT NULL GROUP BY 1""",
                 args,
             ).fetchall()
+    return versions_answer(game_id, [dict(row) for row in rows])
+
+
+def versions_answer(game_id, rows):
+    """The version list: its rows (app_version, events, players, first_seen, last_seen) and the
+    versions being deleted now."""
     with _lock:
         deleting = sorted(_running.get(game_id, ()))
-    return {"versions": [dict(row) for row in rows], "deleting": deleting}
+    return {"versions": rows, "deleting": deleting}
 
 
 def start(storage, game_id, chosen, confirm, done=None):

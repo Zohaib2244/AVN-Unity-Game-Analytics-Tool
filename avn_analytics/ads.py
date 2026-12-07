@@ -291,10 +291,7 @@ def revenue(
     then_by splits each group once more (network, then format): every group gets a `split` of
     the second dimension's values with their own impressions, revenue and eCPM.
     """
-    group_by = _choice(group_by, REVENUE_GROUPS, "format", "group_by")
-    if then_by:
-        then_by = _choice(then_by, REVENUE_GROUPS, "format", "then_by")
-        then_by = None if then_by == group_by else then_by
+    group_by, then_by = revenue_choices(group_by, then_by)
     storage.get_game(game_id)
     if player is None:
         event_days.refreshed(storage, game_id)
@@ -309,11 +306,24 @@ def revenue(
             )
         if data is None:
             data = _revenue_live(connection, source, start, end, filters, player, group_by, then_by)
-        if not data:
-            return _absent("ad events", "AD_ANALYSIS")
-        counts, banner, active, groups, matrix = data
-        groups = groups[: max(1, min(int(limit), 40))]
-        activity = active
+    return revenue_answer(data, group_by, then_by, limit)
+
+
+def revenue_choices(group_by, then_by):
+    """The revenue grouping asked for: (group_by, then_by or None), checked."""
+    group_by = _choice(group_by, REVENUE_GROUPS, "format", "group_by")
+    if then_by:
+        then_by = _choice(then_by, REVENUE_GROUPS, "format", "then_by")
+        then_by = None if then_by == group_by else then_by
+    return group_by, then_by
+
+
+def revenue_answer(data, group_by, then_by, limit):
+    """revenue()'s answer from (counts, banner, active, groups, matrix), or None for no ads."""
+    if not data:
+        return _absent("ad events", "AD_ANALYSIS")
+    counts, banner, activity, groups, matrix = data
+    groups = groups[: max(1, min(int(limit), 40))]
     full = counts["revenue"] or 0.0
     banner_money = banner["revenue"] or 0.0
     total = full + banner_money
@@ -475,6 +485,11 @@ def health(storage, game_id, start, end, filters, group_by=None, limit=15, conne
                 FROM ad_health WHERE error IS NOT NULL AND error != ''
                 GROUP BY 1, 2 ORDER BY snapshots DESC LIMIT 10"""
         ).fetchall()
+    return health_answer(total, groups, errors, group_by)
+
+
+def health_answer(total, groups, errors, group_by):
+    """health()'s answer from its total row, group rows and last load errors."""
     return {
         "available": True,
         "means": (
@@ -541,6 +556,14 @@ def serving(storage, game_id, start, end, filters, group_by=None, limit=15, conn
                 (MAX_GAP_ROWS,),
             )
         ]
+    return serving_answer(
+        rows, reasons, sessions, shows, len(gaps), median(gaps) if gaps else None, group_by
+    )
+
+
+def serving_answer(rows, reasons, sessions, shows, gap_count, gap_median, group_by):
+    """serving()'s answer from its group rows, Blocked/Failed reasons, the range's sessions, the
+    ads shown, and the gaps between interstitials in one session (how many, their median)."""
     by_value = {}
     for row in reasons:
         by_value.setdefault(row["value"], {}).setdefault(row["state"], {})[row["reason"]] = row[
@@ -576,8 +599,10 @@ def serving(storage, game_id, start, end, filters, group_by=None, limit=15, conn
         "pacing": {
             "sessions": sessions,
             "ads_shown_per_session": round(shows / sessions, 2) if sessions else None,
-            "interstitials_in_same_session_gaps": len(gaps),
-            "median_seconds_between_interstitials": round(median(gaps), 1) if gaps else None,
+            "interstitials_in_same_session_gaps": gap_count,
+            "median_seconds_between_interstitials": round(gap_median, 1)
+            if gap_median is not None
+            else None,
         },
     }
 
@@ -811,6 +836,10 @@ def delivery(storage, game_id, start, end, filters):
                     ORDER BY loads DESC LIMIT 10"""
             )
         ]
+    return delivery_answer(served, healthy, times, errors)
+
+
+def delivery_answer(served, healthy, times, errors):
     return {
         "available": bool(served.get("available") or healthy.get("available")),
         "serving": served,
@@ -881,6 +910,16 @@ def creatives(storage, game_id, start, end, filters, limit=20):
             "SELECT count(*) FROM (SELECT 1 FROM shown_ads GROUP BY creative HAVING count(*) >= ?)",
             (MIN_CREATIVE_SHOWS,),
         ).fetchone()[0]
+    return creatives_answer(total, rows, judged)
+
+
+def creatives_answer(total, rows, judged):
+    """creatives()'s answer from the totals, the judged creatives' rows and how many there are."""
+    if not total["shown"]:
+        return {
+            "available": False,
+            "note": "No shown ad in this range names its creative (CREATIVE_ID).",
+        }
     return {
         "available": True,
         "means": (

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from avn_analytics import session_state
+from avn_analytics import costs, session_state
 from avn_analytics.config import Settings
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "ch_compare.py"
@@ -32,15 +32,16 @@ def test_compare_script_finds_the_pages_agree(ch_games, monkeypatch, capsys):
     )
     monkeypatch.setattr(Settings, "from_env", classmethod(lambda cls: settings))
     monkeypatch.setattr(session_state, "clock", session_state.clock)  # the script sets it
+    # The script opens SQLite read-only; a server's registry has the campaign-cost tables since
+    # the first visit to Acquisition, this test registry only once something asked for them.
+    costs.settings(ch_games.storage, ch_games.storage.get_game(ch_games.sdk))
     script = _script()
-    assert {page.name for page in script.PAGES} == {
-        "games",
-        "live",
-        "overview",
-        "sessions",
-        "performance",
-        "churn",
-    }
+    from avn_analytics.ch.pages import compare_wave_c
+
+    names = [page.name for page in script.PAGES]
+    assert len(names) == len(set(names))
+    assert {"games", "live", "overview", "sessions", "performance", "churn"} <= set(names)
+    assert {entry["name"] for entry in compare_wave_c.ENTRIES} <= set(names)
     games = ["--game", ch_games.sdk, "--game", ch_games.parity]
     with pytest.raises(SystemExit) as stopped:
         script.main([*games, "--days", "7", "--from", "2026-09-01", "--to", "2026-09-29"])

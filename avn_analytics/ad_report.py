@@ -65,8 +65,6 @@ def states(storage, game_id, start, end, filters, player=None):
                    ORDER BY revenue DESC, asked DESC"""
             )
         ]
-        for row in rows:
-            row["revenue"] = ads._money(row["revenue"])
         total = dict(
             connection.execute(
                 """SELECT count(DISTINCT player) FILTER (WHERE state='Show') AS players,
@@ -76,9 +74,16 @@ def states(storage, game_id, start, end, filters, player=None):
                    FROM ad_events"""
             ).fetchone()
         )
-        total["revenue"] = ads._money(total["revenue"])
-        total["shown_share"] = ads._ratio(total["shown"], total["asked"])
-        return {"available": True, "formats": rows, "total": total}
+    return states_answer(rows, total)
+
+
+def states_answer(rows, total):
+    """states()'s answer from its rows per format and its total row."""
+    for row in rows:
+        row["revenue"] = ads._money(row["revenue"])
+    total["revenue"] = ads._money(total["revenue"])
+    total["shown_share"] = ads._ratio(total["shown"], total["asked"])
+    return {"available": True, "formats": rows, "total": total}
 
 
 def failures(storage, game_id, start, end, filters, player=None):
@@ -100,18 +105,28 @@ def failures(storage, game_id, start, end, filters, player=None):
                     GROUP BY format, state, {REASON} ORDER BY times DESC, format"""
             )
         ]
-        for row in rows:
-            row["kind"] = KINDS[row.pop("state")]
-            row["reason"] = row["reason"] or "(no reason sent)"
-        return {"available": bool(rows), "rows": rows, "late_baseline": _late_baseline(connection)}
+        baseline = _late_baseline(connection)
+    return failures_answer(rows, baseline)
+
+
+def failures_answer(rows, baseline):
+    for row in rows:
+        row["kind"] = KINDS[row.pop("state")]
+        row["reason"] = row["reason"] or "(no reason sent)"
+    return {"available": bool(rows), "rows": rows, "late_baseline": baseline}
+
+
+def failure_state(kind):
+    """The STATE of a failure kind (ValueError for an unknown kind)."""
+    if kind not in STATE_OF:
+        raise ValueError(f"kind is one of: {', '.join(STATE_OF)}.")
+    return STATE_OF[kind]
 
 
 def failure(storage, game_id, start, end, filters, format, kind, reason, player=None):
     """One failure in detail: when, ad unit, where, which players, versions and levels."""
-    if kind not in STATE_OF:
-        raise ValueError(f"kind is one of: {', '.join(STATE_OF)}.")
+    state = failure_state(kind)
     storage.get_game(game_id)
-    state = STATE_OF[kind]
     with storage.connect(storage.game_path(game_id)) as connection:
         source = insights.read_source(storage, connection)
         ads._ad_events(connection, source, start, end, filters, player)
@@ -175,28 +190,51 @@ def failure(storage, game_id, start, end, filters, format, kind, reason, player=
                 args,
             )
         ]
-        return {
-            "available": True,
-            "format": format,
-            "kind": kind,
-            "reason": reason,
-            "times": head["times"],
-            "players": head["players"],
-            "late": head["late"],
-            "late_share": ads._ratio(head["late"], head["times"]),
-            "late_baseline": _late_baseline(connection),
-            "late_after_seconds": LATE_SECONDS,
-            "first_seen": head["first_seen"],
-            "last_seen": head["last_seen"],
-            "load_seconds": round(head["load_ms"] / 1000, 1) if head["load_ms"] else None,
-            "level_low": head["level_low"],
-            "level_high": head["level_high"],
-            "level_median": median(levels) if levels else None,
-            "when": {"unit": unit, "points": when},
-            "ad_units": group("ad_unit"),
-            "countries": group("country"),
-            "versions": group("app_version"),
-            "placements": group("placement"),
-            "top_players": group("player", 5) if not player else [],
-            "latest": latest,
-        }
+        baseline = _late_baseline(connection)
+        groups = {name: group(name) for name in ("ad_unit", "country", "app_version", "placement")}
+        top = group("player", 5) if not player else []
+    return failure_answer(
+        format,
+        kind,
+        reason,
+        head,
+        baseline,
+        unit,
+        when,
+        groups,
+        top,
+        median(levels) if levels else None,
+        latest,
+    )
+
+
+def failure_answer(
+    format, kind, reason, head, baseline, unit, when, groups, top, level_median, latest
+):
+    """failure()'s answer: `head` the counts, `groups` the top values by ad_unit, country,
+    app_version and placement, `top` the players it happened to most."""
+    return {
+        "available": True,
+        "format": format,
+        "kind": kind,
+        "reason": reason,
+        "times": head["times"],
+        "players": head["players"],
+        "late": head["late"],
+        "late_share": ads._ratio(head["late"], head["times"]),
+        "late_baseline": baseline,
+        "late_after_seconds": LATE_SECONDS,
+        "first_seen": head["first_seen"],
+        "last_seen": head["last_seen"],
+        "load_seconds": round(head["load_ms"] / 1000, 1) if head["load_ms"] else None,
+        "level_low": head["level_low"],
+        "level_high": head["level_high"],
+        "level_median": level_median,
+        "when": {"unit": unit, "points": when},
+        "ad_units": groups["ad_unit"],
+        "countries": groups["country"],
+        "versions": groups["app_version"],
+        "placements": groups["placement"],
+        "top_players": top,
+        "latest": latest,
+    }
