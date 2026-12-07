@@ -10,8 +10,9 @@ Registered in the script with `PAGES += [Page(**entry) for entry in compare_wave
 
 from datetime import date, timedelta
 
-from ... import acquisition_report, insights
+from ... import acquisition_report, ad_report, ads, insights
 from . import acquisition, retention
+from . import ads as ch_ads
 
 
 def _days(case):
@@ -51,4 +52,33 @@ ENTRIES = [
             clickhouse, storage, case.game, case.start, case.end, case.filters, *_days(case)
         ),
     },
+    {
+        "name": "ad-revenue",
+        "label": "Ad revenue",
+        "sqlite": lambda storage, case: ads.revenue(
+            storage, case.game, case.start, case.end, case.filters, "format", 40
+        ),
+        "clickhouse": lambda clickhouse, storage, case: ch_ads.revenue(
+            clickhouse, storage, case.game, case.start, case.end, case.filters, "format", 40
+        ),
+    },
+    *(
+        {
+            "name": f"ad-{name}",
+            "label": label,
+            "sqlite": lambda storage, case, page=page, extra=extra: page(
+                storage, case.game, case.start, case.end, case.filters, *extra
+            ),
+            "clickhouse": lambda clickhouse, storage, case, page=ported, extra=extra: page(
+                clickhouse, storage, case.game, case.start, case.end, case.filters, *extra
+            ),
+        }
+        for name, label, page, ported, extra in (
+            ("delivery", "Ad delivery", ads.delivery, ch_ads.delivery, ()),
+            ("placements", "Ad placements", ads.placements, ch_ads.placements, ()),
+            ("creatives", "Ad creatives", ads.creatives, ch_ads.creatives, (40,)),
+            ("states", "Ad states", ad_report.states, ch_ads.states, ()),
+            ("failures", "Ad failures", ad_report.failures, ch_ads.failures, ()),
+        )
+    ),
 ]

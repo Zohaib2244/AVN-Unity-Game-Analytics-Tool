@@ -68,6 +68,7 @@ from .auth import AccessVerifier, Accounts, Principal
 from .ch import pages as ch_pages
 from .ch.ingest import EventIngest
 from .ch.pages import acquisition as ch_acquisition
+from .ch.pages import ads as ch_ads
 from .ch.pages import churn as ch_churn
 from .ch.pages import performance as ch_performance
 from .ch.pages import retention as ch_retention
@@ -1305,8 +1306,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             "ad-revenue",
             (days, chosen, group_by, then_by, player),
             lambda: _readable(
-                lambda: ads.revenue(
-                    storage,
+                ch_or_sqlite(
+                    ch_ads.revenue,
+                    ads.revenue,
                     str(game_id),
                     *days,
                     chosen,
@@ -1332,7 +1334,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "ad-states",
             (days, chosen, player),
-            lambda: ad_report.states(storage, str(game_id), *days, chosen, player or None),
+            ch_or_sqlite(
+                ch_ads.states, ad_report.states, str(game_id), *days, chosen, player or None
+            ),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/ads/failures")
@@ -1349,7 +1353,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "ad-failures",
             (days, chosen, player),
-            lambda: ad_report.failures(storage, str(game_id), *days, chosen, player or None),
+            ch_or_sqlite(
+                ch_ads.failures, ad_report.failures, str(game_id), *days, chosen, player or None
+            ),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/ads/failure")
@@ -1370,8 +1376,16 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             "ad-failure",
             (days, chosen, format, kind, reason, player),
             lambda: _readable(
-                lambda: ad_report.failure(
-                    storage, str(game_id), *days, chosen, format, kind, reason, player or None
+                ch_or_sqlite(
+                    ch_ads.failure,
+                    ad_report.failure,
+                    str(game_id),
+                    *days,
+                    chosen,
+                    format,
+                    kind,
+                    reason,
+                    player or None,
                 )
             ),
         )
@@ -1389,7 +1403,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "ad-delivery",
             (days, chosen),
-            lambda: ads.delivery(storage, str(game_id), *days, chosen),
+            ch_or_sqlite(ch_ads.delivery, ads.delivery, str(game_id), *days, chosen),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/ads/placements")
@@ -1406,7 +1420,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "ad-placements",
             (days, chosen),
-            lambda: ads.placements(storage, str(game_id), *days, chosen),
+            ch_or_sqlite(ch_ads.placements, ads.placements, str(game_id), *days, chosen),
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/ads/creatives")
@@ -1422,7 +1436,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             game_id,
             "ad-creatives",
             (days, chosen),
-            lambda: ads.creatives(storage, str(game_id), *days, chosen, 40),
+            ch_or_sqlite(ch_ads.creatives, ads.creatives, str(game_id), *days, chosen, 40),
         )
 
     @admin_api.get("/v1/games/{game_id}/events/live")

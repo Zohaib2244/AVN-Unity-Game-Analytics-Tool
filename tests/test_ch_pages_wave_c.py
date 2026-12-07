@@ -7,6 +7,7 @@ AVN_READS value. Where the answers differ on purpose, docs/clickhouse/DIFFERENCE
 a test here pins it.
 """
 
+import json
 from dataclasses import replace
 from datetime import date, timedelta
 
@@ -17,8 +18,9 @@ from synthetic import ANCHOR
 from test_ch_filters import _segment_filters
 from test_ch_pages_wave_a import CASE_IDS, CASES, MONTH, SEGMENTED, _register
 
-from avn_analytics import acquisition_report, costs, insights
+from avn_analytics import acquisition_report, ad_report, ads, costs, insights
 from avn_analytics.ch.pages import acquisition as ch_acquisition
+from avn_analytics.ch.pages import ads as ch_ads
 from avn_analytics.ch.pages import retention as ch_retention
 from avn_analytics.models import Batch, EventDefinition, GameCreate, timestamp
 
@@ -269,3 +271,223 @@ def test_acquisition_routes(ch_games, acquired, apps):
         )
         assert not differences(sqlite, reads)
         assert sqlite["available"]
+
+
+# --- Ads --------------------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def ad_game(ch_games):
+    """An SDK-shaped game (tests/synthetic_sdk.py): every ad's lifecycle with its AD_ID, load
+    times and failures, ad-health snapshots, banner money on level results."""
+    from ch_load import load_game
+    from synthetic_sdk import generate
+
+    storage = ch_games.storage
+    game_id = _register(
+        storage, GameCreate(name="Ads", bundle_id="com.avn.chads", platform="android")
+    )
+    for country, batch in generate(6000, seed=3, days=20, lifecycle=True):
+        storage.ingest(game_id, Batch.model_validate(batch), country)
+    load_game(ch_games.clickhouse, storage, game_id)
+    return game_id
+
+
+AD_WINDOWS = {
+    "month": MONTH,
+    "week": (timestamp(ANCHOR - timedelta(days=9)), timestamp(ANCHOR - timedelta(days=2))),
+    "odd": (
+        timestamp(ANCHOR - timedelta(days=6, hours=5, minutes=17)),
+        timestamp(ANCHOR - timedelta(days=1, hours=3)),
+    ),
+}
+AD_FILTERS = {
+    "none": {},
+    "hide_test": FILTERS["hide_test"],
+    "country": {"countries": ["US", "IN", "unknown"]},
+}
+
+
+def _ad_cases():
+    for game in ("ads", "sdk", "parity"):
+        for window in AD_WINDOWS:
+            for label in AD_FILTERS:
+                yield game, window, label
+
+
+AD_CASES = list(_ad_cases())
+AD_IDS = [f"{game}-{window}-{label}" for game, window, label in AD_CASES]
+
+
+def _ad_game_id(ch_games, ad_game, game):
+    return ad_game if game == "ads" else getattr(ch_games, game)
+
+
+@pytest.mark.parametrize(("game", "window", "label"), AD_CASES, ids=AD_IDS)
+def test_ad_revenue_matches(ch_games, ad_game, game, window, label):
+    storage, game_id = ch_games.storage, _ad_game_id(ch_games, ad_game, game)
+    start, end = AD_WINDOWS[window]
+    chosen = AD_FILTERS[label]
+    for group_by, then_by in (
+        ("format", None),
+        ("placement", "network"),
+        ("network", "format"),
+        ("ad_unit", None),
+        ("country", "platform"),
+        ("platform", None),
+        ("app_version", "format"),
+        ("day", "network"),
+    ):
+        expected = ads.revenue(storage, game_id, start, end, chosen, group_by, 40, then_by)
+        actual = ch_ads.revenue(
+            ch_games.clickhouse, storage, game_id, start, end, chosen, group_by, 40, then_by
+        )
+        assert not differences(expected, actual), (group_by, then_by)
+    if game == "ads" and window == "month":
+        assert expected["full_screen"]["impressions"] and expected["banner"]["impressions"]
+
+
+def _some_player(storage, game_id):
+    with storage.connect(storage.game_path(game_id)) as connection:
+        found = connection.execute(
+            "SELECT coalesce(json_extract(payload, '$.user_id'), json_extract(payload, "
+            "'$.device_id')) AS player, count(*) AS n FROM events WHERE name = 'AD_ANALYSIS'"
+            " GROUP BY player ORDER BY n DESC, player LIMIT 1"
+        ).fetchone()
+    return found[0] if found else "nobody"
+
+
+def _serving_settled(answer):
+    """Delivery and placements with the serving groups wanted equally often ordered by value:
+    SQLite returned them in no set order (DIFFERENCES.md, "Order of rows that tie (Ads)")."""
+    answer = json.loads(json.dumps(answer))
+    serving = answer.get("serving") or {}
+    serving.get("groups", []).sort(key=lambda row: (-row["wanted"], str(row["value"])))
+    return answer
+
+
+FAILURE_GROUPS = ("ad_units", "countries", "versions", "placements", "top_players")
+
+
+def _failure_settled(answer):
+    """One failure's detail with the values that happened equally often ordered by value: SQLite
+    returned them in no set order (DIFFERENCES.md, "Order of rows that tie (Ads)"). Every list
+    here is shorter than its limit on the test games, so no tie is cut."""
+    answer = json.loads(json.dumps(answer))
+    for name in FAILURE_GROUPS:
+        if name in answer:
+            answer[name].sort(key=lambda row: (-row["times"], str(row["value"])))
+    return answer
+
+
+@pytest.mark.parametrize("one", [False, True], ids=["everyone", "one-player"])
+@pytest.mark.parametrize(("game", "window", "label"), AD_CASES, ids=AD_IDS)
+def test_ad_states_failures_and_revenue_of_a_player_match(
+    ch_games, ad_game, game, window, label, one
+):
+    storage, game_id = ch_games.storage, _ad_game_id(ch_games, ad_game, game)
+    start, end = AD_WINDOWS[window]
+    chosen = AD_FILTERS[label]
+    player = _some_player(storage, game_id) if one else None
+    clickhouse = ch_games.clickhouse
+    for sqlite_page, ch_page in (
+        (ad_report.states, ch_ads.states),
+        (ad_report.failures, ch_ads.failures),
+    ):
+        expected = sqlite_page(storage, game_id, start, end, chosen, player)
+        actual = ch_page(clickhouse, storage, game_id, start, end, chosen, player)
+        assert not differences(expected, actual), sqlite_page.__name__
+    if one:
+        expected = ads.revenue(storage, game_id, start, end, chosen, "network", 40, None, player)
+        actual = ch_ads.revenue(
+            clickhouse, storage, game_id, start, end, chosen, "network", 40, None, player
+        )
+        assert not differences(expected, actual)
+    failures = ad_report.failures(storage, game_id, start, end, chosen, player)
+    if game == "ads" and window == "month" and not one:
+        assert failures["rows"]
+    for row in failures["rows"][:6]:
+        args = (row["format"], row["kind"], row["reason"], player)
+        expected = ad_report.failure(storage, game_id, start, end, chosen, *args)
+        actual = ch_ads.failure(clickhouse, storage, game_id, start, end, chosen, *args)
+        assert not differences(_failure_settled(expected), _failure_settled(actual)), args
+        assert expected["available"]
+    args = ("Interstitial", "blocked", "no such reason", player)
+    assert ch_ads.failure(clickhouse, storage, game_id, start, end, chosen, *args) == (
+        ad_report.failure(storage, game_id, start, end, chosen, *args)
+    )
+
+
+@pytest.mark.parametrize("minimum", [ads.MIN_CREATIVE_SHOWS, 2])
+@pytest.mark.parametrize(("game", "window", "label"), AD_CASES, ids=AD_IDS)
+def test_ad_delivery_placements_and_creatives_match(
+    ch_games, ad_game, monkeypatch, game, window, label, minimum
+):
+    monkeypatch.setattr(ads, "MIN_CREATIVE_SHOWS", minimum)
+    storage, game_id = ch_games.storage, _ad_game_id(ch_games, ad_game, game)
+    start, end = AD_WINDOWS[window]
+    chosen = AD_FILTERS[label]
+    for sqlite_page, ch_page, extra in (
+        (ads.delivery, ch_ads.delivery, ()),
+        (ads.placements, ch_ads.placements, ()),
+        (ads.creatives, ch_ads.creatives, (40,)),
+    ):
+        expected = sqlite_page(storage, game_id, start, end, chosen, *extra)
+        actual = ch_page(ch_games.clickhouse, storage, game_id, start, end, chosen, *extra)
+        assert not differences(_serving_settled(expected), _serving_settled(actual)), (
+            sqlite_page.__name__
+        )
+    if game == "sdk" and window == "month" and minimum == 2:
+        assert ads.creatives(storage, game_id, start, end, chosen)["rows"]
+    if game == "ads" and window == "month":
+        delivered = ads.delivery(storage, game_id, start, end, chosen)
+        assert delivered["load_times"] and delivered["load_failures"]
+        assert delivered["health"]["available"] and delivered["serving"]["pacing"]["sessions"]
+
+
+@pytest.mark.parametrize(("kind", "key"), SEGMENTED)
+def test_ads_with_segments_match(ch_games, kind, key):
+    storage, chosen = ch_games.storage, _segment_filters(kind, key)
+    clickhouse, game_id = ch_games.clickhouse, ch_games.sdk
+    expected = ads.revenue(storage, game_id, *MONTH, chosen, "placement", 40, "format")
+    actual = ch_ads.revenue(clickhouse, storage, game_id, *MONTH, chosen, "placement", 40, "format")
+    assert not differences(expected, actual)
+    for sqlite_page, ch_page in (
+        (ads.delivery, ch_ads.delivery),
+        (ad_report.states, ch_ads.states),
+        (ad_report.failures, ch_ads.failures),
+    ):
+        expected = sqlite_page(storage, game_id, *MONTH, chosen)
+        actual = ch_page(clickhouse, storage, game_id, *MONTH, chosen)
+        assert not differences(_serving_settled(expected), _serving_settled(actual)), (
+            sqlite_page.__name__
+        )
+
+
+def test_ads_routes(ch_games, ad_game, apps):
+    days = {"start": "2026-09-10", "end": "2026-09-29"}
+    base = f"/v1/games/{ad_game}/insights/ads"
+    failures = None
+    for path, params in (
+        ("revenue", {"group_by": "network", "then_by": "format"}),
+        ("delivery", {}),
+        ("placements", {}),
+        ("creatives", {}),
+        ("states", {}),
+        ("failures", {}),
+    ):
+        sqlite, reads = same_answer(apps, f"{base}/{path}", **days, **params)
+        assert not differences(_serving_settled(sqlite), _serving_settled(reads)), path
+        if path == "failures":
+            failures = sqlite
+    row = failures["rows"][0]
+    sqlite, reads = same_answer(
+        apps,
+        f"{base}/failure",
+        **days,
+        format=row["format"],
+        kind=row["kind"],
+        reason=row["reason"],
+    )
+    assert not differences(_failure_settled(sqlite), _failure_settled(reads))
+    assert sqlite["available"]
