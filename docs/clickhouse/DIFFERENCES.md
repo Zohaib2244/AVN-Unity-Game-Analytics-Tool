@@ -200,3 +200,11 @@ opens (then by player). No game is near the limit.
 Like Retention: SQLite answered 400 "Too many events in this range for a funnel" past
 `MAX_FUNNEL_EVENTS` step events; ClickHouse folds each player's steps in SQL and always answers
 within the query limits. Every number is otherwise the same (`test_funnel_matches`).
+
+### No size refusal (Journeys)
+
+The same for Journeys and its player list: SQLite answered 400 "Too many events in this range"
+past `MAX_FUNNEL_EVENTS` events in the range, because it walked them all in Python. ClickHouse
+walks each player's events in SQL and sends Python only the events between the two steps (at
+most `MAX_PLAYER_EVENTS` per player), so it answers. Both refusals are pinned by
+`test_no_size_refusal`; every answer is otherwise the same (`test_journeys_match`).

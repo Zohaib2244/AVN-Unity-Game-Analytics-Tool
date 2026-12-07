@@ -14,9 +14,10 @@ Registered in the script with `PAGES += [Page(**entry) for entry in compare_wave
 
 from datetime import date, timedelta
 
-from ... import acquisition_report, ad_report, ads, cleanup, insights, separators
+from ... import acquisition_report, ad_report, ads, cleanup, insights, journeys, separators
 from . import acquisition, funnel, retention, versions
 from . import ads as ch_ads
+from . import journeys as ch_journeys
 from . import separators as ch_separators
 
 # A funnel every game can answer: opens, then any session start, then any level result.
@@ -123,6 +124,16 @@ ENTRIES = [
         ),
         "clickhouse": lambda clickhouse, storage, case: ch_separators.analyse(
             clickhouse, storage, case.game, case.start, case.end, case.filters
+        ),
+    },
+    {
+        "name": "journeys",
+        "label": "Journeys (first open to level, any session)",
+        "sqlite": lambda storage, case: journeys.journeys(
+            storage, case.game, case.start, case.end, {**_funnel(case), "span": "all"}
+        ),
+        "clickhouse": lambda clickhouse, storage, case: ch_journeys.journeys_page(
+            clickhouse, storage, case.game, case.start, case.end, {**_funnel(case), "span": "all"}
         ),
     },
 ]

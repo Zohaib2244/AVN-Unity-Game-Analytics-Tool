@@ -35,6 +35,7 @@ from avn_analytics.ch.pages import ads as ch_ads
 from avn_analytics.ch.pages import churn as ch_churn
 from avn_analytics.ch.pages import device_specs as ch_device_specs
 from avn_analytics.ch.pages import funnel as ch_funnel
+from avn_analytics.ch.pages import journeys as ch_journeys
 from avn_analytics.ch.pages import retention as ch_retention
 from avn_analytics.ch.pages import separators as ch_separators
 from avn_analytics.ch.pages import story as ch_story
@@ -837,3 +838,129 @@ def test_who_stays_route(ch_games, apps, planted):
             apps, path, start="2026-10-01", end="2026-10-20", outcome=outcome
         )
         assert not differences(sqlite, reads) and sqlite["available"]
+
+
+# --- Journeys ----------------------------------------------------------------------------------
+
+
+JOURNEY_VARIANTS = {
+    "session": {},
+    "all": {"span": "all"},
+    "window": {"window_hours": 0.5, "span": "all"},
+    "ignore": {"ignore": ["session_end", "AD_ANALYSIS", "ad_show"]},
+    "middle": {"route_from": 2, "route_to": 3, "window_hours": 6},
+}
+
+
+def _journey_cases():
+    for game, name, window in _funnel_cases():
+        for variant in JOURNEY_VARIANTS:
+            if variant == "middle" and len(FUNNELS[name]["steps"]) < 3:
+                continue
+            yield game, name, window, variant
+
+
+def _drills(answer):
+    """The drill-down targets of a Journeys answer: every journey and every exit listed."""
+    for item in answer.get("journeys", []):
+        yield {"steps": item["steps"], "status": item["status"]}
+    for item in answer.get("exits", []):
+        yield {"exit": item["label"]}
+    yield {"exit": "nothing like this"}
+
+
+def _same_journeys(ch_games, storage, game_id, start, end, query):
+    """Both Journeys answers, both drill-downs of the first target, and every player's flow (the
+    drill-downs of every other target are journeys.players_answer over those same flows)."""
+    expected = journeys.journeys(storage, game_id, start, end, query)
+    actual = ch_journeys.journeys_page(ch_games.clickhouse, storage, game_id, start, end, query)
+    assert not differences(expected, actual)
+    flows = journeys._player_flows(storage, game_id, start, end, query)[0]
+    ch_flows = ch_journeys.player_flows(ch_games.clickhouse, storage, game_id, start, end, query)[0]
+    assert not differences(
+        [{**flow, "signature": list(flow["signature"])} for flow in flows],
+        [{**flow, "signature": list(flow["signature"])} for flow in ch_flows],
+    )
+    for number, target in enumerate(_drills(expected)):
+        if number:
+            assert not differences(
+                journeys.players_answer(flows, target), journeys.players_answer(ch_flows, target)
+            )
+            continue
+        drill = {**query, "target": target}
+        assert not differences(
+            journeys.journey_players(storage, game_id, start, end, drill),
+            ch_journeys.journey_players(ch_games.clickhouse, storage, game_id, start, end, drill),
+        )
+    return expected
+
+
+@pytest.mark.parametrize("label", ["none", "country"])
+@pytest.mark.parametrize(("game", "name", "window", "variant"), list(_journey_cases()), ids=str)
+def test_journeys_match(ch_games, ad_game, game, name, window, variant, label):
+    storage, game_id = ch_games.storage, _ad_game_id(ch_games, ad_game, game)
+    start, end = AD_WINDOWS[window]
+    query = {**FUNNELS[name], **JOURNEY_VARIANTS[variant], "filters": AD_FILTERS[label]}
+    expected = _same_journeys(ch_games, storage, game_id, start, end, query)
+    meant_for = (game == "parity") == (not name.startswith("sdk"))
+    if label == "none" and window == "month" and meant_for and variant == "session":
+        assert expected["started"]
+
+
+@pytest.mark.parametrize("game", ["parity", "sdk"])
+def test_journeys_cut_long_walks_the_same(ch_games, ad_game, monkeypatch, game):
+    """A walk ends `continued` after MAX_PLAYER_EVENTS events on both paths."""
+    monkeypatch.setattr(journeys, "MAX_PLAYER_EVENTS", 3)
+    storage, game_id = ch_games.storage, _ad_game_id(ch_games, ad_game, game)
+    name = "opens" if game == "parity" else "sdk-levels"
+    for variant in ("all", "window"):
+        query = {**FUNNELS[name], **JOURNEY_VARIANTS[variant], "filters": {}}
+        expected = _same_journeys(ch_games, storage, game_id, *MONTH, query)
+        if variant == "all":
+            assert expected["continued"]
+
+
+@pytest.mark.parametrize(("kind", "key"), SEGMENTED)
+def test_journeys_with_segments_match(ch_games, kind, key):
+    query = {**FUNNELS["sdk-sessions"], "span": "all", "filters": _segment_filters(kind, key)}
+    _same_journeys(ch_games, ch_games.storage, ch_games.sdk, *MONTH, query)
+
+
+def _posted(apps, path, body):
+    answers = []
+    for client in apps:
+        response = client.post(path, json=body, headers=AUTH)
+        assert response.status_code == 200, response.text
+        answers.append(response.json())
+    return answers
+
+
+def test_journeys_routes(ch_games, apps):
+    path = f"/v1/games/{ch_games.parity}/insights/journeys"
+    body = {**FUNNELS["levels"], "start": "2026-08-20", "end": "2026-09-29", "span": "all"}
+    sqlite, reads = _posted(apps, path, body)
+    assert not differences(sqlite, reads) and sqlite["journeys"]
+    route = sqlite["journeys"][0]
+    drill = {**body, "target": {"steps": route["steps"], "status": route["status"]}}
+    sqlite, reads = _posted(apps, f"{path}/players", drill)
+    assert not differences(sqlite, reads) and sqlite["players"]
+
+
+def test_no_size_refusal(ch_games, monkeypatch):
+    """DIFFERENCES.md, "No size refusal" (Funnels, Journeys): past MAX_FUNNEL_EVENTS events SQLite
+    refuses with a 400; ClickHouse answers."""
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(insights, "MAX_FUNNEL_EVENTS", 5)
+    monkeypatch.setattr(journeys, "MAX_FUNNEL_EVENTS", 5)
+    storage, game_id, clickhouse = ch_games.storage, ch_games.parity, ch_games.clickhouse
+    query = {**FUNNELS["levels"], "filters": {}}
+    asked = [
+        (insights.funnel, ch_funnel.funnel, (query,)),
+        (journeys.journeys, ch_journeys.journeys_page, (query,)),
+    ]
+    for sqlite, reads, extra in asked:
+        with pytest.raises(HTTPException) as refused:
+            sqlite(storage, game_id, *MONTH, *extra)
+        assert refused.value.status_code == 400
+        assert reads(clickhouse, storage, game_id, *MONTH, *extra)
