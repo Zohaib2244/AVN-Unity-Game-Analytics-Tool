@@ -40,6 +40,17 @@ def apps(ch_games):
         yield clients
 
 
+def _register(storage, game):
+    """A test game, in the shared games' workspace: the admin app puts games without one into the
+    default workspace only when it starts, so a game added after a module's apps started would
+    otherwise be invisible to them ("Game not found")."""
+    workspaces = {
+        row["workspace_id"] for row in storage.list_games() if row["workspace_id"] is not None
+    }
+    workspace = next(iter(workspaces)) if len(workspaces) == 1 else None
+    return storage.register_game(game, workspace)["id"]
+
+
 def _frozen(moment):
     class Frozen(datetime):
         @classmethod
@@ -338,9 +349,9 @@ def delivered(ch_games):
     from avn_analytics.models import Batch, GameCreate
 
     storage = ch_games.storage
-    game_id = storage.register_game(
-        GameCreate(name="Delivered", bundle_id="com.avn.chdelivered", platform="android")
-    )["id"]
+    game_id = _register(
+        storage, GameCreate(name="Delivered", bundle_id="com.avn.chdelivered", platform="android")
+    )
     now = datetime.now(UTC)
     batches = _delivered_batches(now)
     for delivery, events in [*batches, batches[2]]:
@@ -472,9 +483,9 @@ def devices(ch_games):
     from avn_analytics.models import Batch, GameCreate
 
     storage = ch_games.storage
-    game_id = storage.register_game(
-        GameCreate(name="Devices", bundle_id="com.avn.chdevices", platform="android")
-    )["id"]
+    game_id = _register(
+        storage, GameCreate(name="Devices", bundle_id="com.avn.chdevices", platform="android")
+    )
     for events in _device_batches():
         storage.ingest(game_id, Batch.model_validate({"events": events}), "IN")
     load_game(ch_games.clickhouse, storage, game_id)
@@ -552,9 +563,9 @@ def churned(ch_games):
     from avn_analytics.models import Batch, GameCreate
 
     storage = ch_games.storage
-    game_id = storage.register_game(
-        GameCreate(name="Churned", bundle_id="com.avn.chchurned", platform="android")
-    )["id"]
+    game_id = _register(
+        storage, GameCreate(name="Churned", bundle_id="com.avn.chchurned", platform="android")
+    )
     for events in _churn_batches():
         storage.ingest(game_id, Batch.model_validate({"events": events}), "DE")
     load_game(ch_games.clickhouse, storage, game_id)
