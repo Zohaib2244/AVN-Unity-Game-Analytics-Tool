@@ -1,5 +1,5 @@
 """The Sessions page: how long sessions are, how they end, why players left and whether the numbers
-can be trusted. Use kept session lengths and closure inputs when the range covers the whole session.
+can be trusted. Shared delivery and quality wording for the ClickHouse reader.
 
 A session belongs to the day it started. Events are read a day beyond each end of the range, so a
 session that crosses the edge is whole, and is counted only if it began inside.

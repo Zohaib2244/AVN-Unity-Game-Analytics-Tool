@@ -55,6 +55,3 @@ def bound_us(value):
         else:
             low = middle + 1
     return low
-
-
-# Fact column -> how it is read from an events row. The trigger and the backfill both use these,

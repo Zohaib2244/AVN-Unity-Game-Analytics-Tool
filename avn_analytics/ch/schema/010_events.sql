@@ -1,6 +1,6 @@
 -- Raw events of every game, one row per event, kept forever (no TTL).
 -- See docs/clickhouse/PLAN.md section 2.1 and docs/clickhouse/RECORDS.md.
--- Writer: the ingest app (and the one-off backfill) inserts. The admin app only removes: an
+-- Writer: the ingest app inserts. The admin app only removes: an
 -- app version's events (Game settings, Data) and a deleted game's partitions (RECORDS.md).
 -- Values are stored as sent and interpreted at read time (dictionary, environment fixes,
 -- segments ...). Inserts are de-duplicated by event_id first (PLAN.md 2.2); exact reads use
