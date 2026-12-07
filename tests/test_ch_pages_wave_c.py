@@ -7,7 +7,7 @@ settled normalisers pin intentional differences documented in docs/clickhouse/DI
 import json
 import math
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import fixed_clock
 import pytest
@@ -208,6 +208,16 @@ def with_costs(ch_games, monkeypatch):
     )
 
 
+def _acquisition_settled(answer):
+    """Record timestamps preserve the instant with canonical microsecond precision."""
+    answer = json.loads(json.dumps(answer))
+    if answer.get("cost", {}).get("fetched_at"):
+        answer["cost"]["fetched_at"] = datetime.fromisoformat(
+            answer["cost"]["fetched_at"]
+        ).isoformat(timespec="microseconds")
+    return answer
+
+
 ACQUISITION_RANGES = {
     "acquired": ("2026-10-01T00:00:00+00:00", "2026-10-11T00:00:00+00:00"),
     "sdk": MONTH,
@@ -236,7 +246,7 @@ def test_acquisition_matches(ch_games, acquired, request, game, chosen, group_by
     actual = ch_acquisition.report(
         ch_games.clickhouse, storage, game_id, start, end, chosen, *_days(start, end), group_by
     )
-    assert not differences(expected, actual)
+    assert not differences(_acquisition_settled(expected), _acquisition_settled(actual))
     if game != "parity" and not chosen:
         assert expected["available"] and expected["rows"]
     if game == "acquired" and costed and not chosen:
@@ -255,7 +265,7 @@ def test_acquisition_cohorts_match(ch_games, acquired, request, game, campaign, 
     actual = ch_acquisition.cohorts(
         ch_games.clickhouse, storage, game_id, start, end, {}, *_days(start, end), campaign
     )
-    assert not differences(expected, actual)
+    assert not differences(_acquisition_settled(expected), _acquisition_settled(actual))
     if game == "acquired" and campaign in (None, "C1"):
         assert expected["days"] and expected["by_calendar_day"]
 
@@ -268,7 +278,7 @@ def test_acquisition_with_segments_matches(ch_games, kind, key):
     actual = ch_acquisition.report(
         ch_games.clickhouse, storage, ch_games.sdk, *MONTH, chosen, *days
     )
-    assert not differences(expected, actual)
+    assert not differences(_acquisition_settled(expected), _acquisition_settled(actual))
 
 
 def test_acquisition_routes(ch_games, acquired, apps):
@@ -279,7 +289,7 @@ def test_acquisition_routes(ch_games, acquired, apps):
         expected, reads = same_answer(
             apps, f"/v1/games/{acquired}/{path}", start="2026-10-01", end="2026-10-10", **params
         )
-        assert not differences(expected, reads)
+        assert not differences(_acquisition_settled(expected), _acquisition_settled(reads))
         assert expected["available"]
 
 

@@ -404,7 +404,7 @@ answer changes.
 
 ClickHouse app-record DateTime64 values use the server's canonical six-digit microsecond text.
 A `fetched_at` with zero microseconds may therefore show `.000000` where the former SQLite
-answer omitted the fraction. `test_ch_pages_wave_d` settles only this timestamp precision before
+answer omitted the fraction. `test_ch_pages_wave_c` and `test_ch_pages_wave_d` settle only this timestamp precision before
 comparing; the instant and every other value remain exact. Status no longer returns the two
 archive-directory warning fields or a per-game retention setting because there is no archive or
 retention service.

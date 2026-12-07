@@ -169,8 +169,11 @@ def test_a_small_game_exports_exactly_its_events(tmp_path):
         GameCreate(name="Export", bundle_id="com.avn.export", platform="android")
     )["id"]
     sent = [
-        event(params={"level": 1, "mixed": 3, "score": 1.5, "quoted`key": "café"}),
-        event(params={"level": 2, "mixed": "three"}),
+        event(
+            client_ts="2026-10-01T00:00:00Z",
+            params={"level": 1, "mixed": 3, "score": 1.5, "quoted`key": "café"},
+        ),
+        event(client_ts="2026-10-01T00:01:00Z", params={"level": 2, "mixed": "three"}),
     ]
     storage.ingest(game, Batch(events=sent))
     path = exports.build_export(storage, game, "day", date(2026, 10, 1), "client_ts")
@@ -178,8 +181,8 @@ def test_a_small_game_exports_exactly_its_events(tmp_path):
         rows, manifest, table, documents = unpack(path)
     finally:
         path.unlink()
-    assert [row["event_id"] for row in rows] == [item.event_id for item in sent]
-    assert [row["params"] for row in rows] == [item.params for item in sent]
+    assert [row["event_id"] for row in rows] == [item["event_id"] for item in sent]
+    assert [row["params"] for row in rows] == [item["params"] for item in sent]
     assert manifest["event_count"] == table.num_rows == 2
     assert table.column("param_quoted`key").to_pylist() == ["café", None]
     assert table.column("param_mixed").to_pylist() == ["3", "three"]

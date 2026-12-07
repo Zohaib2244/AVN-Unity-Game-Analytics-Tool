@@ -115,10 +115,12 @@ def test_clickhouse(clickhouse_server):
                     writer.command(f"DROP DATABASE IF EXISTS {name} SYNC")
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def ch_games(tmp_path_factory, clickhouse_server):
-    """The two shared test games, read-only for the tests that use them: "parity" (synthetic
-    puzzle play full of edge cases: a mapped dictionary, an environment fix, legacy rows) and "sdk"
+    """The two shared test games, isolated per module so app startup and added games cannot
+    change another module's workspace/key state. Read-only for tests that use their events:
+    "parity" (synthetic puzzle play with a mapped dictionary, an environment fix and legacy rows)
+    and "sdk"
     (SDK-shaped play with install records, ads, purchases and level attempts). Their events and
     interpretation records are tests/golden/games.jsonl.gz, the data the answers in tests/golden
     were recorded on; the games are registered at the times they were then."""
