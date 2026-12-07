@@ -127,27 +127,48 @@ def test_health(ch_games, game):
 
 
 def test_live_receipt_cursor(ch_games):
-    """Same envelopes, deterministic paging through collisions in a batch's receipt time."""
+    """Same events and envelopes; a page never ends inside one receipt time (one SDK batch)."""
     s, gid, ch = ch_games.storage, ch_games.sdk, ch_games.clickhouse
-    sqlite = live_tail.tail(s, gid, limit=200)
-    actual = ch_setup.tail(ch, s, gid, limit=200)
-    assert len(actual["events"]) == len(sqlite["events"]) == 200
 
-    # Equal-time arrivals have event-ID order on ClickHouse, insertion order on SQLite.
     def by_id(answer):
         return {
             r["event_id"]: {k: v for k, v in r.items() if k != "cursor"} for r in answer["events"]
         }
 
-    _same(by_id(sqlite), by_id(actual))
-    assert actual["cursor"] < 2**53
-    assert ch_setup.tail(ch, s, gid, after=actual["cursor"])["events"] == []
-    page = ch_setup.tail(ch, s, gid, after=0, limit=2)
-    following = ch_setup.tail(ch, s, gid, after=page["cursor"], limit=2)
-    assert page["cursor"] < following["cursor"]
-    assert not (
-        {r["event_id"] for r in page["events"]} & {r["event_id"] for r in following["events"]}
-    )
+    def walk(read, size):
+        seen, cursor = [], 0
+        while True:
+            page = read(after=cursor, limit=size)
+            seen += page["events"]
+            if page["cursor"] == cursor:
+                return seen
+            assert page["cursor"] > cursor
+            cursor = page["cursor"]
+
+    # Every event once, through pages of every size, whatever the ties at their edges.
+    everything = by_id({"events": walk(lambda **k: live_tail.tail(s, gid, **k), 200)})
+    for size in (1, 7, 200):
+        events = walk(lambda size=size, **k: ch_setup.tail(ch, s, gid, **k), size)
+        assert len(events) == len({r["event_id"] for r in events})
+        _same(everything, by_id({"events": events}))
+        received = [r["cursor"] for r in events]
+        assert received == sorted(received) and max(received) < 2**53
+
+    newest = ch_setup.tail(ch, s, gid, limit=200)
+    assert len(newest["events"]) == 200
+    assert newest["events"] == sorted(newest["events"], key=lambda r: (r["cursor"], r["event_id"]))
+    assert ch_setup.tail(ch, s, gid, after=newest["cursor"])["events"] == []
+    # Receipt times tie (one batch): the newest 200 by (receipt time, event ID).
+    latest = sorted(everything.values(), key=lambda r: (r["server_ts"], r["event_id"]))[-200:]
+    assert [r["event_id"] for r in newest["events"]] == [r["event_id"] for r in latest]
+
+    player = newest["events"][-1]["user_id"] or newest["events"][-1]["device_id"]
+    mine = ch_setup.tail(ch, s, gid, player=player, limit=200)
+    expected = live_tail.tail(s, gid, player=player, limit=200)
+    _same(by_id(expected), by_id(mine))
+    assert mine["scanned_from"] == 0 == expected["scanned_from"]
+    others = ch_setup.tail(ch, s, gid, excluded=[player], limit=200)
+    assert player not in {r["user_id"] or r["device_id"] for r in others["events"]}
 
 
 @pytest.mark.parametrize("scope", ["all", "first_session"])

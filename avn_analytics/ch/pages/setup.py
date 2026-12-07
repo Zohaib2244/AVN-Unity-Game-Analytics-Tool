@@ -4,7 +4,6 @@ import json
 
 from ... import live_tail
 from ..filters import Binder
-from . import exact, rows
 
 
 def game_version(clickhouse, storage, game_id, recent=5000):
@@ -21,58 +20,90 @@ def game_version(clickhouse, storage, game_id, recent=5000):
 
 
 def tail(clickhouse, storage, game_id, after=None, player=None, limit=100, *, excluded=None):
-    """Page receipt keys before fetching raw envelopes; equal receipt times use event IDs.
+    """live_tail.tail from ClickHouse: events received after the `after` cursor (or the newest
+    `limit`), oldest first.
 
-    The cursor is the position in receipt order, a JSON-safe integer. A deletion resets the
-    stream's positions; a client reconnects after deleting a version (DIFFERENCES.md).
+    The cursor is the receipt time in microseconds since the epoch (a JSON-safe integer), and each
+    event's `cursor` is its own receipt time. Every event of one SDK batch has the same receipt
+    time, so a page never ends inside one: a full page also brings the rest of the events sharing
+    its last receipt time, and the next page starts after it. Equal receipt times are shown in
+    event-ID order (SQLite: the order stored). Reads only the receipt time column of the game's
+    events, like the live meter, without FINAL: a duplicate is shown once (`LIMIT 1 BY`).
     """
     storage.get_game(game_id)
-    clickhouse = exact(clickhouse)
     limit = max(1, min(int(limit), live_tail.MAX_EVENTS))
     player = (player or "").strip() or None
     b = Binder()
-    game = f"game_id = {b.game(game_id)}"
-    newest = clickhouse.read(f"SELECT count() FROM events WHERE {game}", b.values).result_rows[0][0]
-    scanned_from = (
-        max(0, newest - live_tail.SCAN_ROWS) if after is None and (player or excluded) else None
-    )
-    where = f"cursor > {b.integer(int(after) if after is not None else scanned_from or 0)}"
+    received = "toUnixTimestamp64Micro(events.server_time)"
+    game = f"events.game_id = {b.game(game_id)}"
+    newest = clickhouse.read(
+        f"SELECT coalesce(max({received}), 0) FROM events WHERE {game}", b.values
+    ).result_rows[0][0]
+    clauses = [game]
+    scanned_from = None
+    if after is not None:
+        clauses.append(f"{received} > {b.integer(int(after))}")
+    elif player or excluded:
+        # The newest SCAN_ROWS events only: everything received after the next older one.
+        older = clickhouse.read(
+            f"""SELECT {received} FROM events WHERE {game}
+                ORDER BY events.server_time DESC LIMIT 1 OFFSET {live_tail.SCAN_ROWS}""",
+            b.values,
+        ).result_rows
+        scanned_from = older[0][0] if older else 0
+        clauses.append(f"{received} > {b.integer(scanned_from)}")
     if player:
-        where += f" AND (user_id = {b.text(player)} OR device_id = {b.text(player)})"
-    if excluded:
-        where += f" AND coalesce(nullIf(user_id, ''), nullIf(device_id, ''), '') NOT IN {b.texts(excluded)}"
-    direction = "DESC" if after is None else "ASC"
-    keys = f"""SELECT event_id, user_id, device_id,
-        row_number() OVER (ORDER BY server_time, event_id) AS cursor
-        FROM events WHERE {game}"""
-    found = rows(
-        clickhouse,
-        f"""SELECT picked.cursor AS cursor, events.raw AS raw
-        FROM (SELECT event_id, cursor FROM ({keys}) WHERE {where}
-              ORDER BY cursor {direction} LIMIT {limit}) AS picked
-        INNER JOIN events ON events.event_id = picked.event_id
-        WHERE events.{game} ORDER BY cursor""",
-        b.values,
-    )
-    events = [
-        live_tail._event(
-            {
-                "payload": row["raw"],
-                "event_id": envelope["event_id"],
-                "name": envelope["name"],
-                "client_ts": envelope["client_ts"],
-                "server_ts": envelope["server_ts"],
-                "rowid": row["cursor"],
-            }
+        clauses.append(
+            f"(events.user_id = {b.text(player)} OR events.device_id = {b.text(player)})"
         )
-        for row in found
-        for envelope in [json.loads(row["raw"])]
-    ]
-    cursor = (
-        newest
-        if after is None
-        else events[-1]["cursor"]
-        if len(events) == limit
-        else max(int(after), newest)
-    )
+    if excluded:
+        # The displayed identity: a user ID when present, otherwise the device ID.
+        shown = "coalesce(nullIf(events.user_id, ''), nullIf(events.device_id, ''), '')"
+        clauses.append(f"{shown} NOT IN {b.texts(excluded)}")
+    where = " AND ".join(clauses)
+    direction = "DESC" if after is None else "ASC"
+    keys = clickhouse.read(
+        f"""SELECT {received} AS received, events.event_id AS event_id FROM events WHERE {where}
+            ORDER BY events.server_time {direction}, events.event_id {direction}
+            LIMIT 1 BY event_id LIMIT {limit}""",
+        b.values,
+    ).result_rows
+    if after is not None and len(keys) == limit:
+        last, last_id = keys[-1]
+        keys += clickhouse.read(
+            f"""SELECT {received} AS received, events.event_id AS event_id FROM events
+                WHERE {where} AND {received} = {b.integer(last)}
+                    AND events.event_id > {b.text(last_id)}
+                ORDER BY events.event_id LIMIT 1 BY event_id""",
+            b.values,
+        ).result_rows
+    keys = sorted(keys)
+    envelopes = {}
+    if keys:
+        found = clickhouse.read(
+            f"""SELECT events.event_id, any(events.raw) FROM events
+                WHERE {game} AND events.event_id IN {b.texts([key[1] for key in keys])}
+                GROUP BY events.event_id""",
+            b.values,
+        ).result_rows
+        envelopes = dict(found)
+    events = []
+    for received_us, event_id in keys:
+        envelope = json.loads(envelopes[event_id])
+        events.append(
+            live_tail._event(
+                {
+                    "payload": envelopes[event_id],
+                    "event_id": event_id,
+                    "name": envelope["name"],
+                    "client_ts": envelope["client_ts"],
+                    "server_ts": envelope["server_ts"],
+                    "rowid": received_us,
+                }
+            )
+        )
+    if after is None:
+        cursor = newest  # nothing older is wanted again, whatever the player filter matched
+    else:
+        cursor = events[-1]["cursor"] if len(events) >= limit else max(int(after), newest)
     return {"events": events, "cursor": cursor, "scanned_from": scanned_from}
