@@ -272,13 +272,35 @@ def player_story(storage, game_id, player, start, end, show_hidden=False):
                 values.pop("STATE", None)
                 values.pop("seq", None)
                 snapshots[key] = {"at": found["client_ts"], "values": values}
+    rows = [{**row, "params": json.loads(row["params"] or "{}")} for row in map(dict, rows)]
+    if latest_profile:
+        latest_profile = dict(latest_profile)
+        latest_profile["params"] = json.loads(latest_profile["params"] or "{}")
+    return story_answer(
+        labeler,
+        player,
+        rows,
+        dict(latest_info) if latest_info else None,
+        latest_profile,
+        snapshots,
+        show_hidden,
+        archive_note,
+    )
+
+
+def story_answer(
+    labeler, player, rows, latest_info, latest_profile, snapshots, show_hidden, archive_note=None
+):
+    """player_story's answer from the player's events of the range (time order, params parsed),
+    their latest event (envelope fields and environment), latest session start (params parsed)
+    and latest snapshots."""
     events = [
         {
             "name": row["name"],
             "client_ts": row["client_ts"],
             "server_ts": row["server_ts"],
             "session_id": row["session_id"],
-            "params": json.loads(row["params"] or "{}"),
+            "params": row["params"],
             "app_version": row["app_version"],
         }
         for row in rows
@@ -286,8 +308,8 @@ def player_story(storage, game_id, player, start, end, show_hidden=False):
     shown = events
     chapters = stories.story(shown, labeler, show_hidden)
     last = rows[-1] if rows else None
-    latest_payload = dict(latest_info) if latest_info else {}
-    profile = json.loads(latest_profile["params"] or "{}") if latest_profile else {}
+    latest_payload = latest_info or {}
+    profile = latest_profile["params"] if latest_profile else {}
     total_play_seconds = round(sum(chapter["seconds"] for chapter in chapters), 1)
     levels = [
         segment

@@ -26,12 +26,14 @@ from avn_analytics import (
     costs,
     device_specs,
     insights,
+    journeys,
 )
 from avn_analytics.ch.pages import acquisition as ch_acquisition
 from avn_analytics.ch.pages import ads as ch_ads
 from avn_analytics.ch.pages import device_specs as ch_device_specs
 from avn_analytics.ch.pages import funnel as ch_funnel
 from avn_analytics.ch.pages import retention as ch_retention
+from avn_analytics.ch.pages import story as ch_story
 from avn_analytics.ch.pages import versions as ch_versions
 from avn_analytics.models import Batch, EventDefinition, GameCreate, timestamp
 
@@ -661,3 +663,46 @@ def test_funnel_route(ch_games, apps):
         assert response.status_code == 200, response.text
         answers.append(response.json())
     assert not differences(*answers) and answers[0]["steps"][0]["players"]
+
+
+# --- Story ------------------------------------------------------------------------------------
+
+
+def _story_players(storage, game_id, count=12):
+    with storage.connect(storage.game_path(game_id)) as connection:
+        return [
+            row[0]
+            for row in connection.execute(
+                "SELECT coalesce(json_extract(payload, '$.user_id'),"
+                " json_extract(payload, '$.device_id')) AS player FROM events"
+                " WHERE player IS NOT NULL GROUP BY player ORDER BY count(*) DESC, player"
+                f" LIMIT {count}"
+            )
+        ]
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+@pytest.mark.parametrize("window", ["month", "odd"])
+@pytest.mark.parametrize("game", ["parity", "sdk", "ads", "devices"])
+def test_story_matches(ch_games, ad_game, devices, game, window, hidden):
+    storage = ch_games.storage
+    game_id = devices if game == "devices" else _ad_game_id(ch_games, ad_game, game)
+    start, end = AD_WINDOWS[window]
+    told = 0
+    for player in [*_story_players(storage, game_id), "nobody"]:
+        expected = journeys.player_story(storage, game_id, player, start, end, hidden)
+        actual = ch_story.player_story(
+            ch_games.clickhouse, storage, game_id, player, start, end, hidden
+        )
+        assert not differences(expected, actual), player
+        told += bool(expected["chapters"])
+    assert told
+
+
+def test_story_route(ch_games, apps):
+    player = _story_players(ch_games.storage, ch_games.parity, 1)[0]
+    path = f"/v1/games/{ch_games.parity}/insights/story"
+    sqlite, reads = same_answer(
+        apps, path, player=player, start="2026-08-20", end="2026-09-29", hidden="true"
+    )
+    assert not differences(sqlite, reads) and sqlite["chapters"]

@@ -75,6 +75,7 @@ from .ch.pages import funnel as ch_funnel
 from .ch.pages import performance as ch_performance
 from .ch.pages import retention as ch_retention
 from .ch.pages import sessions as ch_sessions
+from .ch.pages import story as ch_story
 from .ch.pages import summary as ch_summary
 from .ch.pages import versions as ch_versions
 from .config import Settings
@@ -1671,13 +1672,14 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         hidden: bool = False,
         tz_offset: TimezoneOffset = 0,
     ):
-        return journeys.player_story(
-            storage,
+        return ch_or_sqlite(
+            ch_story.player_story,
+            journeys.player_story,
             str(game_id),
             player,
             *day_range(start, end, tz_offset),
             show_hidden=hidden,
-        )
+        )()
 
     @admin_api.get("/v1/games/{game_id}/insights/player-summary")
     def insights_player_summary(
