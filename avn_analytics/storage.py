@@ -133,6 +133,17 @@ class Storage:
         self.icon_path(game_id).unlink(missing_ok=True)
         self.game_records.modify_game(game_id, icon_updated_at=None)
 
+    def events_bytes(self, game_id):
+        """Compressed size of the game's events in ClickHouse (its partitions' active parts)."""
+        return self.records.query(
+            """SELECT sum(bytes_on_disk) AS size FROM system.parts
+               WHERE active AND database = currentDatabase() AND table = 'events'
+                 AND partition_id IN (
+                   SELECT DISTINCT _partition_id FROM events WHERE game_id = %s
+                 )""",
+            [game_id],
+        )[0]["size"]
+
     def game_details(self, game_id):
         game = self.get_game(game_id)
         today = timestamp()[:10]
@@ -143,14 +154,7 @@ class Storage:
                FROM events FINAL WHERE game_id = %s""",
             [today, game_id],
         )[0]
-        size = self.records.query(
-            """SELECT sum(bytes_on_disk) AS size FROM system.parts
-               WHERE active AND database = currentDatabase() AND table = 'events'
-                 AND partition_id IN (
-                   SELECT DISTINCT _partition_id FROM events WHERE game_id = %s
-                 )""",
-            [game_id],
-        )[0]["size"]
+        size = self.events_bytes(game_id)
         definitions = len(self.records.rows("dictionary", game_id=game_id))
         rows = self.list_keys(game_id)
         return {

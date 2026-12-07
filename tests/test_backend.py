@@ -118,15 +118,10 @@ def test_registration_uniqueness_and_key_storage(backend):
         },
     )
     assert response.status_code == 409
-    assert len(list((settings.data_dir / "games").glob("*.sqlite3"))) == 1
+    assert len(admin.get("/v1/games", headers=AUTH).json()) == 1
     # Full keys are kept so the dashboard can copy them; auth still uses the hash.
-    storage = admin.app.state.storage
-    if storage.records:
-        row = storage.records.one("api_keys", game_id=game["id"])
-        stored = (row["key_hash"], row["api_key"])
-    else:
-        with storage.connect(settings.data_dir / "registry.sqlite3") as connection:
-            stored = connection.execute("SELECT key_hash, api_key FROM api_keys").fetchone()
+    row = admin.app.state.storage.records.one("api_keys", game_id=game["id"])
+    stored = (row["key_hash"], row["api_key"])
     assert stored[0] != stored[1]
     assert stored[1] == game["key"]["api_key"]
     assert game["key"]["api_key"] not in admin.get("/v1/games", headers=AUTH).text
@@ -228,47 +223,36 @@ def test_limits_and_invalid_json(backend):
         assert ingest.post("/v1/events", headers=headers, content=content).status_code == 400
 
 
-def test_rate_limit_shared_across_instances_and_restart(backend, monkeypatch):
+def test_rate_limit_per_key_and_minute(backend, monkeypatch):
+    """The ingest app counts each key's requests per minute in memory (RECORDS.md)."""
     admin, _, settings = backend
-    monkeypatch.setattr("avn_analytics.storage.time.time", lambda: 1800000010)
+    monkeypatch.setattr("avn_analytics.ch.game_records.time.time", lambda: 1800000010)
     game = register(admin)
     limited = replace(settings, requests_per_minute=1)
-    with TestClient(create_app(limited)) as first:
-        assert send(first, game, [event()]).status_code == 200
-    with TestClient(create_app(limited)) as second:
-        response = send(second, game, [event()])
+    with TestClient(create_app(limited)) as ingest:
+        assert send(ingest, game, [event()]).status_code == 200
+        response = send(ingest, game, [event()])
         assert response.status_code == 429
         assert response.headers["Retry-After"] == "50"
-        monkeypatch.setattr("avn_analytics.storage.time.time", lambda: 1800000061)
-        assert send(second, game, [event()]).status_code == 200
+        monkeypatch.setattr("avn_analytics.ch.game_records.time.time", lambda: 1800000061)
+        assert send(ingest, game, [event()]).status_code == 200
 
 
 def test_storage_failure_never_acknowledges(backend, monkeypatch, caplog):
+    from clickhouse_connect.driver.exceptions import OperationalError
+
     admin, ingest, _ = backend
     game = register(admin)
 
     def fail(*args, **kwargs):
-        raise sqlite3.OperationalError("database is locked")
+        raise OperationalError("connection refused by the server")
 
-    monkeypatch.setattr(ingest.app.state.storage, "ingest", fail)
+    monkeypatch.setattr("avn_analytics.storage.insert_events", fail)
     response = send(ingest, game, [event()])
     assert response.status_code == 503
     assert response.headers["Retry-After"] == "5"
-    assert "locked" not in response.text
-    assert "database is locked" in caplog.text
-
-
-def test_failed_transaction_rolls_back_entire_batch(backend):
-    admin, ingest, _ = backend
-    game = register(admin)
-    storage = admin.app.state.storage
-    with storage.connect(storage.game_path(game["id"])) as connection:
-        connection.execute("""
-            CREATE TRIGGER fail_insert BEFORE INSERT ON events
-            WHEN NEW.name='fail' BEGIN SELECT RAISE(ABORT, 'injected failure'); END
-        """)
-    response = send(ingest, game, [event(), event(name="fail")])
-    assert response.status_code == 503
+    assert "refused" not in response.text
+    assert "ClickHouse ingest write failed (OperationalError" in caplog.text
     assert unpack(export(admin, game))[0] == []
 
 
@@ -375,10 +359,12 @@ def test_chunked_body_limit_without_content_length():
     assert sent[0]["status"] == 413
 
 
-def test_storage_can_be_moved(backend, tmp_path):
+def test_storage_can_be_moved(backend, tmp_path, test_clickhouse):
+    """The data directory (icons, exports, NutBot) moves; the events stay in ClickHouse."""
     import shutil
 
     admin, ingest, settings = backend
+    settings = test_clickhouse(settings)  # the same ClickHouse database after the move
     game = register(admin)
     original = event()
     send(ingest, game, [original])
@@ -547,9 +533,17 @@ def test_game_crud_archive_and_delete(backend):
     assert admin.get(path).status_code == 404
     assert send(ingest, game, [event()]).status_code == 401
     assert [g["id"] for g in admin.get("/v1/games").json()] == [other["id"]]
-    trashed = list((settings.data_dir / "deleted").iterdir())
-    assert len(trashed) == 1 and trashed[0].name.endswith(f"{game['id']}.sqlite3")
-    assert not list((settings.data_dir / "games").glob(f"{game['id']}*"))
+    # Its events leave the events table but are kept, detached, until removed by hand.
+    writer = admin.app.state.clickhouse.writer
+    left = writer.query(
+        "SELECT count() FROM events WHERE game_id = {game:UUID}", parameters={"game": game["id"]}
+    )
+    assert left.result_rows[0][0] == 0
+    detached = writer.query(
+        "SELECT count() FROM system.detached_parts"
+        " WHERE database = currentDatabase() AND table = 'events'"
+    )
+    assert detached.result_rows[0][0] > 0
 
 
 def test_delete_dictionary_definition(backend):
@@ -611,20 +605,6 @@ def test_dictionary_discovery(backend):
     admin.put(f"{url}/removed_event", json={"description": "Gone"})
     found = admin.get(f"{url}/discovery").json()
     assert found["missing"] == [] and found["stale"] == ["removed_event"]
-
-
-def test_schema_migrates_v1_registry(tmp_path):
-    import sqlite3
-
-    settings = Settings(data_dir=tmp_path, admin_token=TOKEN)
-    with TestClient(create_app(settings, admin=True)):
-        pass
-    with sqlite3.connect(tmp_path / "registry.sqlite3") as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
-        columns = {row[1] for row in connection.execute("PRAGMA table_info(games)")}
-    assert {"notes", "archived_at"} <= columns
-    with TestClient(create_app(settings, admin=True)):  # second start must not re-migrate
-        pass
 
 
 def test_gzip_and_shared_context_batches(backend):
@@ -1207,18 +1187,16 @@ GAME = {"name": "Test Game", "bundle_id": "com.avn.test", "platform": "android"}
 
 
 @pytest.fixture
-def team(tmp_path, record_settings):
+def team(tmp_path):
     from cryptography.hazmat.primitives.asymmetric import rsa
 
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    settings = record_settings(
-        Settings(
-            data_dir=tmp_path,
-            admin_token=TOKEN,
-            access_team_domain=TEAM_DOMAIN,
-            access_audience=AUDIENCE,
-            admin_email=ADMIN_EMAIL,
-        )
+    settings = Settings(
+        data_dir=tmp_path,
+        admin_token=TOKEN,
+        access_team_domain=TEAM_DOMAIN,
+        access_audience=AUDIENCE,
+        admin_email=ADMIN_EMAIL,
     )
     app = create_app(settings, admin=True, access_keys={"k1": private.public_key()})
 
@@ -2336,24 +2314,6 @@ def test_level_players_tell_the_last_event_apart_from_what_came_right_after_the_
 DAY = {"start": "2026-10-04", "end": "2026-10-05"}
 
 
-def _scan_counter(monkeypatch, delay=0.0):
-    """Count how often the level scans read the events (they are the slow part)."""
-    import time
-
-    from avn_analytics import journeys
-
-    calls = {"levels": 0}
-    scan = journeys._scan_levels
-
-    def counted(*args, **kwargs):
-        calls["levels"] += 1
-        time.sleep(delay)
-        return scan(*args, **kwargs)
-
-    monkeypatch.setattr(journeys, "_scan_levels", counted)
-    return calls
-
-
 def _two_level_game(backend):
     admin, ingest, _ = backend
     game = register(admin)
@@ -2367,144 +2327,11 @@ def _two_level_game(backend):
     return admin, game
 
 
-def test_level_scans_are_shared_by_the_table_and_every_levels_players(backend, monkeypatch):
-    admin, game = _two_level_game(backend)
-    calls = _scan_counter(monkeypatch)
-    table = admin.get(f"/v1/games/{game['id']}/insights/levels", params=DAY)
-    assert table.status_code == 200
-    for level in (1, 2, 1):
-        assert _level_players(admin, game, level, "started").get("players") is not None
-    assert admin.get(f"/v1/games/{game['id']}/insights/levels", params=DAY).json() == table.json()
-    # One read of the events for the table and the players of all levels, however often the
-    # page is opened or the level changes.
-    assert calls == {"levels": 1}
-    other = admin.get(
-        f"/v1/games/{game['id']}/insights/levels", params={**DAY, "scope": "first_session"}
-    )
-    assert other.status_code == 200 and calls == {"levels": 2}
-
-
-def test_level_scans_start_over_when_the_dictionary_or_an_environment_fix_changes(
-    backend, monkeypatch
-):
-    admin, game = _two_level_game(backend)
-    calls = _scan_counter(monkeypatch)
-    url = f"/v1/games/{game['id']}/insights/levels"
-    assert admin.get(url, params=DAY).status_code == 200
-    assert admin.get(url, params=DAY).status_code == 200 and calls["levels"] == 1
-    definition = {"description": "Done", "params": {}}
-    assert (
-        admin.put(f"/v1/games/{game['id']}/dictionary/level_x", json=definition).status_code == 200
-    )
-    assert admin.get(url, params=DAY).status_code == 200 and calls["levels"] == 2
-    fix = {"from_environment": "development", "to_environment": "production", "note": "wrong mode"}
-    assert admin.post(f"/v1/games/{game['id']}/environment-fixes", json=fix).status_code == 201
-    assert admin.get(url, params=DAY).status_code == 200 and calls["levels"] == 3
-
-
-def test_simultaneous_level_requests_wait_for_one_scan(backend, monkeypatch):
-    admin, game = _two_level_game(backend)
-    calls = _scan_counter(monkeypatch, delay=0.3)
-    url = f"/v1/games/{game['id']}/insights/levels"
-    with ThreadPoolExecutor(max_workers=4) as executor:
-        responses = list(executor.map(lambda _: admin.get(url, params=DAY), range(4)))
-    assert all(response.status_code == 200 for response in responses)
-    assert calls == {"levels": 1}
-
-
-def test_slow_dashboard_reads_are_kept_briefly_and_start_over_when_what_they_use_changes(
-    backend, monkeypatch
-):
-    from avn_analytics import insights
-
-    admin, game = _two_level_game(backend)
-    calls = {"summary": 0}
-    real = insights.summary
-
-    def counting(*args, **kwargs):
-        calls["summary"] += 1
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(insights, "summary", counting)
-    url = f"/v1/games/{game['id']}/insights/summary"
-    first = admin.get(url, params=DAY)
-    assert first.status_code == 200
-    assert admin.get(url, params=DAY).json() == first.json() and calls["summary"] == 1
-    # Another range or filter is another answer.
-    assert admin.get(url, params={**DAY, "end": "2026-10-06"}).status_code == 200
-    assert admin.get(url, params={**DAY, "not_env": "editor"}).status_code == 200
-    assert calls["summary"] == 3
-    # A dictionary change starts over at once, without waiting for the time to pass.
-    definition = {"description": "Done", "params": {}}
-    assert (
-        admin.put(f"/v1/games/{game['id']}/dictionary/level_x", json=definition).status_code == 200
-    )
-    assert admin.get(url, params=DAY).status_code == 200 and calls["summary"] == 4
-
-
 def test_a_game_that_does_not_exist_is_refused_even_when_reads_are_cached(backend):
     admin, _ = _two_level_game(backend)
     missing = "00000000-0000-4000-8000-000000000000"
     for path in ("insights/summary", "insights/facets", "insights/players"):
         assert admin.get(f"/v1/games/{missing}/{path}", params=DAY).status_code == 404
-
-
-def test_the_read_cache_can_be_turned_off(backend, monkeypatch):
-    from avn_analytics import insights
-
-    _, ingest, settings = backend
-    with TestClient(create_app(replace(settings, read_cache_seconds=0), admin=True)) as admin:
-        game = register(admin, "com.avn.cache-off")
-        calls = []
-        real = insights.summary
-        monkeypatch.setattr(insights, "summary", lambda *a, **k: calls.append(1) or real(*a, **k))
-        for _ in range(2):
-            assert (
-                admin.get(f"/v1/games/{game['id']}/insights/summary", params=DAY).status_code == 200
-            )
-        assert len(calls) == 2
-    with pytest.raises(ValueError, match="AVN_READ_CACHE_SECONDS"):
-        replace(settings, read_cache_seconds=-1)
-
-
-def test_scope_events_copies_the_days_and_filters_into_a_temporary_table(backend):
-    from avn_analytics import insights
-
-    admin, ingest, _ = backend
-    game = register(admin)
-    records = [
-        event(
-            device_id="a", name="level_started", session_id="s1", client_ts="2026-10-04T09:00:00Z"
-        ),
-        event(
-            device_id="a", name="level_started", session_id="s1", client_ts="2026-10-04T09:05:00Z"
-        ),
-        event(device_id="b", name="shop_open", session_id="s2", client_ts="2026-10-04T10:00:00Z"),
-        event(
-            device_id="c", name="level_started", session_id="s3", client_ts="2026-10-09T10:00:00Z"
-        ),
-    ]
-    assert send(ingest, game, records).is_success
-    storage = admin.app.state.storage
-    start, end = "2026-10-04T00:00:00.000000+00:00", "2026-10-05T00:00:00.000000+00:00"
-    with storage.connect(storage.game_path(game["id"])) as connection:
-        scoped = insights.scope_events(connection, start, end)
-        rows = connection.execute(f"SELECT * FROM {scoped} ORDER BY client_ts").fetchall()
-        assert [row["player"] for row in rows] == ["a", "a", "b"]  # c is another day
-        assert {"client_ts", "name", "player", "session_id", "environment", "app_version"} <= set(
-            rows[0].keys()
-        )
-        only = insights.scope_events(connection, start, end, only="shop_open", table="shop")
-        assert [row["player"] for row in connection.execute(f"SELECT * FROM {only}")] == ["b"]
-        filtered = insights.scope_events(connection, start, end, {"app_versions": ["9.9"]})
-        assert connection.execute(f"SELECT count(*) FROM {filtered}").fetchone()[0] == 0
-        # Asking again starts the table over rather than adding to it.
-        again = insights.scope_events(connection, start, end)
-        assert connection.execute(f"SELECT count(*) FROM {again}").fetchone()[0] == 3
-    # Nothing is written to the game's database: the table lived with the connection.
-    with storage.connect(storage.game_path(game["id"])) as connection:
-        names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
-    assert not names & {"scoped", "shop"}
 
 
 def test_levels_for_new_players_count_only_their_first_session(backend):
@@ -3780,14 +3607,11 @@ def test_conditional_activity_bounds_nested_complexity(backend):
     assert _conditional_activity(admin, game, broad).status_code == 400
 
 
-@pytest.mark.parametrize("mode", ["legacy", "facts"])
-def test_raw_event_paging_covers_entire_timeline_with_stable_ties(backend, monkeypatch, mode):
+def test_raw_event_paging_covers_entire_timeline_with_stable_ties(backend, monkeypatch):
     from avn_analytics import insights
 
     monkeypatch.setattr(insights, "MAX_JOURNEY_EVENTS", 2)
-    admin, ingest, settings = backend
-    storage = admin.app.state.storage
-    monkeypatch.setattr(storage, "settings", replace(settings, analytics_read_mode=mode))
+    admin, ingest, _ = backend
     game = register(admin)
     rows = [event(name="AD_ANALYSIS", params={"index": index}) for index in range(5)]
     assert send(ingest, game, rows).status_code == 200
@@ -3828,26 +3652,6 @@ def test_raw_event_paging_covers_entire_timeline_with_stable_ties(backend, monke
     assert received == [
         row["params"]["index"] for row in sorted(rows, key=lambda row: row["event_id"])
     ]
-    # A page token from the other way of reading starts a fresh, complete timeline.
-    other = 2**62 + 1 if mode == "legacy" else 1
-    page = admin.get(
-        f"/v1/games/{game['id']}/insights/journey",
-        params={
-            "player": "anonymous-install-id",
-            "start": "2026-10-04",
-            "end": "2026-10-04",
-            "offset": 0,
-            "snapshot": other,
-        },
-    ).json()
-    assert page["snapshot"] != other and len(page["events"]) == 2
-
-
-def test_the_analytics_read_mode_must_be_known(tmp_path, monkeypatch):
-    monkeypatch.setenv("AVN_ANALYTICS_READ_MODE", "Facts")
-    assert Settings.from_env().analytics_read_mode == "facts"
-    with pytest.raises(ValueError, match="AVN_ANALYTICS_READ_MODE"):
-        Settings(data_dir=tmp_path, analytics_read_mode="fast")
 
 
 def test_player_actions_have_readable_names():
@@ -3935,27 +3739,6 @@ def test_processing_hint_is_game_scoped_and_contains_no_global_details(team):
         json={**GAME, "bundle_id": "com.avn.hidden", "workspace_id": other["id"]},
     ).json()["id"]
     assert client.get(f"/v1/games/{hidden}/insights/processing", headers=reader).status_code == 404
-
-
-@pytest.mark.parametrize("kind", ["summary", "players", "facets"])
-def test_facts_mode_keeps_the_cache_for_dashboard_families(backend, monkeypatch, kind):
-    from avn_analytics import insights
-
-    _, _, settings = backend
-    with TestClient(
-        create_app(replace(settings, analytics_read_mode="facts"), admin=True)
-    ) as admin:
-        game = register(admin, "com.avn.facts-cache")
-        calls = []
-        original = getattr(insights, kind)
-        monkeypatch.setattr(
-            insights, kind, lambda *args, **kw: calls.append(1) or original(*args, **kw)
-        )
-        for _ in range(2):
-            assert (
-                admin.get(f"/v1/games/{game['id']}/insights/{kind}", params=DAY).status_code == 200
-            )
-        assert len(calls) == 1
 
 
 def test_latest_build_is_the_newest_published_version_not_a_test_build(backend):
@@ -4198,35 +3981,3 @@ def test_database_health_is_only_available_to_global_admins(team):
     assert result.json()["games"] == []
 
 
-def test_only_global_admin_can_set_game_raw_retention(team):
-    client, as_user, _ = team
-    boss = as_user(ADMIN_EMAIL)
-    workspace = client.get("/v1/workspaces", headers=boss).json()[0]
-    game = client.post(
-        "/v1/games",
-        headers=boss,
-        json={"name": "Retention", "bundle_id": "com.example.retention", "platform": "android"},
-    ).json()
-    url = f"/v1/games/{game['id']}/raw-retention"
-    for role in ("lead", "member"):
-        email = f"{role}@example.com"
-        assert (
-            client.post(
-                "/v1/team",
-                headers=boss,
-                json={
-                    "email": email,
-                    "role": role,
-                    "workspace_id": workspace["id"],
-                },
-            ).status_code
-            == 201
-        )
-        if role == "member":
-            client.put(f"/v1/games/{game['id']}/access", headers=boss, json={"emails": [email]})
-        assert client.get(url, headers=as_user(email)).status_code == 403
-        assert client.put(url, headers=as_user(email), json={"days": 45}).status_code == 403
-    assert client.get(url, headers=boss).json() == {"days": None, "default_days": 0}
-    for days in (45, 0, None):
-        assert client.put(url, headers=boss, json={"days": days}).json()["days"] == days
-    assert client.put(url, headers=boss, json={"days": -1}).status_code == 400

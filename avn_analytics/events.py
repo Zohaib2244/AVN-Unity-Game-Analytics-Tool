@@ -111,9 +111,7 @@ def overview_answer(
             # all time, whatever the days and filters: what the game has sent in total
             "received_total": sum(item["events"] for item in ever.values()),
             "event_types": len(ever),
-            "database_bytes": sum(
-                path.stat().st_size for path in storage.game_files(game_id) if path.exists()
-            ),
+            "database_bytes": storage.events_bytes(game_id),
         },
     }
 

@@ -242,8 +242,8 @@ def conditions(chips, now=None):
             tests = []
             rule = None
             if chip.get("param") and ("op" in chip or "rule_value" in chip):
+                from .ch.filters import Binder, rule_test_sql
                 from .models import FunnelStep
-                from .rules import condition_sql
 
                 rule = FunnelStep.model_validate(
                     {
@@ -253,7 +253,8 @@ def conditions(chips, now=None):
                         "value": str(chip.get("rule_value", "")),
                     }
                 ).model_dump()
-                condition_sql(rule)  # Reject invalid numeric comparisons before saving.
+                # Reject invalid numeric comparisons before saving.
+                rule_test_sql(Binder(), rule["param"], rule["op"], rule["value"])
             elif chip.get("param"):
                 tests.append([str(chip["param"])[:80], _values(chip)])
             if chip.get("never"):

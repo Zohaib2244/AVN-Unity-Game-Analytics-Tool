@@ -1,12 +1,11 @@
-"""Wave B pages (PLAN.md phase 5) answer the same from ClickHouse as from SQLite.
+"""Wave B pages (PLAN.md phase 5) answer from ClickHouse what SQLite answered.
 
-Each page's ClickHouse function is asked the same question as today's SQLite function over the
-test games (tests/conftest.py ch_games: tests/parity.py's edge-case game and the SDK-shaped game),
-and the routes are asked through two admin apps, one per AVN_READS value (tests/ch_pages.py).
-Where the answers differ on purpose, docs/clickhouse/DIFFERENCES.md says why and a test pins it.
+Each page's ClickHouse function, and its route through the admin app (tests/ch_pages.py), is asked
+about the shared test games (tests/conftest.py ch_games) and compared with the answer the SQLite
+function gave (tests/golden). Where the answers differ on purpose, docs/clickhouse/DIFFERENCES.md
+says why and a test pins it.
 """
 
-from collections import defaultdict
 from datetime import timedelta
 
 import pytest
@@ -212,11 +211,6 @@ def _sized(answer):
     return {**answer, "summary": {**answer["summary"], "database_bytes": None}}
 
 
-def _event_names(storage, game_id):
-    with storage.connect(storage.game_path(game_id)) as connection:
-        return [row[0] for row in connection.execute("SELECT DISTINCT name FROM events")]
-
-
 @pytest.mark.parametrize("game, window, start, end, label", list(_cases(("none",))))
 def test_event_detail_matches(ch_games, game, window, start, end, label):
     from avn_analytics.ch.pages import events_page as ch_events
@@ -268,22 +262,6 @@ def test_events_routes(ch_games, apps):
 # --- Content / catalog ------------------------------------------------------------------------
 
 
-def _catalog_counts(storage, game_id, start, end, filters):
-    """{(name, parameter): {value as the page shows it: events}} of the range, from SQLite."""
-    found = defaultdict(dict)
-    with storage.connect(storage.game_path(game_id)) as connection:
-        source = insights.read_source(storage, connection)
-        condition, args = insights.where(start, end, filters, source=source)
-        for row in connection.execute(
-            f"""SELECT name, p.key AS key, p.value AS value, count(*) AS count
-                FROM analytics_facts, json_each(analytics_facts.params) AS p
-                WHERE {condition} GROUP BY name, p.key, p.value""",
-            args,
-        ):
-            found[row["name"], row["key"]][str(row["value"])] = row["count"]
-    return found
-
-
 def _catalog_settled(answer, counts):
     """The catalog with rows that tie in a stable order: parameters by key among equal counts,
     values by text among equal counts, and the values that tie with the 50th (where the cut
@@ -323,7 +301,6 @@ def test_catalog_route(ch_games, apps):
         expected, reads = same_answer(
             apps, f"/v1/games/{game}/insights/catalog", start=start, end=end
         )
-        after = end + timedelta(days=1)
         counts = golden()
         _same(_catalog_settled(expected, counts), _catalog_settled(reads, counts))
         assert expected["events"]
@@ -333,7 +310,6 @@ def test_catalog_route(ch_games, apps):
 
 
 def _players_of(ch_games, game, count=8):
-
     return [
         *golden(),
         "nobody-at-all",
@@ -521,7 +497,6 @@ def test_players_rules_and_search_match(ch_games, game, window, start, end, labe
 @pytest.mark.parametrize("game", ["parity", "sdk"])
 def test_players_value_columns_and_money_sorts_match(ch_games, game):
     """Value columns (latest, first, most common value of a parameter) and the money sorts."""
-    storage, game_id = ch_games.storage, getattr(ch_games, game)
     start, end = timestamp(ANCHOR - timedelta(days=41)), timestamp(ANCHOR + timedelta(days=1))
     catalog = golden()
     pairs = [
@@ -623,23 +598,3 @@ def test_level_difficulty_route(ch_games, apps):
 # --- Server comparison entries ----------------------------------------------------------------
 
 
-def test_compare_entries_answer_on_both_paths(ch_games):
-    """Every page of compare_wave_b.ENTRIES runs on both paths (the server script registers them),
-    and the pages whose order is fully defined give the same answer."""
-    from types import SimpleNamespace
-
-    from avn_analytics.ch.pages import compare_wave_b
-
-    start, end = timestamp(ANCHOR - timedelta(days=30)), timestamp(ANCHOR + timedelta(days=1))
-    case = SimpleNamespace(
-        games=(ch_games.sdk,), game=ch_games.sdk, start=start, end=end, filters={}, offset=0
-    )
-    names = []
-    for name, label, expected, clickhouse, ranged, ignore in compare_wave_b.ENTRIES:
-        expected = expected(ch_games.storage, case)
-        actual = clickhouse(ch_games.clickhouse, ch_games.storage, case)
-        assert label and isinstance(ranged, bool) and isinstance(ignore, tuple)
-        if name != "catalog":  # ties settled in test_catalog_matches
-            _same(expected, actual)
-        names.append(name)
-    assert len(names) == len(set(names))
