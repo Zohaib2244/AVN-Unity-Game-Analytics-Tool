@@ -579,6 +579,13 @@ endpoint that refuses a game makes the page say cost isn't available for that ga
 
 ## Configuration
 
+To try the ClickHouse foundation with Compose, set both ClickHouse passwords in `.env` and
+enable the `clickhouse` profile. Start the service and wait for its health check before
+setting `AVN_CLICKHOUSE_URL` for the apps. The bundled service uses the default user names.
+In this phase, the apps initialize the ClickHouse schema and continue to serve analytics
+from SQLite. Local tests start their own ClickHouse using the binary cached by
+`scripts/setup.sh`.
+
 Environment variables (see `.env.example`):
 
 | Variable | Default | Purpose |
@@ -587,6 +594,14 @@ Environment variables (see `.env.example`):
 | `AVN_DEPLOY_REMOTE_ROOT` | `/opt/docker/avns_apps` | Parent of the remote deployment’s `avn-analytics` directory |
 | `AVN_ADMIN_TOKEN` | none | Admin API bearer token (32+ characters, required for the admin service) |
 | `AVN_DATA_DIR` | `./data` | Where databases are stored |
+| `AVN_CLICKHOUSE_URL` | Empty | Enables ClickHouse startup migrations. Use an HTTP(S) origin. The bundled service is available at `http://clickhouse:8123` on its internal Compose network |
+| `AVN_CLICKHOUSE_USER` | `avn_app` | ClickHouse writer and migration user |
+| `AVN_CLICKHOUSE_PASSWORD` | Empty | Password for the ClickHouse writer. Required by the bundled service |
+| `AVN_CLICKHOUSE_READ_USER` | `avn_read` | ClickHouse read-only user |
+| `AVN_CLICKHOUSE_READ_PASSWORD` | Empty | Password for the ClickHouse reader. Required by the bundled service |
+| `AVN_CLICKHOUSE_DATABASE` | `avn_analytics` | Database the application creates and migrates on startup |
+| `AVN_QUERY_SECONDS` | `120` | Positive per-query time limit for ClickHouse reads, in seconds |
+| `AVN_QUERY_MEMORY` | `1073741824` | Positive per-query memory limit for ClickHouse reads, in bytes |
 | `AVN_REQUESTS_PER_MINUTE` | `120` | Per-key rate limit |
 | `AVN_READ_CACHE_SECONDS` | `60` | How long a slow dashboard answer (Overview, Players, Levels, Funnels and the filter menus) is reused, so coming back to a page is instant. New events appear once it has passed; a change to the event dictionary, an environment fix or the analysis thresholds shows at once. `0` turns it off |
 | `AVN_USAGE_DAYS` | `45` | UTC days of detailed usage for admins. Older days keep daily totals only |

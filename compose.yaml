@@ -5,6 +5,7 @@ x-service: &service
   image: avn-analytics:local
   user: "${AVN_UID:-1000}:${AVN_GID:-1000}"
   restart: unless-stopped
+  networks: [default, clickhouse]
   read_only: true
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
@@ -23,10 +24,52 @@ x-service: &service
       max-size: 10m
       max-file: "3"
 
+x-clickhouse-env: &clickhouse-env
+  AVN_CLICKHOUSE_URL: ${AVN_CLICKHOUSE_URL:-}
+  AVN_CLICKHOUSE_USER: ${AVN_CLICKHOUSE_USER:-avn_app}
+  AVN_CLICKHOUSE_PASSWORD: ${AVN_CLICKHOUSE_PASSWORD:-}
+  AVN_CLICKHOUSE_READ_USER: ${AVN_CLICKHOUSE_READ_USER:-avn_read}
+  AVN_CLICKHOUSE_READ_PASSWORD: ${AVN_CLICKHOUSE_READ_PASSWORD:-}
+  AVN_CLICKHOUSE_DATABASE: ${AVN_CLICKHOUSE_DATABASE:-avn_analytics}
+  AVN_QUERY_SECONDS: ${AVN_QUERY_SECONDS:-120}
+  AVN_QUERY_MEMORY: ${AVN_QUERY_MEMORY:-1073741824}
+
 services:
+  clickhouse:
+    # ClickHouse 26.9.19.9
+    image: clickhouse/clickhouse-server@sha256:bdb5c911a23d92fd364e246ab20b5a0a485f00112f3663fa626b083fb46c146b
+    profiles: [clickhouse]
+    restart: unless-stopped
+    networks: [clickhouse]
+    environment:
+      CLICKHOUSE_SKIP_USER_SETUP: "1"
+      AVN_CLICKHOUSE_PASSWORD: ${AVN_CLICKHOUSE_PASSWORD:-}
+      AVN_CLICKHOUSE_READ_PASSWORD: ${AVN_CLICKHOUSE_READ_PASSWORD:-}
+      AVN_QUERY_SECONDS: ${AVN_QUERY_SECONDS:-120}
+      AVN_QUERY_MEMORY: ${AVN_QUERY_MEMORY:-1073741824}
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        : "$${AVN_CLICKHOUSE_PASSWORD:?Set AVN_CLICKHOUSE_PASSWORD in .env}"
+        : "$${AVN_CLICKHOUSE_READ_PASSWORD:?Set AVN_CLICKHOUSE_READ_PASSWORD in .env}"
+        exec /entrypoint.sh
+    volumes:
+      - ${AVN_HOST_DATA_DIR:-./data}/clickhouse:/var/lib/clickhouse
+      - ./deploy/clickhouse/config.d/20-avn-network.xml:/etc/clickhouse-server/config.d/20-avn-network.xml:ro
+      - ./deploy/clickhouse/config.d/30-avn-logs.xml:/etc/clickhouse-server/config.d/30-avn-logs.xml:ro
+      - ./deploy/clickhouse/users.d/20-avn-users.xml:/etc/clickhouse-server/users.d/20-avn-users.xml:ro
+    healthcheck:
+      test: [CMD, wget, --quiet, --output-document=/dev/null, "http://127.0.0.1:8123/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
   ingest:
     <<: *service
     environment:
+      <<: *clickhouse-env
       AVN_DATA_DIR: /data
       AVN_ANALYTICS_WORKER_DEFAULT_ENABLED: ${AVN_ANALYTICS_WORKER_DEFAULT_ENABLED:-true}
       SQLITE_TMPDIR: ${SQLITE_TMPDIR:-/data/sqlite-tmp}
@@ -45,6 +88,7 @@ services:
   admin:
     <<: *service
     environment:
+      <<: *clickhouse-env
       AVN_DATA_DIR: /data
       AVN_ANALYTICS_WORKER_DEFAULT_ENABLED: ${AVN_ANALYTICS_WORKER_DEFAULT_ENABLED:-true}
       SQLITE_TMPDIR: ${SQLITE_TMPDIR:-/data/sqlite-tmp}
@@ -117,6 +161,7 @@ services:
   worker:
     <<: *service
     environment:
+      <<: *clickhouse-env
       AVN_DATA_DIR: /data
       AVN_RAW_RETENTION_DAYS: ${AVN_RAW_RETENTION_DAYS:-0}
       AVN_ARCHIVE_DIR: ${AVN_ARCHIVE_DIR:-}
@@ -144,3 +189,7 @@ services:
       start_period: 30s
     mem_limit: 512m
     cpus: 0.5
+
+networks:
+  clickhouse:
+    internal: true

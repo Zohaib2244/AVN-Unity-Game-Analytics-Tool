@@ -1,0 +1,50 @@
+<clickhouse>
+    <profiles>
+        <avn_read>
+            <readonly>1</readonly>
+            <max_execution_time from_env="AVN_QUERY_SECONDS"/>
+            <max_memory_usage from_env="AVN_QUERY_MEMORY"/>
+            <max_rows_to_read>100000000</max_rows_to_read>
+            <timeout_before_checking_execution_speed>0</timeout_before_checking_execution_speed>
+            <constraints>
+                <max_execution_time>
+                    <min>0.001</min>
+                    <max from_env="AVN_QUERY_SECONDS"/>
+                    <changeable_in_readonly/>
+                </max_execution_time>
+                <max_memory_usage>
+                    <min>1</min>
+                    <max from_env="AVN_QUERY_MEMORY"/>
+                    <changeable_in_readonly/>
+                </max_memory_usage>
+                <max_rows_to_read>
+                    <min>1</min>
+                    <max>100000000</max>
+                    <changeable_in_readonly/>
+                </max_rows_to_read>
+                <final><changeable_in_readonly/></final>
+            </constraints>
+        </avn_read>
+    </profiles>
+    <users>
+        <default>
+            <networks replace="replace">
+                <ip>127.0.0.1</ip>
+                <ip>::1</ip>
+            </networks>
+        </default>
+        <avn_app>
+            <password from_env="AVN_CLICKHOUSE_PASSWORD"/>
+            <networks><ip>0.0.0.0/0</ip></networks>
+            <profile>default</profile>
+            <quota>default</quota>
+        </avn_app>
+        <avn_read>
+            <password from_env="AVN_CLICKHOUSE_READ_PASSWORD"/>
+            <networks><ip>0.0.0.0/0</ip></networks>
+            <profile>avn_read</profile>
+            <quota>default</quota>
+            <grants><query>GRANT SELECT ON *.*</query></grants>
+        </avn_read>
+    </users>
+</clickhouse>
