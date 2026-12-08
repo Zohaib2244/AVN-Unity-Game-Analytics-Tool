@@ -3850,6 +3850,26 @@ def test_level_features_count_ads_powerups_and_fail_reasons_and_what_players_did
     # c left the first session without starting level 2 there, then came back and did.
     assert one["left_session"] == 2 and one["dropped"] == 1
 
+    # The website's shape: the same numbers as columns (web/src/pages/levels/featureMath.ts).
+    columns = admin.get(
+        f"/v1/games/{game['id']}/insights/levels/features",
+        params={"start": "2026-10-04", "end": "2026-10-04", "shape": "columns"},
+    ).json()
+    fields = columns["columns"]
+    rows = [
+        {**{key: values[index] for key, values in fields.items()}, "things": {}}
+        for index in range(len(fields["level"]))
+    ]
+    names = ("players", "times", "dropped", "left_session", "right_after")
+    for kind, values in columns["things"].items():
+        for value, counts in values.items():
+            for index, *numbers in counts:
+                rows[index]["things"].setdefault(kind, {})[value] = dict(
+                    zip(names, numbers, strict=True)
+                )
+    assert rows == data["levels"]
+    assert (columns["kinds"], columns["context"]) == (data["kinds"], data["context"])
+
 
 def test_workspace_bootstrap_never_opens_game_databases(backend, monkeypatch):
     admin, _, _ = backend

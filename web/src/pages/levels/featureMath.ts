@@ -1,5 +1,22 @@
 // "Occurrence of X" and "Drop by X" on the Levels page: pure helpers over /insights/levels/features.
-import type { LevelFeatureKind, LevelFeatureRow, LevelThing } from '@/lib/types';
+import type { LevelFeatureColumns, LevelFeatureKind, LevelFeatureRow, LevelFeatures, LevelThing } from '@/lib/types';
+
+/** The rows of the columns the server sends (a game with thousands of levels repeated every field name per level). */
+export function fromColumns(data: LevelFeatureColumns): LevelFeatures {
+  const { columns } = data;
+  const levels: LevelFeatureRow[] = columns.level.map((level, index) => ({
+    level, started: columns.started[index]!, dropped: columns.dropped[index]!, left_session: columns.left_session[index]!,
+    drop_available: columns.drop_available[index]!, low_sample: columns.low_sample[index]!, things: {},
+  }));
+  for (const [kind, values] of Object.entries(data.things) as Array<[LevelFeatureKind, Record<string, Array<[number, number, number, number, number, number]>>]>) {
+    for (const [value, counts] of Object.entries(values)) {
+      for (const [index, players, times, dropped, left_session, right_after] of counts) {
+        (levels[index]!.things[kind] ??= {})[value] = { players, times, dropped, left_session, right_after };
+      }
+    }
+  }
+  return { levels, kinds: data.kinds, context: data.context };
+}
 
 export type FeatureMode = 'occurrence' | 'drop';
 export type FeatureSubject = 'ads' | 'powerups' | 'fails';

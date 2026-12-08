@@ -42,6 +42,7 @@ describe('addresses the Levels page asks for', () => {
       expect(params(path).get('exclude_returners')).toBe('true');
       expect(params(path).get('scope')).toBe('first_session');
     }
+    expect(params(featuresPath(game, state, 'all')).get('shape')).toBe('columns');
     expect(levelsQuery(state, 'all').has('exclude_returners')).toBe(false);
     storeSet(navigationKey(game), { scope: 'first_session', excludeReturners: true });
     expect(params(levelsPrefetchPath(game)).get('exclude_returners')).toBe('true');

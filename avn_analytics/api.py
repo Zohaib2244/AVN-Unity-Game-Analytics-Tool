@@ -1704,9 +1704,10 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         scope: Literal["all", "first_session"] = "all",
         exclude_returners: bool = False,
         tz_offset: TimezoneOffset = 0,
+        shape: Literal["rows", "columns"] = "rows",
     ):
         chosen = resolve_filters(game_id, chosen)
-        return on_ch(
+        answer = on_ch(
             ch_levels.level_features,
             str(game_id),
             *day_range(start, end, tz_offset),
@@ -1714,6 +1715,8 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             scope,
             exclude_returners=exclude_returners,
         )()
+        # The website reads columns (ch_levels.features_columns); tools read the rows.
+        return ch_levels.features_columns(answer) if shape == "columns" else answer
 
     @admin_api.get("/v1/games/{game_id}/insights/levels/players")
     def insights_level_players(

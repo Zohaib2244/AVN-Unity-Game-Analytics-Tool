@@ -28,7 +28,7 @@ export const levelChartPath = (path: string): string => `${path}&view=summary`;
 /** Levels far harder, or losing far more players, than the levels around them (level_difficulty.py); not split by scope. */
 export const difficultyPath = (game: GameRef, state: ActiveFilters): string => `${gameURL(game)}/insights/levels/difficulty?${filterQuery(state)}`;
 
-export const featuresPath = (game: GameRef, state: ActiveFilters, scope: LevelScope, excludeReturners = false): string => `${gameURL(game)}/insights/levels/features?${levelsQuery(state, scope, excludeReturners)}`;
+export const featuresPath = (game: GameRef, state: ActiveFilters, scope: LevelScope, excludeReturners = false): string => `${gameURL(game)}/insights/levels/features?${levelsQuery(state, scope, excludeReturners)}&shape=columns`;
 
 /** Which players of a level are listed: the group, the order and, within a group, one last action, or one cause of ending (and how it ended). */
 export type DrillState = { group: LevelDrillGroup; sort: DrillSort; lastAction: string | null; cause?: string | null; ending?: string | null };

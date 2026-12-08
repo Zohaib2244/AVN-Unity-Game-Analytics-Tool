@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LevelFeatureRow } from '@/lib/types';
-import { chosenValue, cleanFeaturePrefs, dropCells, dropLevels, dropSummary, kindOf, occurrence, rowsWith, topValues, valueLabel } from './featureMath';
+import { chosenValue, cleanFeaturePrefs, dropCells, dropLevels, dropSummary, fromColumns, kindOf, occurrence, rowsWith, topValues, valueLabel } from './featureMath';
 
 const row = (over: Partial<LevelFeatureRow> = {}): LevelFeatureRow => ({
   level: 11, started: 100, dropped: 20, left_session: 30, drop_available: true, low_sample: false,
@@ -8,6 +8,19 @@ const row = (over: Partial<LevelFeatureRow> = {}): LevelFeatureRow => ({
 });
 
 describe('level features', () => {
+  it('reads the columns the server sends back into level rows', () => {
+    const context = { minimum_players: 30, scope: 'all' };
+    const kinds = { ads: ['Interstitial'], fails: ['OutOfMoves'] };
+    const data = fromColumns({
+      columns: { level: [11, 12], started: [100, 40], dropped: [20, 5], left_session: [30, 9], drop_available: [true, false], low_sample: [false, true] },
+      things: { ads: { Interstitial: [[0, 50, 70, 15, 20, 10]] }, fails: { OutOfMoves: [[1, 3, 4, 1, 2, 0], [0, 9, 9, 2, 3, 1]] } },
+      kinds, context,
+    });
+    expect(data.levels[0]).toEqual(row({ things: { ads: row().things.ads, fails: { OutOfMoves: { players: 9, times: 9, dropped: 2, left_session: 3, right_after: 1 } } } }));
+    expect(data.levels[1]).toEqual({ level: 12, started: 40, dropped: 5, left_session: 9, drop_available: false, low_sample: true, things: { fails: { OutOfMoves: { players: 3, times: 4, dropped: 1, left_session: 2, right_after: 0 } } } });
+    expect(data.kinds).toBe(kinds);
+    expect(data.context).toBe(context);
+  });
   it('reads how many starters met a thing and how often', () => {
     expect(occurrence(row(), 'ads', 'Interstitial')).toEqual({ players: 50, share: 50, perPlayer: 1.4 });
     expect(occurrence(row(), 'ads', 'Rewarded')).toEqual({ players: 0, share: 0, perPlayer: null });

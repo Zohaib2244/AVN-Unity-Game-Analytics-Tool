@@ -1,14 +1,14 @@
 // Occurrence of X, and Drop by X: per level, how many starters met an ad, a powerup or a fail reason,
 // and whether the ones who did left more than the ones who didn't. Choices are remembered per game.
-import { useState, type ReactElement } from 'react';
+import { useMemo, useState, type ReactElement } from 'react';
 import { useRead } from '@/api';
 import { LoadError, Skeleton } from '@/components/feedback';
 import type { ActiveFilters } from '@/lib/filters';
 import { number, percent } from '@/lib/format';
 import { useStored } from '@/lib/store';
-import type { Game, LevelFeatureRow, LevelFeatures as Features } from '@/lib/types';
+import type { Game, LevelFeatureColumns, LevelFeatureRow } from '@/lib/types';
 import {
-  BASES, DEFAULT_FEATURE_PREFS, MIN_SIDE, SPLITS, SUBJECTS, chosenValue, cleanFeaturePrefs, dropLevels, dropSummary, kindOf, occurrence, rowsWith, topValues, valueLabel,
+  BASES, DEFAULT_FEATURE_PREFS, MIN_SIDE, SPLITS, SUBJECTS, chosenValue, cleanFeaturePrefs, dropLevels, dropSummary, fromColumns, kindOf, occurrence, rowsWith, topValues, valueLabel,
   type AdSplit, type DropBasis, type FeatureMode, type FeaturePrefs, type FeatureSubject,
 } from './featureMath';
 import { featuresPath } from './levelPaths';
@@ -33,16 +33,17 @@ export function LevelFeatures({ game, filters, scope, excludeReturners, onOpen }
   const [stored, setStored] = useStored<FeaturePrefs>(prefsKey(game), DEFAULT_FEATURE_PREFS);
   const prefs = cleanFeaturePrefs(stored);
   const change = (patch: Partial<FeaturePrefs>) => setStored({ ...prefs, ...patch });
-  const query = useRead<Features>(featuresPath(game, filters, scope, excludeReturners));
+  const query = useRead<LevelFeatureColumns>(featuresPath(game, filters, scope, excludeReturners));
+  const data = useMemo(() => (query.data ? fromColumns(query.data) : undefined), [query.data]);
   const kind = kindOf(prefs.subject, prefs.split);
-  const values = query.data?.kinds[kind];
+  const values = data?.kinds[kind];
   const value = chosenValue(values, prefs.value);
 
   let body: ReactElement;
-  if (!query.data) body = query.isError ? <LoadError error={query.error} onRetry={() => void query.refetch()} /> : <Skeleton kind="table" rows={6} columns={6} />;
+  if (!data) body = query.isError ? <LoadError error={query.error} onRetry={() => void query.refetch()} /> : <Skeleton kind="table" rows={6} columns={6} />;
   else if (!values?.length) body = <p className="help">No {SUBJECTS[prefs.subject].toLowerCase()} were recorded on any level for these dates and filters. Ads need <code>AD_ANALYSIS</code> Show events, powerups <code>POWERUP_ANALYSIS</code> Used events and fail reasons a <code>FAIL_REASON</code> on Failed.</p>;
-  else if (prefs.mode === 'occurrence') body = <Occurrence rows={query.data.levels} kind={kind} values={topValues(values)} more={Math.max(0, values.length - 6)} onOpen={onOpen} />;
-  else body = <Drop rows={rowsWith(query.data.levels, kind, value)} kind={kind} value={value} basis={prefs.basis} subject={prefs.subject} split={prefs.split} onOpen={onOpen} />;
+  else if (prefs.mode === 'occurrence') body = <Occurrence rows={data.levels} kind={kind} values={topValues(values)} more={Math.max(0, values.length - 6)} onOpen={onOpen} />;
+  else body = <Drop rows={rowsWith(data.levels, kind, value)} kind={kind} value={value} basis={prefs.basis} subject={prefs.subject} split={prefs.split} onOpen={onOpen} />;
 
   return (
     <section className="panel level-features">
@@ -62,7 +63,7 @@ export function LevelFeatures({ game, filters, scope, excludeReturners, onOpen }
           {prefs.mode === 'drop' ? <div className="inline-field"><span>Count a player as gone when they</span><Choice<DropBasis> label="Gone means" value={prefs.basis} options={BASES} onChange={(basis) => change({ basis })} /></div> : null}
         </div>
         {body}
-        {query.data && values?.length ? (
+        {data && values?.length ? (
           <p className="help">{prefs.mode === 'drop'
             ? `Only levels with at least ${MIN_SIDE} players on each side count towards the sentence at the top; smaller levels are greyed. This shows what happens together, not what caused it: ads and powerups often show up on the harder levels. ${excludeReturners ? 'All counts exclude players who came back by the end date. ' : ''}`
             : 'Counts are the level’s starters in these dates and filters. An ad or powerup belongs to the level it names, or to the level just played when it names none. Small samples are marked.'}</p>

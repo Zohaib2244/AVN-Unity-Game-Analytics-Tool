@@ -538,6 +538,30 @@ def level_features(
     )
 
 
+FEATURE_COLUMNS = ("level", "started", "dropped", "left_session", "drop_available", "low_sample")
+THING_COLUMNS = ("players", "times", "dropped", "left_session", "right_after")
+
+
+def features_columns(answer):
+    """level_features as the website reads it: the level fields as columns, and each kind and
+    value's counts as [level index, *THING_COLUMNS] rows. The same numbers in a fifth of the
+    bytes, since a game with thousands of levels repeated every field name per level."""
+    rows = answer["levels"]
+    things = {}
+    for index, row in enumerate(rows):
+        for kind, values in row["things"].items():
+            for value, counts in values.items():
+                things.setdefault(kind, {}).setdefault(value, []).append(
+                    [index, *(counts[key] for key in THING_COLUMNS)]
+                )
+    return {
+        "columns": {key: [row[key] for row in rows] for key in FEATURE_COLUMNS},
+        "things": things,
+        "kinds": answer["kinds"],
+        "context": answer["context"],
+    }
+
+
 def level_players(
     clickhouse,
     storage,

@@ -240,6 +240,12 @@ export type LevelFeatureRow = {
   things: Partial<Record<LevelFeatureKind, Record<string, LevelThing>>>;
 };
 export type LevelFeatures = { levels: LevelFeatureRow[]; kinds: Partial<Record<LevelFeatureKind, string[]>>; context: { minimum_players: number; scope?: string } };
+/** /insights/levels/features?shape=columns: the same numbers, level fields as columns and each value's counts as [level index, players, times, dropped, left_session, right_after]. */
+export type LevelFeatureColumns = {
+  columns: { level: number[]; started: number[]; dropped: number[]; left_session: number[]; drop_available: boolean[]; low_sample: boolean[] };
+  things: Partial<Record<LevelFeatureKind, Record<string, Array<[number, number, number, number, number, number]>>>>;
+  kinds: LevelFeatures['kinds']; context: LevelFeatures['context'];
+};
 export type LevelLastEvent = { text: string; gap: number | null; after: string | null; after_level: number | null };
 export type LevelPlayer = {
   player: string; tries: number; fails: number; completed: boolean; exit_at: string; exit_event: string;
