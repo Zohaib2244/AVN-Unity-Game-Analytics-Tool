@@ -87,7 +87,7 @@ def test_page_and_mcp_usage_preserve_shape_only(system):
         game,
     )
     assert page["source"] == "unknown"
-    assert cache["source"] == "unknown"
+    assert cache["source"] == "cache"
     assert page["outcome"] == "ok" and page["ms"] >= 0
     assert page["rows_read"] is None and mcp_row_steps(log) is None
     assert json.loads(page["shape"]) == {

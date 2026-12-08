@@ -303,10 +303,19 @@ class Accounts:
 
     def games_in(self, principal, workspace_id):
         """The games of one workspace that this person may open."""
-        games = self.storage.list_games(workspace_id)
+        return self.visible_games(workspace_id, self.game_grants(principal, workspace_id))
+
+    def game_grants(self, principal, workspace_id):
+        """The restricted set of games a workspace member can open. None means all games."""
         if principal.role_in(workspace_id) in ("admin", "lead"):
+            return None
+        return tuple(sorted(self._ch.granted_ids(principal.email)))
+
+    def visible_games(self, workspace_id, grants):
+        games = self.storage.list_games(workspace_id)
+        if grants is None:
             return games
-        granted = self._ch.granted_ids(principal.email)
+        granted = set(grants)
         return [game for game in games if game["id"] in granted]
 
     # ---- people

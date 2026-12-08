@@ -24,6 +24,8 @@ class Settings:
     # Days of detailed usage rows (who read what, how fast); older days keep only totals.
     usage_days: int = 45
     warn_disk_percent: int = 15
+    read_cache_seconds: int = 60
+    read_cache_bytes: int = 33_554_432
     public_ingest_url: str = ""
     # Campaign cost (costs.py): the endpoint asked for what each campaign spent per day. Empty
     # leaves cost, cost per install and return out of the Acquisition page.
@@ -84,6 +86,10 @@ class Settings:
             raise ValueError("AVN_USAGE_DAYS must be between 1 and 3650")
         if not 0 <= self.warn_disk_percent <= 100:
             raise ValueError("AVN_WARN_DISK_PERCENT must be between 0 and 100")
+        if not 0 <= self.read_cache_seconds <= 3600:
+            raise ValueError("AVN_READ_CACHE_SECONDS must be between 0 and 3600")
+        if self.read_cache_bytes < 1:
+            raise ValueError("AVN_READ_CACHE_BYTES must be positive")
         if not 1 <= self.mcp_calls_per_minute <= 6000:
             raise ValueError("AVN_MCP_CALLS_PER_MINUTE must be between 1 and 6000")
         if self.mcp_concurrent_queries < 1:
@@ -116,6 +122,8 @@ class Settings:
             max_export_bytes=int(os.environ.get("AVN_MAX_EXPORT_BYTES", "268435456")),
             usage_days=int(_text("AVN_USAGE_DAYS", "45")),
             warn_disk_percent=int(_text("AVN_WARN_DISK_PERCENT", "15")),
+            read_cache_seconds=int(_text("AVN_READ_CACHE_SECONDS", "60")),
+            read_cache_bytes=int(_text("AVN_READ_CACHE_BYTES", "33554432")),
             public_ingest_url=os.environ.get("AVN_PUBLIC_INGEST_URL", "").rstrip("/"),
             access_team_domain=os.environ.get("AVN_ACCESS_TEAM_DOMAIN", "")
             .strip()

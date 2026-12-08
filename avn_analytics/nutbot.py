@@ -437,10 +437,11 @@ class NutBot(
     GroupTools,
     ReportTools,
 ):
-    def __init__(self, settings, storage, accounts):
+    def __init__(self, settings, storage, accounts, *, invalidate_reads=None):
         self.settings = settings
         self.storage = storage
         self.accounts = accounts
+        self.invalidate_reads = invalidate_reads
         self.harness = AcpHarness(settings)
         self.chats = Chats(storage)
         self.reports = Reports(storage)
@@ -1066,6 +1067,8 @@ Analysis guide
         )
         FunnelDefinition.model_validate(saved.model_dump(exclude={"name"}))
         result = insights.save_funnel(self.storage, game_id, None, saved.model_dump())
+        if self.invalidate_reads:
+            self.invalidate_reads(game_id)
         self.accounts.audit(run.principal, "nutbot.save_funnel", game_id, saved.name)
         return {"saved": True, "id": result["id"], "name": saved.name}
 
@@ -1100,6 +1103,8 @@ Analysis guide
             }
         )
         self.storage.set_definition(game_id, event, definition)
+        if self.invalidate_reads:
+            self.invalidate_reads(game_id)
         self.accounts.audit(run.principal, "nutbot.dictionary", game_id, event)
         return {"saved": True, "event": event}
 
