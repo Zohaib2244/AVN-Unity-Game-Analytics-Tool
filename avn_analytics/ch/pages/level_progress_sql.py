@@ -27,13 +27,26 @@ def scopes(b, game_id, start, end, filters):
     return chosen, history
 
 
-def _cohort(b, game_id, start, end, filters, first_session, moment, extra, details=False):
+def players_in(b, players):
+    """SQL: the condition keeping one bucket's players (`players` = (low, high), None for no
+    bound). Players are part of the events sorting key, so a range also skips granules."""
+    low, high = players or (None, None)
+    clauses = [f"events.player >= {b.text(low)}"] if low is not None else []
+    if high is not None:
+        clauses.append(f"events.player < {b.text(high)}")
+    return "".join(f" AND {clause}" for clause in clauses)
+
+
+def _cohort(
+    b, game_id, start, end, filters, first_session, moment, extra, details=False, players=None
+):
     """Mark selected events without dropping the history that determines outcomes."""
     chosen, history = scopes(b, game_id, start, end, filters)
+    bucket = players_in(b, players)
     # Restrict the expensive ordered read to players with some selected activity. The window
     # also checks which event was selected, since earlier builds still affect the outcomes.
     cohort = f"""SELECT events.player FROM {chosen.from_sql}
-                 WHERE {chosen.where} AND {IDENTIFIED}"""
+                 WHERE {chosen.where} AND {IDENTIFIED}{bucket}"""
     first = "AND first_picked = 1 AND sid = first_session_id" if first_session else ""
     returners = (
         "AND first_picked >= last_change" if (filters or {}).get("exclude_returners") else ""
@@ -59,7 +72,8 @@ def _cohort(b, game_id, start, end, filters, first_session, moment, extra, detai
                            toUInt8({chosen.where}) AS picked,
                            ({moment}).1 AS verb, ({moment}).2 AS level {extra} {country}
                     FROM {history.from_sql}
-                    WHERE {history.where} AND {IDENTIFIED} AND events.player IN ({cohort})
+                    WHERE {history.where} AND {IDENTIFIED}{bucket}
+                          AND events.player IN ({cohort})
                 )
             )
         ) WHERE first_picked > 0 {first} {returners}
@@ -266,7 +280,11 @@ GROUPS = {
 }
 
 
-def classified(b, game_id, start, end, filters, scope, moment, *, features=False, details=False):
+def classified(
+    b, game_id, start, end, filters, scope, moment, *, features=False, details=False, players=None
+):
+    """One row per player and level. `players` limits the read to one bucket of players: every
+    window is per player, so the buckets' rows together are the whole read's rows."""
     first = scope == "first_session"
     cohort = _cohort(
         b,
@@ -278,6 +296,7 @@ def classified(b, game_id, start, end, filters, scope, moment, *, features=False
         moment,
         _feature_inputs(b) if features else "",
         details,
+        players,
     )
     return _classified(b, _by_level(_ordered(cohort, first, features), features, details), start)
 
@@ -298,9 +317,8 @@ def table_sql(source):
         f"countIf(ordinary AND attempts > 0 AND ({test})) AS group_{key}"
         for key, test in GROUPS.items()
     )
+    # Medians need every duration: buckets of players are merged in Python (levels._merge_counts).
     return f"""
-        SELECT * EXCEPT (ordered_seconds, n)
-        FROM (
         SELECT result_level AS level, countIf(ordinary AND notEmpty(starts)) AS observed,
                {counts},
                countIf(NOT ordinary AND earlier) AS group_returning,
@@ -316,12 +334,7 @@ def table_sql(source):
                sumIf(restarts, ordinary) AS total_restarts,
                countIf(ordinary AND number = latest_level
                          AND latest_verb IN ('started', 'restarted', 'failed')) AS quit,
-               arraySort(arrayFlatten(groupArrayIf(durations, ordinary))) AS ordered_seconds,
-               length(ordered_seconds) AS n,
-               if(n = 0, NULL, if(n % 2 = 1, ordered_seconds[intDiv(n, 2) + 1],
-                    (ordered_seconds[intDiv(n, 2)] + ordered_seconds[intDiv(n, 2) + 1]) / 2))
-                   AS median_seconds,
-               if(n = 0, NULL, ordered_seconds[least(n, toUInt64(0.9 * n) + 1)]) AS p90_seconds
+               arraySort(arrayFlatten(groupArrayIf(durations, ordinary))) AS seconds
         FROM (
             SELECT *, arrayJoin(if(entered, [number, number - 1], [number])) AS result_level,
                    result_level = number AS ordinary, arraySort(timings) AS sorted_times,
@@ -329,7 +342,6 @@ def table_sql(source):
             FROM ({source})
         )
         GROUP BY result_level
-        )
     """
 
 
@@ -376,15 +388,31 @@ def _label_tokens(b, definitions):
                 f"(events.name = {b.text(name)} AND lowerUTF8(kv.1) IN {b.texts(sorted(used))})"
             )
     noise = b.text("(?i)" + stories.NOISE_KEY.pattern)
-    keeps = f"NOT match(kv.1, {noise}) OR positionCaseInsensitiveUTF8(kv.1, 'level') > 0"
-    keeps = " OR ".join([keeps, *cases])
+    levelish = "positionCaseInsensitiveUTF8(kv.1, 'level') > 0"
+    shown = f"(NOT match(kv.1, {noise}) OR {levelish})"
+    needed = " OR ".join(cases) or "0"
+    # A generic label (stories.Labeler.label) shows at most three parameters, in the event's
+    # order. Parameters after the third one that is surely shown (a level, a number, or text of
+    # at most 32 characters: its JSON token is at most 34 bytes) cannot change the label, and
+    # their one-off values (revenue, balances) would make every event a group of its own. The
+    # dictionary's inputs always stay. Dropping parameters never creates a level moment.
+    surely = (
+        f"{levelish} OR match(kv.2, '^-?[0-9]') OR (startsWith(kv.2, '\"') AND length(kv.2) <= 34)"
+    )
+    # Per parameter, once: (key and token, kept, needed, surely shown).
+    marked = (
+        f"arrayFilter(m -> m.2, arrayMap(kv -> (kv, kv.1 != 'seq' AND ({shown} OR {needed}),"
+        f" {needed}, toUInt32({shown} AND ({surely}))),"
+        " JSONExtractKeysAndValuesRaw(events.raw, 'params')))"
+    )
     return (
-        f"arrayFilter(kv -> kv.1 != 'seq' AND ({keeps}),"
-        " JSONExtractKeysAndValuesRaw(events.raw, 'params'))"
+        f"arrayMap(m -> m.1, arrayFilter((m, before) -> before < 3 OR m.3, {marked},"
+        f" arrayMap((m, shown_through) -> shown_through - m.4, {marked},"
+        f" arrayCumSum(arrayMap(m -> m.4, {marked})))))"
     )
 
 
-def labels_sql(b, game_id, start, end, filters, scope, moment, numbers, definitions):
+def labels_sql(b, game_id, start, end, filters, scope, moment, numbers, definitions, players=None):
     # Labels can interpolate arbitrary typed parameters in user templates. Only these events
     # need typed tokens, and SQL groups repeated text inputs before handing them to the labeler.
     tokens = _label_tokens(b, definitions)
@@ -395,7 +423,7 @@ def labels_sql(b, game_id, start, end, filters, scope, moment, numbers, definiti
         f"if(verb = '' AND mentioned IN {selected_levels}, {tokens}, []) AS label_params"
     )
     if first or (filters or {}).get("exclude_returners"):
-        source = _cohort(b, game_id, start, end, filters, first, moment, extra)
+        source = _cohort(b, game_id, start, end, filters, first, moment, extra, players=players)
         selected = "1" if first else "picked"
     else:
         chosen = Scope(b, game_id, start, end, filters)
@@ -404,7 +432,7 @@ def labels_sql(b, game_id, start, end, filters, scope, moment, numbers, definiti
                    events.name AS name, events.app_version AS version, ({moment}).1 AS verb {extra}
             FROM {chosen.from_sql}
             PREWHERE verb = '' AND mentioned IN {selected_levels}
-            WHERE {chosen.where} AND {IDENTIFIED}
+            WHERE {chosen.where} AND {IDENTIFIED}{players_in(b, players)}
         """
         selected = "1"
     return f"""

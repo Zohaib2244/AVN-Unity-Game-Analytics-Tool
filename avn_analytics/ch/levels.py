@@ -284,17 +284,47 @@ def _typed(token):
     return None if token in (None, "") else json.loads(token)
 
 
-def attempts_sql(b, game_id, start, end, chosen, level=None):
-    """SQL: one row per started attempt (level_attempts._build's `attempts` table)."""
-    scope = Scope(b, game_id, start, end, chosen)
-    level_name, ad_name = b.text(LEVEL_EVENT), b.text(AD_EVENT)
-    state, attempt = filters.param(b, "STATE"), filters.param(b, "ATTEMPT_ID")
+def _began(b, scope, level=None):
+    """SQL: the event starts an attempt the read selects (`is_level` and `state` are columns)."""
     began = (
         f"is_level AND {filters.has(b, 'STATE')} AND state = 'Started' AND {scope.where}"
         f" AND {filters.has(b, 'ATTEMPT_ID')}"
     )
     if level is not None:
         began += f" AND {_integer(b, 'LEVEL_NUMBER')} = {b.integer(level)}"
+    return began
+
+
+def attempt_results_sql(b, game_id, start, end, chosen):
+    """SQL: the player, level number and result of every started attempt, as attempts_sql gives
+    them, but only those columns (the difficulty finder's). Leaving out the measures keeps ad
+    events and every parameter but the level number out of the read: attempts_sql works them out
+    for each level end and ad shown, which made this read about twice as slow when shared."""
+    scope = Scope(b, game_id, start, end, chosen)
+    state, attempt = filters.param(b, "STATE"), filters.param(b, "ATTEMPT_ID")
+    return f"""
+        SELECT argMinIf(start_row, at, began).1 AS player,
+               argMinIf(start_row, at, began).2 AS level_number,
+               multiIf(countIf(state = 'Completed') > 0, 'Completed',
+                       countIf(state = 'Failed') > 0, 'Failed', '') AS result
+        FROM (
+            SELECT 1 AS is_level, {state} AS state, {attempt} AS attempt_id,
+                   events.client_time AS at, {_began(b, scope)} AS began,
+                   ({filters.PLAYER}, {_integer(b, "LEVEL_NUMBER")}) AS start_row
+            FROM {scope.from_sql}
+            WHERE events.game_id = {b.game(game_id)} AND events.client_time >= {b.time(start)}
+                  AND events.name = {b.text(LEVEL_EVENT)}
+                  AND (began OR state IN ('Completed', 'Failed'))
+        )
+        GROUP BY attempt_id HAVING countIf(began) > 0"""
+
+
+def attempts_sql(b, game_id, start, end, chosen, level=None):
+    """SQL: one row per started attempt (level_attempts._build's `attempts` table)."""
+    scope = Scope(b, game_id, start, end, chosen)
+    level_name, ad_name = b.text(LEVEL_EVENT), b.text(AD_EVENT)
+    state, attempt = filters.param(b, "STATE"), filters.param(b, "ATTEMPT_ID")
+    began = _began(b, scope, level)
     picked = (
         f"({filters.PLAYER}, {_integer(b, 'LEVEL_NUMBER')}, {_token(b, 'LEVEL_ID')},"
         f" {_integer(b, 'ATTEMPT')}, {_token(b, 'SOURCE')}, {_integer(b, 'MOVES_START')},"

@@ -33,6 +33,11 @@ def exact(clickhouse):
     return clickhouse if isinstance(clickhouse, _Exact) else _Exact(clickhouse)
 
 
+def loose(clickhouse):
+    """The same ClickHouse without FINAL, for estimates a duplicate does not change."""
+    return clickhouse._clickhouse if isinstance(clickhouse, _Exact) else clickhouse
+
+
 def rows(clickhouse, sql, parameters, **options):
     """A read's rows as dicts by column name."""
     result = clickhouse.read(sql, parameters, **options)

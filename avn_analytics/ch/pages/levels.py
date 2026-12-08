@@ -10,8 +10,8 @@ from fastapi import HTTPException
 
 from ... import journeys, session_state, stories
 from .. import levels as event_levels
-from ..filters import IDENTIFIED, Binder, micros
-from . import exact, rows
+from ..filters import IDENTIFIED, Binder, Scope, micros
+from . import exact, loose, rows
 from . import level_progress_sql as sql
 
 BATCH = journeys.LEVEL_BATCH * 10  # players per read
@@ -19,6 +19,10 @@ LevelSort = Literal["level", "drop", "failquit", "completion", "tries", "time"]
 LevelView = Literal["table", "summary", "position"]
 PAGE_SIZE = 100
 MAX_PAGE_SIZE = 200
+# The Levels reads sort each player's whole history (every window is per player): on a synthetic
+# SDK-shaped game they peak at 450-550 bytes per history event. A game is read in buckets of
+# players with at most query_memory / ROW_BYTES events each, so a bucket peaks near half the cap.
+ROW_BYTES = 1200
 
 
 def _sqlite_value(value):
@@ -146,6 +150,70 @@ def _exit_records(clickhouse, game_id, end, filters, scope, members, reader, gro
                 yield record
 
 
+def player_ranges(clickhouse, game_id, end):
+    """Contiguous ranges of players, (low, high) with None for an open end, each holding about
+    query_memory / ROW_BYTES of the game's events before `end`: one range for most games.
+
+    Every Levels window is per player, so each range is read on its own and the answers merged;
+    memory then depends on the range size, not the game's. Ranges, not hashes, because the
+    player is in the events sorting key: each range's read skips the others' granules."""
+    clickhouse = loose(clickhouse)  # sizes only: a duplicate event changes nothing that matters
+    per = max(1, clickhouse._settings.query_memory // ROW_BYTES)
+    b = Binder()
+    history = Scope(b, game_id, None, end)
+    where = f"{history.where} AND {IDENTIFIED}"
+    (events,) = clickhouse.read(f"SELECT count() FROM events WHERE {where}", b.values).result_rows[
+        0
+    ]
+    if events <= per:
+        return [(None, None)]
+    lows = [
+        low
+        for (low,) in clickhouse.read(
+            f"""SELECT min(player) AS low FROM (
+                    SELECT player, sum(events) OVER (ORDER BY player ROWS UNBOUNDED PRECEDING)
+                               - events AS before
+                    FROM (SELECT events.player AS player, count() AS events FROM events
+                          WHERE {where} GROUP BY player)
+                ) GROUP BY intDiv(before, {b.integer(per)}) ORDER BY low""",
+            b.values,
+            spill_sort=True,
+        ).result_rows
+    ]
+    bounds = [None, *lows[1:], None]
+    return list(zip(bounds, bounds[1:], strict=False))
+
+
+def _merge_counts(found):
+    """level -> the table counts, from the rows of every bucket (sql.table_sql)."""
+    merged = {}
+    for row in found:
+        level = row["level"]
+        if level not in merged:
+            merged[level] = {**row, "seconds": [row["seconds"]]}
+            continue
+        total = merged[level]
+        for key, value in row.items():
+            if key == "seconds":
+                total[key].append(value)
+            elif key != "level":
+                total[key] += value
+    for row in merged.values():
+        ordered = sorted(value for part in row.pop("seconds") for value in part)
+        n = len(ordered)
+        # As SQL worked them out before buckets: the middle value or the mean of the middle two,
+        # and the value at floor(0.9 n) + 1 (1-based).
+        row["median_seconds"] = (
+            None
+            if not n
+            else ordered[n // 2]
+            if n % 2
+            else (ordered[n // 2 - 1] + ordered[n // 2]) / 2
+        )
+        row["p90_seconds"] = ordered[min(n, int(0.9 * n) + 1) - 1] if n else None
+    return merged
+
+
 def _inputs(clickhouse, storage, game_id, scope, filters, exclude_returners):
     storage.get_game(game_id)
     journeys._check_scope(scope)
@@ -159,11 +227,13 @@ def _inputs(clickhouse, storage, game_id, scope, filters, exclude_returners):
 
 
 def _counts(clickhouse, game_id, start, end, filters, scope, definitions, verbs):
-    b = Binder()
-    moment = event_levels.moment_sql(b, definitions, verbs)
-    source = sql.classified(b, game_id, start, end, filters, scope, moment)
-    found = rows(clickhouse, sql.table_sql(source), b.values, spill_sort=True)
-    return {row["level"]: row for row in found}
+    found = []
+    for players in player_ranges(clickhouse, game_id, end):
+        b = Binder()
+        moment = event_levels.moment_sql(b, definitions, verbs)
+        source = sql.classified(b, game_id, start, end, filters, scope, moment, players=players)
+        found += rows(clickhouse, sql.table_sql(source), b.values, spill_sort=True)
+    return _merge_counts(found)
 
 
 def _drop(row, available, count, total):
@@ -278,20 +348,36 @@ def _table(clickhouse, game_id, start, end, filters, scope, definitions, verbs, 
             "other": Counter(),
         }
     if levels:
-        b = Binder()
-        query = sql.labels_sql(
-            b,
-            game_id,
-            start,
-            end,
-            filters,
-            scope,
-            event_levels.moment_sql(b, definitions, verbs),
-            sorted(levels),
-            definitions,
+        # Only the first-session and returner reads need each player's history.
+        ranges = (
+            player_ranges(clickhouse, game_id, end)
+            if scope == "first_session" or (filters or {}).get("exclude_returners")
+            else [(None, None)]
         )
+        labelled = {}
+        for players in ranges:
+            b = Binder()
+            query = sql.labels_sql(
+                b,
+                game_id,
+                start,
+                end,
+                filters,
+                scope,
+                event_levels.moment_sql(b, definitions, verbs),
+                sorted(levels),
+                definitions,
+                players,
+            )
+            for r in rows(clickhouse, query, b.values, spill_sort=True):
+                key = (r["number"], r["name"], r["version"], tuple(r["label_params"]))
+                if key in labelled:
+                    labelled[key]["count"] += r["count"]
+                    labelled[key]["first"] = min(labelled[key]["first"], r["first"])
+                else:
+                    labelled[key] = r
         reader = journeys._Reader(stories.Labeler(definitions))
-        for r in rows(clickhouse, query, b.values, spill_sort=True):
+        for r in sorted(labelled.values(), key=lambda r: r["first"]):
             name = r["name"]
             bucket = "powerups" if journeys._powerup_name(name) else "other"
             params = {key: json.loads(value) for key, value in r["label_params"]}
@@ -394,12 +480,26 @@ def level_features(
     clickhouse, definitions, verbs, filters = _inputs(
         clickhouse, storage, game_id, scope, filters, exclude_returners
     )
-    b = Binder()
-    moment = event_levels.moment_sql(b, definitions, verbs)
-    source = sql.classified(b, game_id, start, end, filters, scope, moment, features=True)
+    merged = {}
+    for players in player_ranges(clickhouse, game_id, end):
+        b = Binder()
+        moment = event_levels.moment_sql(b, definitions, verbs)
+        source = sql.classified(
+            b, game_id, start, end, filters, scope, moment, features=True, players=players
+        )
+        query = clickhouse.read(sql.features_sql(source), b.values, spill_sort=True)
+        for number, key, *counts, first in query.result_rows:
+            if (number, key) in merged:
+                total = merged[number, key]
+                total[0] = [a + c for a, c in zip(total[0], counts, strict=True)]
+                total[1] = min(total[1], first)
+            else:
+                merged[number, key] = [counts, first]
     features, observed = {}, set()
-    query = clickhouse.read(sql.features_sql(source), b.values, spill_sort=True)
-    for number, key, *counts, _ in query.result_rows:
+    # SQL's order within a bucket: by level, then by the first player to show the feature.
+    for (number, key), (counts, _) in sorted(
+        merged.items(), key=lambda item: (item[0][0], item[1][1])
+    ):
         if key:
             features.setdefault(number, {})[key] = counts
         else:
@@ -438,18 +538,22 @@ def level_players(
     clickhouse, definitions, verbs, filters = _inputs(
         clickhouse, storage, game_id, scope, filters, exclude_returners
     )
-    b = Binder()
-    moment = event_levels.moment_sql(b, definitions, verbs)
-    source = sql.classified(b, game_id, start, end, filters, scope, moment, details=True)
     counts = dict.fromkeys(journeys.LEVEL_GROUPS, 0)
     details = {}
-    for player, memberships, member, detail in clickhouse.read(
-        sql.members_sql(b, source, level, group), b.values, spill_sort=True
-    ).result_rows:
-        for membership in memberships:
-            counts[membership] += 1
-        if member:
-            details[player] = detail
+    # Ranges are in player order, as each bucket's rows are.
+    for players in player_ranges(clickhouse, game_id, end):
+        b = Binder()
+        moment = event_levels.moment_sql(b, definitions, verbs)
+        source = sql.classified(
+            b, game_id, start, end, filters, scope, moment, details=True, players=players
+        )
+        for player, memberships, member, detail in clickhouse.read(
+            sql.members_sql(b, source, level, group), b.values, spill_sort=True
+        ).result_rows:
+            for membership in memberships:
+                counts[membership] += 1
+            if member:
+                details[player] = detail
     reader = journeys._Reader(stories.Labeler(definitions), defer_details=True)
     members = list(_exit_records(clickhouse, game_id, end, filters, scope, details, reader, group))
     return journeys.players_in_group(

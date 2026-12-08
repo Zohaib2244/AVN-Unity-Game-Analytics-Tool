@@ -1,15 +1,16 @@
 """The level difficulty finder (`insights/levels/difficulty`, level_difficulty.find) from
 ClickHouse.
 
-Built on the tries at each level joined by ATTEMPT_ID (ch/levels.attempts_sql, the attempts table
-level_attempts._build makes in SQLite): per level number its tries, players, completions and
-failures, and how many players' furthest level is each one. level_difficulty.answer compares the
-levels with their neighbours, as for SQLite.
+Built on the tries at each level joined by ATTEMPT_ID (ch/levels.attempt_results_sql: the player,
+level and result columns of attempts_sql, the attempts table level_attempts._build makes in
+SQLite): per level number its tries, players, completions and failures, and how many players'
+furthest level is each one. level_difficulty.answer compares the levels with their neighbours,
+as for SQLite.
 """
 
 from ... import level_difficulty
 from ..filters import Binder
-from ..levels import _missing, attempts_sql
+from ..levels import _missing, attempt_results_sql
 from . import exact, rows
 
 
@@ -32,7 +33,7 @@ def find(
     if isinstance(missing, dict):
         return missing
     b = Binder()
-    table = attempts_sql(b, game_id, start, end, filters)
+    table = attempt_results_sql(b, game_id, start, end, filters)
     levels = rows(
         clickhouse,
         f"""SELECT level, sum(attempts) AS attempts, countIf(player IS NOT NULL) AS players,
