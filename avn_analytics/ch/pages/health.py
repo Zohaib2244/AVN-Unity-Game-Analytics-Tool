@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 from ... import db_health, materialize
 from ...models import timestamp
+from .. import event_parts
 from ..filters import Binder, Scope
 from . import exact, rows
 
@@ -35,37 +36,19 @@ def health(clickhouse, storage, game_id, start, end, basis="server_ts", filters=
 
 
 def describe(clickhouse, storage, now=None):
-    """Existing health contract, measuring the event store through its system tables.
-
-    ClickHouse has no WAL, free SQLite pages or summary backlog. Part bytes include compressed
-    events and indexes. Merge memory is live engine work, read here without scanning events.
-    """
+    """Report live engine totals and allocate shared part bytes by each game's row count."""
     now = (now or datetime.now(UTC)).astimezone(UTC)
-    b = Binder()
-    database = b.text(clickhouse._settings.clickhouse_database)
-    parts = {
-        r["game"]: r
-        for r in rows(
-            clickhouse,
-            f"""SELECT
-        extract(partition, '[0-9a-f-]{{36}}') AS game,
-        sum(bytes_on_disk) AS bytes, sum(rows) AS events
-        FROM system.parts WHERE database = {database} AND table = 'events' AND active
-        GROUP BY game""",
-            b.values,
-        )
-    }
-    # merges is intentionally read separately: no multiplication of part bytes by merge count.
-    merging = {
-        r["game"]: r["bytes"]
-        for r in rows(
-            clickhouse,
-            f"""SELECT
-        extract(partition, '[0-9a-f-]{{36}}') AS game, sum(total_size_bytes_compressed) AS bytes
-        FROM system.merges WHERE database = {database} AND table = 'events' GROUP BY game""",
-            b.values,
-        )
-    }
+    parts = event_parts.totals(storage.records)
+    counts = dict(
+        clickhouse.read(
+            "SELECT toString(game_id), count() FROM events GROUP BY game_id"
+        ).result_rows
+    )
+    # Merges are shared too. Report each game's estimated share of the table's merge work.
+    merging = clickhouse.read(
+        """SELECT sum(total_size_bytes_compressed) FROM system.merges
+           WHERE database = currentDatabase() AND table = 'events'"""
+    ).first_row[0]
     (disk,) = rows(
         clickhouse,
         """SELECT sum(free_space) AS free, sum(total_space) AS total
@@ -74,8 +57,8 @@ def describe(clickhouse, storage, now=None):
     )
     games = []
     for game in storage.list_games():
-        part = parts.get(game["id"], {})
-        size = part.get("bytes", 0)
+        count = counts.get(game["id"], 0)
+        size = event_parts.share(parts["bytes_on_disk"], count, parts["rows"])
         games.append(
             {
                 "id": game["id"],
@@ -87,7 +70,7 @@ def describe(clickhouse, storage, now=None):
                     "date": now.date().isoformat(),
                     "measured_at": timestamp(now),
                     "free_bytes": 0,
-                    "events": part.get("events", 0),
+                    "events": count,
                     "events_per_day": None,
                     "oldest_server_ts": None,
                     "newest_server_ts": None,
@@ -96,7 +79,10 @@ def describe(clickhouse, storage, now=None):
                 },
                 "history": [],
                 "growth_bytes_per_day": None,
-                "table_sizes": {"events": size, "merging": merging.get(game["id"], 0)},
+                "table_sizes": {
+                    "events": size,
+                    "merging": event_parts.share(merging, count, parts["rows"]),
+                },
                 "last_full_checkpoint_at": None,
             }
         )

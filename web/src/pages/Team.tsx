@@ -225,7 +225,7 @@ export function WorkspacesPage(): ReactElement {
                   <div className="field">
                     <label className="check-row"><input type="radio" name="what" value="move" checked={what === 'move'} onChange={() => setWhat('move')} /> Move its {number(item.games)} game{item.games === 1 ? '' : 's'} to another workspace</label>
                     <select name="target" aria-label="Move games to" defaultValue={others[0]?.id}>{others.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select>
-                    <label className="check-row"><input type="radio" name="what" value="delete" checked={what === 'delete'} onChange={() => setWhat('delete')} /> Delete its games too (their data goes to the server’s <code>data/deleted</code> folder, not erased)</label>
+                    <label className="check-row"><input type="radio" name="what" value="delete" checked={what === 'delete'} onChange={() => setWhat('delete')} /> Delete its games too. The server keeps their events.</label>
                   </div>
                 ) : null}
                 <div className="field"><label htmlFor="ws-confirm">Type <code>{item.name}</code> to confirm</label><input id="ws-confirm" name="confirm" autoComplete="off" required value={typed} onChange={(event) => setTyped(event.target.value)} aria-describedby="ws-confirm-help" /></div>

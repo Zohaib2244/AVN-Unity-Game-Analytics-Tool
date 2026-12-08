@@ -131,6 +131,61 @@ def test_clickhouse_concurrent_retries_and_game_scope(clickhouse, clickhouse_set
     assert not list(clickhouse_settings.data_dir.glob("**/*.sqlite*"))
 
 
+def test_hot_inserts_coalesce_and_skip_table_descriptions(
+    clickhouse, clickhouse_settings, monkeypatch
+):
+    app = create_app(clickhouse_settings)
+    for table in ("events", "ingest_tally"):
+        clickhouse.writer.command(f"SYSTEM STOP MERGES {table}")
+    # Give the concurrent inserts a deterministic window to join the same flush.
+    monkeypatch.setitem(events.ASYNC_INSERT, "async_insert_busy_timeout_max_ms", 500)
+    barrier = Barrier(4)
+    new_rows = events._new_rows
+
+    def find_new_rows(*args):
+        found = new_rows(*args)
+        barrier.wait(timeout=10)
+        return found
+
+    incoming = event(client_ts="2026-11-05T14:00:00Z", environment="Development")
+    with TestClient(app) as ingest:
+        games = [register(app, f"test.game{i}") for i in range(4)]
+        writer = app.state.clickhouse.writer
+        execute = writer._execute_operation
+
+        def no_describe(operation):
+            assert not operation.text.upper().startswith("DESCRIBE TABLE")
+            return execute(operation)
+
+        monkeypatch.setattr(writer, "_execute_operation", no_describe)
+        with monkeypatch.context() as patch, ThreadPoolExecutor(4) as pool:
+            patch.setattr(events, "_new_rows", find_new_rows)
+            results = list(pool.map(lambda game: send(ingest, game, [incoming]), games))
+        assert [response.status_code for response in results] == [200] * 4
+        assert tally(clickhouse) == (4, 0, 0)
+        assert clickhouse.read("SELECT count() FROM session_environments FINAL").first_row == (4,)
+        assert clickhouse.read(
+            """SELECT table, count() FROM system.parts
+               WHERE database = currentDatabase() AND active
+                 AND table IN ('events', 'ingest_tally') GROUP BY table ORDER BY table"""
+        ).result_rows == [("events", 1), ("ingest_tally", 1)]
+        part_bytes = clickhouse.read(
+            """SELECT sum(bytes_on_disk) FROM system.parts
+               WHERE database = currentDatabase() AND table = 'events' AND active"""
+        ).first_row[0]
+        assert [app.state.storage.events_bytes(game["id"]) for game in games] == [
+            part_bytes // 4
+        ] * 4
+
+        # Both identical retries are counted once each, even with async inserts and no merges.
+        for _ in range(2):
+            retry = send(ingest, games[0], [incoming])
+            assert (retry.json()["accepted"], retry.json()["duplicates"]) == (0, 1)
+        for _ in range(2):
+            app.state.storage.record_rejected(games[0]["id"], "android", "1.0.0")
+        assert tally(clickhouse) == (4, 2, 2)
+
+
 def test_clickhouse_unreachable_at_startup(tmp_path):
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))

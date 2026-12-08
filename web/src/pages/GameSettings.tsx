@@ -29,7 +29,7 @@ export function DeleteGameDialog({ game, open, onClose, onConfirm, busy }: { gam
     <ConfirmDelete open={open} onClose={onClose} onConfirm={onConfirm} name={game.bundle_id} title={`Delete ${game.name}?`} confirmLabel="Delete game" busy={busy}
       consequences={[
         `The game and its ${number(game.keys_total)} API key${game.keys_total === 1 ? '' : 's'}. Shipped builds using them will stop sending data.`,
-        `${number(game.events)} events will be moved to data/deleted on the server, where they can be recovered manually.`,
+        `The server keeps ${number(game.events)} events for manual recovery.`,
         'If you only want to pause collection, archive the game instead.',
       ]} />
   );
@@ -283,7 +283,7 @@ export function GameSettingsPage({ game }: { game: Game }): ReactElement {
               <div className="panel-header"><h2>Danger zone</h2></div>
               <div className="panel-body">
                 <div className="danger-row"><p>{archived ? 'Resume collection and accept queued events.' : 'Pause collection. You can restore the game at any time.'}</p><button type="button" className="button" onClick={() => void (archived ? restore() : archive())}>{archived ? 'Restore game' : 'Archive game'}</button></div>
-                <div className="danger-row"><p>Remove the game and its keys. Events move to <code>data/deleted</code>.</p><button type="button" className="button danger" onClick={() => setDeleting(true)}>Delete game</button></div>
+                <div className="danger-row"><p>Remove the game and its keys. The server keeps its events.</p><button type="button" className="button danger" onClick={() => setDeleting(true)}>Delete game</button></div>
               </div>
             </section>
           ) : null}

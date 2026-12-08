@@ -1,7 +1,7 @@
 <clickhouse>
     <profiles>
-        <!-- The app's writer (ingest, admin, worker). Asynchronous inserts (the ingest app's
-             event batches) are flushed about every 1.5 s, instead of the adaptive default that
+        <!-- The app's writer (ingest, admin, worker). Asynchronous event and ingest tally
+             inserts are flushed about every 1.5 s, instead of the adaptive default that
              starts near 50 ms: fewer, larger parts for the same events. The ingest request still
              answers only after its flush (wait_for_async_insert=1). Records are synchronous
              inserts and are not affected. -->

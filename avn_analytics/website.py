@@ -4,6 +4,8 @@ from pathlib import Path
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from .ch import event_parts
+
 ASSETS = Path(__file__).parent / "static"
 
 
@@ -23,17 +25,27 @@ def overview(storage, allowed=None, timezone_offset_minutes=0, *, totals=True, c
     active_keys = storage.records.query(
         "SELECT count() AS n FROM api_keys FINAL WHERE revoked_at IS NULL"
     )[0]["n"]
-    # What each game's events take on disk: cheap (system tables), so it is there before the
-    # totals are.
-    sizes = ch_games.storage_bytes(clickhouse)
-    for game in games:
-        game["storage_bytes"] = sizes.get(game["id"], 0)
     if totals:
         found = ch_games.totals(
             clickhouse, [game["id"] for game in games], today, yesterday, tomorrow
         )
+        parts = event_parts.totals(storage.records)
         for game in games:
             game.update(found[game["id"]])
+            game["storage_bytes"] = event_parts.share(
+                parts["bytes_on_disk"], game["events"], parts["rows"]
+            )
+    else:
+        # Use the worker's latest estimate until the full list comes back, with no event scan.
+        sizes = {
+            row["game_id"]: row["bytes"]
+            for row in storage.records.query(
+                """SELECT game_id, argMax(bytes_on_disk, date) AS bytes
+                   FROM db_health FINAL WHERE is_deleted = 0 GROUP BY game_id"""
+            )
+        }
+        for game in games:
+            game["storage_bytes"] = sizes.get(game["id"], 0)
     return {
         "games": games,
         "totals_ready": totals,
