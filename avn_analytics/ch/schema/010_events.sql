@@ -1,7 +1,7 @@
 -- Raw events of every game, one row per event, kept forever (no TTL).
 -- See docs/clickhouse/PLAN.md section 2.1 and docs/clickhouse/RECORDS.md.
 -- Writer: the ingest app inserts. The admin app only removes: an
--- app version's events (Game settings, Data) and a deleted game's partitions (RECORDS.md).
+-- app version's events (Game settings, Data) and a deleted game's rows (RECORDS.md).
 -- Values are stored as sent and interpreted at read time (dictionary, environment fixes,
 -- segments ...). Inserts are de-duplicated by event_id first (PLAN.md 2.2); exact reads use
 -- FINAL. No materialized view may sum or count inserts into this table.
@@ -49,6 +49,7 @@ ENGINE = ReplacingMergeTree
 -- and never be removed. A device with a wrong clock can send any year, so the month is clamped
 -- to 2020-01 .. 2039-12 to keep the number of partitions bounded (the client time itself is
 -- kept as sent).
-PARTITION BY (game_id, toYYYYMM(least(greatest(event_date, toDate('2020-01-01')),
-                                      toDate('2039-12-01'))))
+-- Sharing months across games lets each async flush create just one part per month touched.
+PARTITION BY toYYYYMM(least(greatest(event_date, toDate('2020-01-01')), toDate('2039-12-01')))
+-- Keep the default old_parts_lifetime so merge inputs remain available for crash recovery.
 ORDER BY (game_id, event_date, player, client_time, event_id);

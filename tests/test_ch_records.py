@@ -419,3 +419,51 @@ def test_records_with_clickhouse_events_use_no_sqlite_game_file(clickhouse_setti
     assert clickhouse.read("SELECT count() FROM events").result_rows == [(0,)]
     assert storage.records.rows("environment_fixes", game_id=game_id)
     assert not list(storage.root.glob("**/*.sqlite*"))
+
+
+def test_ingest_authorization_reuses_a_recent_lookup(records_storage, monkeypatch):
+    game = records_storage.register_game(game_create())
+    raw_key = game["key"]["api_key"]
+    assert records_storage.authorize_ingest(raw_key) == game["id"]
+    lookups = []
+    one = records_storage.records.one
+    monkeypatch.setattr(
+        records_storage.records,
+        "one",
+        lambda table, **where: lookups.append(table) or one(table, **where),
+    )
+    for _ in range(5):
+        assert records_storage.authorize_ingest(raw_key) == game["id"]
+    assert lookups == []
+
+
+def test_a_key_deleted_in_the_same_process_is_refused_at_once(records_storage):
+    game = records_storage.register_game(game_create())
+    raw_key = game["key"]["api_key"]
+    records_storage.authorize_ingest(raw_key)
+    records_storage.delete_key(game["id"], game["key"]["id"])
+    with pytest.raises(HTTPException) as error:
+        records_storage.authorize_ingest(raw_key)
+    assert error.value.status_code == 401
+
+
+def test_a_key_deleted_by_another_process_is_refused_after_the_cache_window(
+    records_storage, clickhouse, monkeypatch
+):
+    from avn_analytics.ch import game_records
+
+    now = [1000.0]
+    monkeypatch.setattr(game_records.time, "monotonic", lambda: now[0])
+    game = records_storage.register_game(game_create())
+    raw_key = game["key"]["api_key"]
+    records_storage.authorize_ingest(raw_key)
+
+    admin = Storage(records_storage.settings, clickhouse=clickhouse)  # the admin app's process
+    admin.delete_key(game["id"], game["key"]["id"])
+
+    now[0] += game_records.AUTH_CACHE_SECONDS - 1
+    assert records_storage.authorize_ingest(raw_key) == game["id"]
+    now[0] += 2
+    with pytest.raises(HTTPException) as error:
+        records_storage.authorize_ingest(raw_key)
+    assert error.value.status_code == 401

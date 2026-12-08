@@ -217,7 +217,7 @@ docker compose stop                        # stop (data is untouched)
 docker compose up -d --wait                # start
 ```
 
-- **Updating:** `git pull`, then `docker compose up -d --build --wait`. The ingest and admin services both use the image, so rebuild both: a brief restart of ingest is safe (games queue events and retry). Keep `.env` and `data/` as they are. Do not overwrite `.env` with `.env.example` or you will lose the admin token.
+- **Updating:** Follow the [0.2.1 upgrade](#upgrading-from-020-to-021) first if `events` still uses the 0.2.0 partition layout. For routine updates, use `git pull`, then `docker compose up -d --build --wait`. Ingest and admin share the image. A brief restart of ingest is safe because games queue events and retry. Keep `.env` and `data/` as they are. Do not overwrite `.env` with `.env.example` or you will lose the admin token.
 - **Boot:** services use `restart: unless-stopped`; enable the Docker service at boot (`systemctl enable docker`).
 - **Rotating the admin token:** edit `AVN_ADMIN_TOKEN` in `.env`, then `docker compose up -d --force-recreate`.
 - **Disk:** check free space occasionally. There is no automatic retention or deletion, and a full disk makes the server return 503 (clients keep their events and retry), so plan capacity or export and archive.
@@ -296,6 +296,51 @@ An absent heartbeat is shown as Unavailable, never as an acknowledged Stop.
 
 The worker records database-health samples only; ClickHouse answers events directly.
 There is no facts backfill, summary rebuild, checkpoint or scan pool.
+
+## Upgrading from 0.2.0 to 0.2.1
+
+Existing installations need a one-time rebuild of `events` before starting the upgraded
+services. Fresh 0.2.1 databases already use monthly partitions. Back up ClickHouse first
+and allow free disk space for another copy of the active `events` table plus merge overhead.
+
+1. Check out the 0.2.1 code and build the shared app image while the existing services run.
+   Keep the existing Compose environment and ClickHouse storage settings.
+
+   ```bash
+   docker compose build admin
+   ```
+
+2. Stop the app services and any other writers to this database. Leave ClickHouse running.
+   Run the migration once, from the new image. Games queue events and retry during the pause.
+
+   ```bash
+   docker compose stop ingest admin worker
+   docker compose run --rm --no-deps admin python -m avn_analytics.ch.repartition --writers-stopped
+   ```
+
+   The command copies one old game-month partition at a time with a 1 GiB query memory cap.
+   It copies the logical rows (`FINAL` collapses pending retry copies), checks counts for
+   every game, and swaps the tables atomically. If a copy or check fails, keep writers stopped
+   and rerun after fixing the error. The command restarts an incomplete copy from the intact
+   source. A rerun after a completed swap leaves the live and backup tables alone.
+
+3. After the command reports success, start the updated services and check new collection,
+   dashboards, and worker health.
+
+   ```bash
+   docker compose up -d --wait ingest admin worker
+   ```
+
+4. The original table is kept as `events_before_month_partition` in `AVN_CLICKHOUSE_DATABASE`.
+   After verifying the upgrade, check `system.detached_parts` for this table and preserve
+   anything you still need. Older game deletions may have left recoverable detached parts there.
+   When the backup is no longer needed, use `DROP TABLE events_before_month_partition` in
+   the configured database.
+
+Keep 0.2.0 app services stopped once the tables have been swapped. Their game-deletion code
+assumes every partition belongs to just one game. If you need to roll back before restarting
+writers, exchange the two tables back from the configured database before running 0.2.0.
+After new writes arrive, the backup is a historical copy and swapping it back would hide those writes.
 
 ## Upgrading from 0.1.x
 

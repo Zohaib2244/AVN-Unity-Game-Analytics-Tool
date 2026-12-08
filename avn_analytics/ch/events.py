@@ -12,6 +12,34 @@ from . import ClickHouse
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _LAST_DATE = _EPOCH.date() + timedelta(days=65535)  # ClickHouse Date is a UInt16 day number
 _FALLBACK_LOCK = Lock()
+PARTITION_MONTH = (
+    "toYYYYMM(least(greatest(event_date, toDate('2020-01-01')), toDate('2039-12-01')))"
+)
+ASYNC_INSERT = {"async_insert": 1, "wait_for_async_insert": 1}
+
+# Native inserts can skip DESCRIBE TABLE when both names and types are given. Each call
+# still uses its own insert context, whose serialization state is mutable.
+_EVENT_TYPES = (
+    "UUID",
+    "String",
+    "LowCardinality(String)",
+    "DateTime64(6, 'UTC')",
+    "DateTime64(6, 'UTC')",
+    "Nullable(String)",
+    "Nullable(String)",
+    "String",
+    "LowCardinality(String)",
+    "LowCardinality(String)",
+    "LowCardinality(String)",
+    "LowCardinality(Nullable(String))",
+    "LowCardinality(Nullable(String))",
+    "LowCardinality(Nullable(String))",
+    "LowCardinality(Nullable(String))",
+    "Nullable(UInt32)",
+    "Map(LowCardinality(String), String)",
+    "String",
+    "Nullable(String)",
+)
 
 
 class EventRow(NamedTuple):
@@ -147,12 +175,16 @@ def _new_rows(clickhouse: ClickHouse, game_id: str, rows: Sequence[EventRow]) ->
     sql = """SELECT DISTINCT event_id FROM events
              WHERE game_id = {game:UUID} AND event_id IN {ids:Array(String)}"""
     known = set()
+    # Match the partition expression explicitly, then use event_date in the sorting key and
+    # event_id in the bloom filter. Fallback and unrepresentable dates still search all months.
+    months = sorted({min(max(day.year * 100 + day.month, 202001), 203912) for day in days})
     for ids in _slices(regular):
         known.update(
             event_id
             for (event_id,) in clickhouse.read(
-                sql + " AND event_date IN {days:Array(Date)}",
-                {"game": game_id, "ids": list(ids), "days": sorted(days)},
+                sql + f" AND {PARTITION_MONTH} IN {{months:Array(UInt32)}}"
+                " AND event_date IN {days:Array(Date)}",
+                {"game": game_id, "ids": list(ids), "days": sorted(days), "months": months},
             ).result_rows
         )
     for ids in _slices(exceptional):
@@ -185,10 +217,10 @@ def insert_events(
                 "events",
                 new,
                 column_names=EventRow._fields,
+                column_type_names=_EVENT_TYPES,
                 settings={
-                    "async_insert": int(asynchronous),
-                    "wait_for_async_insert": 1,
-                    # The schema bounds every game's events to 240 monthly partitions.
+                    **(ASYNC_INSERT if asynchronous else {"async_insert": 0}),
+                    # A flush can touch up to 240 clamped months across all games.
                     "max_partitions_per_insert_block": 240,
                 },
             )

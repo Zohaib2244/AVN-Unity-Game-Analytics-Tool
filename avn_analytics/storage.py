@@ -14,8 +14,8 @@ from datetime import UTC, date, datetime, timedelta
 
 from fastapi import HTTPException
 
-from .ch import per_game_records
-from .ch.events import insert_events
+from .ch import event_parts, per_game_records
+from .ch.events import ASYNC_INSERT, insert_events
 from .ch.game_records import GameRecords
 from .ch.records import Records
 from .config import Settings
@@ -36,6 +36,16 @@ _TALLY_COLUMNS = (
     "accepted",
     "duplicates",
     "rejected",
+)
+_TALLY_TYPES = (
+    "UUID",
+    "Date",
+    "LowCardinality(String)",
+    "LowCardinality(String)",
+    "LowCardinality(String)",
+    "UInt64",
+    "UInt64",
+    "UInt64",
 )
 
 
@@ -134,15 +144,13 @@ class Storage:
         self.game_records.modify_game(game_id, icon_updated_at=None)
 
     def events_bytes(self, game_id):
-        """Compressed size of the game's events in ClickHouse (its partitions' active parts)."""
-        return self.records.query(
-            """SELECT sum(bytes_on_disk) AS size FROM system.parts
-               WHERE active AND database = currentDatabase() AND table = 'events'
-                 AND partition_id IN (
-                   SELECT DISTINCT _partition_id FROM events WHERE game_id = %s
-                 )""",
+        """Estimate the game's share of the active events parts by its row count."""
+        count = self.records.query(
+            "SELECT count() AS rows FROM events WHERE game_id = %s",
             [game_id],
-        )[0]["size"]
+        )[0]["rows"]
+        parts = event_parts.totals(self.records)
+        return event_parts.share(parts["bytes_on_disk"], count, parts["rows"])
 
     def game_details(self, game_id):
         game = self.get_game(game_id)
@@ -172,8 +180,7 @@ class Storage:
         return self.game_details(game_id)
 
     def delete_game(self, game_id, confirm):
-        """Removes the game and its keys. Its events are detached in ClickHouse (moved to the
-        table's `detached` folder, not erased) and its icon is moved to data/deleted/."""
+        """Remove the game and its keys, retaining its events in ClickHouse and icon on disk."""
         game = self.get_game(game_id)
         if confirm != game["bundle_id"]:
             raise HTTPException(400, "Type the game's bundle ID to confirm deletion")
@@ -226,15 +233,12 @@ class Storage:
                 event_id = str(event.event_id)
                 counts[0 if event_id in new_ids else 1] += 1
                 new_ids.discard(event_id)
-            self.clickhouse.writer.insert(
-                "ingest_tally",
+            self._write_tally(
                 [
                     (game_id, date.fromisoformat(server_ts[:10]), platform, version)
                     + (delivery or "", stored, duplicates, 0)
                     for (platform, version), (stored, duplicates) in tally.items()
-                ],
-                column_names=_TALLY_COLUMNS,
-                settings={"async_insert": 0},
+                ]
             )
             environments = declared_environments(batch)
             if environments:
@@ -244,6 +248,7 @@ class Storage:
                     "session_environments",
                     [(game_id, session, value, version) for session, value in environments.items()],
                     column_names=("game_id", "session_id", "environment", "row_version"),
+                    column_type_names=("UUID", "String", "LowCardinality(String)", "UInt64"),
                     settings={"async_insert": 0},
                 )
         except Exception as error:
@@ -263,10 +268,19 @@ class Storage:
             "server_ts": server_ts,
         }
 
-    def record_rejected(self, game_id, platform, app_version, delivery=None):
-        """Remember a refused batch: nothing else keeps a trace of it."""
+    def _write_tally(self, rows):
         self.clickhouse.writer.insert(
             "ingest_tally",
+            rows,
+            column_names=_TALLY_COLUMNS,
+            column_type_names=_TALLY_TYPES,
+            # Identical tally rows are separate arrivals and should both be counted.
+            settings={**ASYNC_INSERT, "async_insert_deduplicate": 0},
+        )
+
+    def record_rejected(self, game_id, platform, app_version, delivery=None):
+        """Remember a refused batch: nothing else keeps a trace of it."""
+        self._write_tally(
             [
                 (
                     game_id,
@@ -278,9 +292,7 @@ class Storage:
                     0,
                     1,
                 )
-            ],
-            column_names=_TALLY_COLUMNS,
-            settings={"async_insert": 0},
+            ]
         )
 
     # ---- the event dictionary

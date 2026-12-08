@@ -8,7 +8,14 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 
 from ..models import timestamp
+from .events import PARTITION_MONTH, EventRow
 from .records import registry_lock
+
+# How long the ingest app reuses an API key's lookup (key and game) without asking ClickHouse.
+# Ingest runs in its own process: a key revoked or a game archived in the admin app is refused
+# at most this long afterwards. Writes in the same process are seen at once (Records.generation).
+AUTH_CACHE_SECONDS = 30.0
+AUTH_CACHE_SIZE = 10_000
 
 THRESHOLDS = {"retention_min_users": 100, "levels_min_players": 30, "funnels_min_players": 30}
 
@@ -19,6 +26,7 @@ class GameRecords:
         self.records = records
         self._window = -1
         self._requests = {}
+        self._authorized = {}  # key digest -> (expires, records generation, key id, game id)
 
     def list_games(self, workspace_id=None):
         filters = {"workspace_id": workspace_id} if workspace_id else {}
@@ -87,21 +95,41 @@ class GameRecords:
             for table in ("api_keys", "game_access"):
                 rows = [row for key in ids for row in self.records.rows(table, game_id=key)]
                 self.records.write(table, rows, deleted=True)
+            for game in current:
+                self._archive_events(game["id"])
             self.records.write("games", current, deleted=True)
-            self._detach_events(ids)
             self.storage.move_game_files(games)
 
-    def _detach_events(self, ids):
-        # A partition's ID is a stable server-generated hash of (game UUID, client month).
-        connection = self.records.clickhouse
-        for game_id in ids:
-            partitions = self.records.query(
-                "SELECT DISTINCT _partition_id AS id FROM events WHERE game_id = %s", [game_id]
+    def _archive_events(self, game_id):
+        """Move one game's rows out of the shared parts while keeping them restorable."""
+        clickhouse = self.records.clickhouse
+        months = clickhouse.read(
+            f"SELECT DISTINCT {PARTITION_MONTH} FROM events WHERE game_id = {{game:UUID}}",
+            {"game": game_id},
+        ).result_rows
+        if not months:
+            return
+        writer = clickhouse.writer
+        writer.command("CREATE TABLE IF NOT EXISTS deleted_game_events AS events")
+        columns = ", ".join(EventRow._fields)
+        where = f"game_id = {{game:UUID}} AND {PARTITION_MONTH} = {{month:UInt32}}"
+        key = "(event_date, player, client_time, event_id)"
+        for (month,) in months:
+            params = {"game": game_id, "month": month}
+            writer.command(
+                f"""INSERT INTO deleted_game_events ({columns})
+                    SELECT {columns} FROM events FINAL WHERE {where}""",
+                parameters=params,
+                settings={"async_insert": 0, "wait_end_of_query": 1},
             )
-            for part in partitions:
-                connection.writer.command(
-                    "ALTER TABLE events DETACH PARTITION ID %s", parameters=[part["id"]]
-                )
+            # Only remove copied keys. An SDK request already in flight when its key was
+            # revoked can still land a new event. It stays hidden with the game's records.
+            writer.command(
+                f"""DELETE FROM events WHERE {where} AND {key} IN (
+                    SELECT {key} FROM deleted_game_events WHERE {where})""",
+                parameters=params,
+                settings={"lightweight_deletes_sync": 2, "wait_end_of_query": 1},
+            )
 
     def _new_key(self, game_id, label):
         raw = "avn_" + secrets.token_urlsafe(32)
@@ -141,6 +169,31 @@ class GameRecords:
         if not raw_key or len(raw_key) > 128:
             raise HTTPException(401, "Invalid API key")
         digest = hashlib.sha256(raw_key.encode()).hexdigest()
+        key_id, game_id = self._authorized_key(digest)
+        with registry_lock:
+            current_time = time.time()
+            window = int(current_time // 60)
+            if window != self._window:
+                self._window = window
+                self._requests.clear()
+            count = self._requests.get(key_id, 0)
+            if count >= self.storage.settings.requests_per_minute:
+                raise HTTPException(
+                    429,
+                    "Rate limit exceeded",
+                    headers={"Retry-After": str(max(1, 60 - int(current_time % 60)))},
+                )
+            self._requests[key_id] = count + 1
+        return game_id
+
+    def _authorized_key(self, digest):
+        """(key id, game id) for a valid key; recent answers come from memory (AUTH_CACHE_SECONDS).
+        Refusals are never kept, so a key that starts working is accepted at once."""
+        now = time.monotonic()
+        generation = self.records.generation
+        cached = self._authorized.get(digest)
+        if cached and cached[0] > now and cached[1] == generation:
+            return cached[2], cached[3]
         key = self.records.one("api_keys", key_hash=digest)
         if key is None or key["revoked_at"] is not None:
             raise HTTPException(401, "Invalid API key")
@@ -150,17 +203,12 @@ class GameRecords:
         if game["archived_at"] is not None:
             raise HTTPException(403, "Game is archived; collection is paused")
         with registry_lock:
-            current_time = time.time()
-            window = int(current_time // 60)
-            if window != self._window:
-                self._window = window
-                self._requests.clear()
-            count = self._requests.get(key["id"], 0)
-            if count >= self.storage.settings.requests_per_minute:
-                raise HTTPException(
-                    429,
-                    "Rate limit exceeded",
-                    headers={"Retry-After": str(max(1, 60 - int(current_time % 60)))},
-                )
-            self._requests[key["id"]] = count + 1
-        return key["game_id"]
+            if len(self._authorized) >= AUTH_CACHE_SIZE:
+                self._authorized.clear()
+            self._authorized[digest] = (
+                now + AUTH_CACHE_SECONDS,
+                generation,
+                key["id"],
+                key["game_id"],
+            )
+        return key["id"], key["game_id"]

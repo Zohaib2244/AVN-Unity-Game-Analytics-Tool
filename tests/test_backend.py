@@ -493,8 +493,17 @@ def test_export_parquet_flattens_params(backend):
     assert sorted(values) == ["3", "three"]
 
 
-def test_game_crud_archive_and_delete(backend):
+def test_game_crud_archive_and_delete(backend, monkeypatch):
+    from avn_analytics.ch import game_records
+
     admin, ingest, settings = backend
+    # Ingest is its own process: it sees an archive or deletion once its key lookup expires.
+    clock = [1000.0]
+    monkeypatch.setattr(game_records.time, "monotonic", lambda: clock[0])
+
+    def later():
+        clock[0] += game_records.AUTH_CACHE_SECONDS + 1
+
     game = register(admin)
     other = register(admin, bundle="com.avn.other")
     assert send(ingest, game, [event()]).status_code == 200
@@ -517,6 +526,7 @@ def test_game_crud_archive_and_delete(backend):
     assert admin.patch(f"/v1/games/{game['id']}", json={"platform": "ios"}).status_code == 400
 
     assert admin.patch(f"/v1/games/{game['id']}", json={"archived": True}).json()["archived_at"]
+    later()
     assert send(ingest, game, [event()]).status_code == 403
     assert (
         admin.patch(f"/v1/games/{game['id']}", json={"archived": False}).json()["archived_at"]
@@ -525,22 +535,19 @@ def test_game_crud_archive_and_delete(backend):
     assert send(ingest, game, [event()]).status_code == 200
 
     path = f"/v1/games/{game['id']}"
+    assert send(ingest, other, [event()]).status_code == 200
     assert admin.delete(path, params={"confirm": "wrong"}).status_code == 400
     assert admin.delete(path, params={"confirm": "com.avn.renamed"}).status_code == 200
     assert admin.get(path).status_code == 404
+    later()
     assert send(ingest, game, [event()]).status_code == 401
     assert [g["id"] for g in admin.get("/v1/games").json()] == [other["id"]]
-    # Its events leave the events table but are kept, detached, until removed by hand.
+    # The games share a monthly partition. Only the deleted game's events move to the archive.
     writer = admin.app.state.clickhouse.writer
-    left = writer.query(
-        "SELECT count() FROM events WHERE game_id = {game:UUID}", parameters={"game": game["id"]}
-    )
-    assert left.result_rows[0][0] == 0
-    detached = writer.query(
-        "SELECT count() FROM system.detached_parts"
-        " WHERE database = currentDatabase() AND table = 'events'"
-    )
-    assert detached.result_rows[0][0] > 0
+    assert writer.query("SELECT toString(game_id) FROM events").result_rows == [(other["id"],)]
+    assert writer.query(
+        "SELECT toString(game_id), count() FROM deleted_game_events FINAL GROUP BY game_id"
+    ).result_rows == [(game["id"], 2)]
 
 
 def test_delete_dictionary_definition(backend):

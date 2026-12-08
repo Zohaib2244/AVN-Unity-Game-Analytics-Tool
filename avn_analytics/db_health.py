@@ -1,9 +1,8 @@
 """Database health: one sample per game per UTC day, and the host's memory and load.
 
-The worker records each game's sample (`step`): the bytes and rows its event partitions hold in
-ClickHouse (system.parts), its oldest and newest receive times and how many events arrived today
-and per day over the last week (ingest_tally). The Status page reads them with the live disk,
-memory and merge state (ch/pages/health.py). Requests never scan events for this.
+The worker records each game's sample (`step`): its event count and estimated share of active
+part bytes, its oldest and newest receive times and how many events arrived today and per day
+over the last week (ingest_tally).
 """
 
 import os
@@ -11,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from . import materialize
+from .ch import event_parts
 from .ch.records import registry_lock
 from .models import timestamp
 
@@ -28,21 +28,19 @@ def _step_records(storage, game_id, now):
     with registry_lock:
         if records.one("db_health", game_id=game_id, date=day.isoformat()):
             return False
-        parts = records.query(
-            """SELECT sum(bytes_on_disk) AS bytes_on_disk, sum(data_compressed_bytes)
-                      AS data_compressed_bytes, sum(data_uncompressed_bytes)
-                      AS data_uncompressed_bytes, sum(rows) AS rows, count() AS active_parts
-               FROM system.parts WHERE database = currentDatabase() AND table = 'events'
-                 AND active AND position(partition, %s) > 0""",
-            [game_id],
-        )[0]
-        times = records.query(
+        events = records.query(
             """SELECT minOrNull(server_time) AS oldest_server_time,
-                      maxOrNull(server_time) AS newest_server_time
+                      maxOrNull(server_time) AS newest_server_time,
+                      count() AS rows, uniqExact(_part) AS active_parts
                FROM events WHERE game_id = %s""",
             [game_id],
         )[0]
-        oldest = times["oldest_server_time"]
+        totals = event_parts.totals(records)
+        sizes = {
+            column: event_parts.share(totals[column], events["rows"], totals["rows"])
+            for column in ("bytes_on_disk", "data_compressed_bytes", "data_uncompressed_bytes")
+        }
+        oldest = events["oldest_server_time"]
         days = (
             min(HISTORY_DAYS, (day - datetime.fromisoformat(oldest).date()).days) if oldest else 0
         )
@@ -63,8 +61,8 @@ def _step_records(storage, game_id, now):
                     "game_id": game_id,
                     "date": day.isoformat(),
                     "measured_at": timestamp(now),
-                    **parts,
-                    **times,
+                    **sizes,
+                    **events,
                     **arrivals,
                 }
             ],

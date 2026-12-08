@@ -6,6 +6,7 @@ and how big the database is. Everything is counted from when the server received
 
 from datetime import UTC, datetime, timedelta
 
+from .ch import event_parts
 from .models import timestamp
 
 RECENT_MINUTES = 5  # "now" is the last few minutes, so a quiet minute doesn't read as a stop
@@ -20,16 +21,17 @@ def _hour_key(moment):
 
 def ingest_meter(storage, game_id, now=None, *, clickhouse):
     """The meter as of `now`, counted by ClickHouse (ch/pages/live.py)."""
-    from .ch.pages import games, live
+    from .ch.pages import live
 
     storage.get_game(game_id)
     now = now or datetime.now(UTC)
     recent_from = timestamp(now - timedelta(minutes=RECENT_MINUTES))
     versions_from = timestamp(now - timedelta(minutes=VERSIONS_WINDOW_MINUTES))
     first_hour = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=HOURS - 1)
-    last, recent_events, players, counted, versions = live.counts(
+    last, recent_events, players, counted, versions, event_rows = live.counts(
         clickhouse, game_id, recent_from, versions_from, timestamp(first_hour), VERSIONS_SHOWN
     )
+    parts = event_parts.totals(storage.records)
     hourly = []
     for step in range(HOURS):
         key = _hour_key(first_hour + timedelta(hours=step))
@@ -44,5 +46,5 @@ def ingest_meter(storage, game_id, now=None, *, clickhouse):
         "events_24h": sum(item["events"] for item in hourly),
         "hourly": hourly,
         "versions": versions,
-        "stored_bytes": games.storage_bytes(clickhouse).get(game_id, 0),
+        "stored_bytes": event_parts.share(parts["bytes_on_disk"], event_rows, parts["rows"]),
     }

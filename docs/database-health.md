@@ -1,10 +1,11 @@
 # Database health
 
 ClickHouse holds every event and app record. Global admins read `GET /v1/db-health` through the
-Status page. `ch/pages/health.py` reads `system.parts`, `system.disks` and `system.merges`:
-active part bytes and rows per game, compressed/uncompressed bytes, merge work and disk capacity.
-Parts' row totals may briefly include racing retries until a merge deduplicates them. Exact
-analytics counts use `FINAL` instead. Requests do not scan events for disk sizes.
+Status page. `ch/pages/health.py` reads disk capacity and active part and merge bytes from
+`system.disks`, `system.parts` and `system.merges`. Monthly event parts are shared across games,
+so per-game byte figures are estimates based on each game's share of event rows. Parts' row totals
+may briefly include racing retries until a merge deduplicates them. Exact analytics counts use
+`FINAL`. The initial Games list uses the latest saved sizes until its totals load.
 
 The worker records one sample per game per UTC day in `db_health`, including receipt bounds and
 ingest-tally arrivals. Its persisted Start/Stop control and heartbeat report actual acknowledgement,
@@ -17,6 +18,8 @@ detached ClickHouse data. The owner's one-time removal of obsolete databases is 
 [Upgrading from 0.1.x](../DEPLOYMENT.md#upgrading-from-01x).
 
 The bundled ClickHouse image is pinned. Its system log tables have three-day TTLs; event data
-has none. Event inserts flush about every 1.5 seconds with adaptive busy timeouts disabled.
+has none. Event and ingest tally inserts flush about every 1.5 seconds with adaptive busy timeouts
+disabled. The ClickHouse defaults still govern merge scheduling and retention of inactive parts
+for crash recovery.
 ClickHouse has no Compose memory/CPU cap; per-query reader limits protect interactive requests.
 Measure normal and peak usage before choosing server resource caps.

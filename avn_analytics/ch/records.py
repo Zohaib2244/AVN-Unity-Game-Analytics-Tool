@@ -87,6 +87,9 @@ def _pack(column, value):
 class Records:
     def __init__(self, clickhouse):
         self.clickhouse = clickhouse
+        # Bumped by every write or delete, so caches of records in this process
+        # (GameRecords' ingest authorization) know to look again.
+        self.generation = 0
 
     def query(self, sql, parameters=None):
         result = self.clickhouse.read(sql, parameters)
@@ -122,6 +125,7 @@ class Records:
         changes.extend((row, 1) for row in tombstones)
         if not changes:
             return
+        self.generation += 1
         columns = list(changes[0][0])
         data = [tuple(_pack(column, row[column]) for column in columns) for row, _ in changes]
         if table in VERSIONED:
@@ -142,6 +146,7 @@ class Records:
         self.write(table, rows, tombstones=removed)
 
     def delete(self, table, predicate, parameters):
+        self.generation += 1
         self.clickhouse.writer.command(
             f"DELETE FROM {table} WHERE {predicate}",
             parameters=parameters,
