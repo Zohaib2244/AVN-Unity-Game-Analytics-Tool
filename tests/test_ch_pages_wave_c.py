@@ -948,3 +948,25 @@ def test_ecpm_ignores_the_order_revenue_was_added_in():
     lower = math.nextafter(0.011445, 0)
     assert ads._ecpm(lower, 1) == ads._ecpm(0.011445, 1) == 11.45
     assert ads._ecpm(None, 3) == 0.0 and ads._ecpm(1.0, 0) is None
+
+
+def test_players_rank_paid_back_with_campaign_costs(ch_games, acquired, with_costs):
+    from avn_analytics.ch.pages import players_chips, players_list
+
+    ch, storage = ch_games.clickhouse, ch_games.storage
+    start, end = ACQUISITION_RANGES["acquired"]
+    candidates = players_list.players(ch, storage, acquired, start, end)
+    values = players_chips.player_values(
+        ch, storage, acquired, [row["player"] for row in candidates["players"]]
+    )
+    ranked = sorted(
+        (value["paid_back"], player)
+        for player, value in values.items()
+        if value["paid_back"] is not None
+    )
+    assert len(ranked) >= 2
+    answer = players_list.players(
+        ch, storage, acquired, start, end, sort="paid_back", order="asc", limit=2
+    )
+    assert [row["player"] for row in answer["players"]] == [pid for _, pid in ranked[:2]]
+    assert answer["total"] == candidates["total"]

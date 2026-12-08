@@ -10,18 +10,19 @@ reach Python, and insights.player_listing_answer words the page.
 
 Value columns (a parameter's latest, first or most common value) are picked in SQL as the JSON
 the game sent and worded by rules.metric_value, as SQLite does; a column with any text in it is
-text on every row. The money sorts (campaign, earned, paid back) rank every matching player by
-ch/pages/players_chips.player_values in Python, as SQLite does, and then list the page.
+text on every row. Money sorts join lifetime metrics and the campaign's cost per install to
+the matching players before ranking.
 """
 
 import json
 
 from fastapi import HTTPException
 
-from ... import insights, rules
+from ... import insights, player_chips, rules, segments
 from .. import filters as sql
 from .. import sessions
 from ..filters import IDENTIFIED, SESSION, Binder, Scope
+from ..players import summary_sql
 from . import exact, rows, time_text
 
 SORTS = {
@@ -156,6 +157,30 @@ def _search(text):
     return "%" + text.replace("\\", "\\\\") + "%"
 
 
+def _lengths_sql(b, game_id, start, end, chosen, players=None):
+    """Length and outcome over precisely the filtered events in the range."""
+    # sessions_sql widens the range by a day at either end.
+    pad_us = int(sessions.EDGE.total_seconds() * 1e6)
+    inner = (
+        sql.timestamp_text(sql.micros(start) + pad_us),
+        sql.timestamp_text(sql.micros(end) - pad_us),
+    )
+    if players is not None:
+        chosen = {
+            **(chosen or {}),
+            "segments": [*(chosen or {}).get("segments", []), {"players": players}],
+        }
+    table = sessions.sessions_sql(b, game_id, *inner, chosen, everything=True, by_player=True)
+    return f"""
+        SELECT player AS l_player,
+               toNullable(if(countIf(status = 'closed') = 0, NULL,
+                  sumKahanIf(seconds_raw, status = 'closed') / countIf(status = 'closed')))
+                   AS avg_session_seconds,
+               toNullable(sumKahan(seconds_raw)) AS total_play_seconds
+        FROM ({table})
+        GROUP BY player"""
+
+
 def players(
     clickhouse,
     storage,
@@ -174,13 +199,13 @@ def players(
     only_player=None,
 ):
     """insights.players from ClickHouse."""
-    storage.get_game(game_id)
+    game = storage.get_game(game_id)
     if sort.startswith("metric") and sort[6:].isdigit() and int(sort[6:]) < len(metrics):
         order_by = f"m{int(sort[6:])}"
     elif sort in SORTS:
         order_by = SORTS[sort]
     elif sort in insights.VALUE_SORTS:
-        order_by = "last_seen"  # the page is ranked by _by_value
+        order_by = "money_sort"
     else:
         raise HTTPException(400, "Unknown sort")
     direction = "ASC" if order == "asc" else "DESC"
@@ -223,6 +248,7 @@ def players(
         f"if({sql.has(b, 'LEVEL_NUMBER')} AND {sql.typed_number(b, 'LEVEL_NUMBER')},"
         f" toFloat64OrNull({sql.param(b, 'LEVEL_NUMBER')}), NULL)"
     )
+    level_column = f", max({level}) AS level_sort" if sort == "level" else ""
     grouped = f"""
         SELECT events.player AS player, count() AS events, uniqExact({SESSION}) AS sessions,
                min(events.client_time) AS first_seen, max(events.client_time) AS last_seen,
@@ -231,25 +257,16 @@ def players(
                    AS app_version,
                max(events.country) AS country,
                max({scope.dimension("environment")}) AS environment,
-               toUInt8(max(isNotNull(events.user_id))) AS has_user_id,
-               max({level}) AS level_sort
+               toUInt8(max(isNotNull(events.user_id))) AS has_user_id {level_column}
                {"".join(columns)}
         FROM {scope.from_sql} WHERE {scope.where} AND {IDENTIFIED}
         GROUP BY player {having_sql}"""
-    # Each session's length and outcome over the range's events under the filters: sessions_sql
-    # reads a day either side of what it is given, so it is given the range a day in.
-    inner = (
-        sql.timestamp_text(sql.micros(start) + int(sessions.EDGE.total_seconds() * 1e6)),
-        sql.timestamp_text(sql.micros(end) - int(sessions.EDGE.total_seconds() * 1e6)),
-    )
-    lengths = f"""
-        SELECT player AS l_player,
-               toNullable(if(countIf(status = 'closed') = 0, NULL,
-                  sumKahanIf(seconds_raw, status = 'closed') / countIf(status = 'closed')))
-                   AS avg_session_seconds,
-               toNullable(sumKahan(seconds_raw)) AS total_play_seconds
-        FROM ({sessions.sessions_sql(b, game_id, *inner, chosen, everything=True, by_player=True)})
-        GROUP BY player"""
+    length_sort = sort in ("session_length", "playtime")
+    length_columns, length_join = "", ""
+    if length_sort:
+        lengths = _lengths_sql(b, game_id, start, end, chosen)
+        length_columns = ", l.avg_session_seconds, l.total_play_seconds"
+        length_join = f"LEFT JOIN ({lengths}) AS l ON l.l_player = p.player"
     # A player without a session gets the Nullable columns' default from the join: NULL.
     joins = "".join(
         f""" LEFT JOIN ({_common_sql(b, metrics[n], scope, f"c{n}")}) AS k{n}
@@ -257,11 +274,23 @@ def players(
         for n in common
     )
     commons = "".join(f", nullIf(k{n}.c{n}, '') AS j{n}" for n in common)
+    version_sort = (
+        f", {version_key_sql('p.app_version')} AS version_sort" if sort == "version" else ""
+    )
+    sampled = f"CRC32(player) < {b.integer(sample_below)}" if sample_below is not None else ""
+    money_columns, money_join = "", ""
+    if sort in insights.VALUE_SORTS:
+        cohort = f"SELECT player FROM ({grouped}) {'WHERE ' + sampled if sampled else ''}"
+        worth = _value_sort_sql(b, clickhouse, storage, game_id, game, cohort, sort)
+        if worth:
+            money_join = f"LEFT JOIN ({worth}) AS m ON m.value_player = p.player"
+            money_columns = ", m.money_sort AS money_sort"
+        else:
+            money_columns = ", NULL AS money_sort"
     listed = f"""
-        SELECT p.*, l.avg_session_seconds AS avg_session_seconds,
-               l.total_play_seconds AS total_play_seconds,
-               {version_key_sql("p.app_version")} AS version_sort{commons}
-        FROM ({grouped}) AS p LEFT JOIN ({lengths}) AS l ON l.l_player = p.player{joins}"""
+        SELECT p.*, count() OVER () AS total {length_columns} {version_sort} {commons}
+               {money_columns}
+        FROM ({grouped}) AS p {length_join} {joins} {money_join}"""
     if valued:
         # A value column with any text is text on every row (as SQLite shows and sorts it).
         described = ", ".join(
@@ -280,49 +309,43 @@ def players(
         )
     # Two plain reads rather than one with two scalar subqueries: each subquery would carry the
     # environment join and its own pipeline under FINAL.
-    (total,) = rows(clickhouse, f"SELECT count() AS total FROM ({grouped})", b.values)
     (anonymous,) = rows(
         clickhouse,
         f"""SELECT count() AS events FROM {scope.from_sql}
             WHERE {scope.where} AND NOT {IDENTIFIED}""",
         b.values,
     )
-    sampled = f"CRC32(player) < {b.integer(sample_below)}" if sample_below is not None else ""
-    if sort in insights.VALUE_SORTS:
-        ids = [
-            row["player"]
-            for row in rows(
-                clickhouse,
-                f"SELECT player FROM ({grouped}) {'WHERE ' + sampled if sampled else ''}",
-                b.values,
-            )
-        ]
-        page_ids = _by_value(clickhouse, storage, game_id, ids, sort, order)[
-            offset : offset + limit
-        ]
-        found = rows(
-            clickhouse,
-            f"SELECT * FROM ({listed}) WHERE player IN {b.texts(page_ids)}",
-            b.values,
+    tie = "player" if sort in insights.VALUE_SORTS else "last_seen DESC, player"
+    found = rows(
+        clickhouse,
+        f"""SELECT * FROM ({listed}) {"WHERE " + sampled if sampled else ""}
+            ORDER BY {ordering}, {tie}
+            LIMIT {b.integer(limit)} OFFSET {b.integer(offset)}""",
+        b.values,
+    )
+    total = (
+        found[0]["total"]
+        if found
+        else clickhouse.read(f"SELECT count() FROM ({grouped})", b.values).result_rows[0][0]
+    )
+    if found and not length_sort:
+        lengths_b = Binder()
+        lengths = _lengths_sql(
+            lengths_b, game_id, start, end, chosen, [row["player"] for row in found]
         )
-        position = {pid: at for at, pid in enumerate(page_ids)}
-        found.sort(key=lambda row: position[row["player"]])
-    else:
-        found = rows(
-            clickhouse,
-            f"""SELECT * FROM ({listed}) {"WHERE " + sampled if sampled else ""}
-                ORDER BY {ordering}, last_seen DESC, player
-                LIMIT {b.integer(limit)} OFFSET {b.integer(offset)}""",
-            b.values,
-        )
+        lengths_by_player = {
+            row["l_player"]: row for row in rows(clickhouse, lengths, lengths_b.values)
+        }
+        for row in found:
+            row.update(lengths_by_player.get(row["player"], {}))
     page = []
     for row in found:
         item = {
             "player": row["player"],
             "events": row["events"],
             "sessions": row["sessions"],
-            "avg_session_seconds": row["avg_session_seconds"],
-            "total_play_seconds": row["total_play_seconds"],
+            "avg_session_seconds": row.get("avg_session_seconds"),
+            "total_play_seconds": row.get("total_play_seconds"),
             "first_seen": time_text(row["first_seen"]),
             "last_seen": time_text(row["last_seen"]),
             "platform": row["platform"],
@@ -342,26 +365,47 @@ def players(
         page.append(item)
     highest, last_events = _progress(clickhouse, scope, [item["player"] for item in page])
     return insights.player_listing_answer(
-        page, total["total"], anonymous["events"], metrics, highest, last_events
+        page, total, anonymous["events"], metrics, highest, last_events
     )
 
 
-def _by_value(clickhouse, storage, game_id, ids, sort, order):
-    """The players ranked by campaign, earned or paid back as insights.players ranks them: those
-    with a value by it (equal values in player order), then those without, in player order."""
-    from .players_chips import player_values
-
-    values = {}
-    for start_at in range(0, len(ids), 5000):
-        values.update(player_values(clickhouse, storage, game_id, ids[start_at : start_at + 5000]))
-
-    def worth(pid):
-        return (values.get(pid) or {}).get(sort)
-
-    have = sorted(
-        sorted(pid for pid in ids if worth(pid) is not None), key=worth, reverse=order != "asc"
+def _value_sort_sql(b, clickhouse, storage, game_id, game, cohort, sort):
+    """The wallet metrics as player_chips.values_answer rounds and ranks them."""
+    if sort == "paid_back" and not storage.settings.cost_api_url:
+        return None
+    lifetime = summary_sql(b, game_id, cohort=cohort)
+    if sort == "campaign":
+        return f"SELECT player AS value_player, campaign_max AS money_sort FROM ({lifetime})"
+    micros = sql.python_round("ad_revenue + banner_revenue", segments.MONEY_DECIMALS)
+    earned = sql.python_round(micros, 4)
+    if sort == "earned":
+        return f"SELECT player AS value_player, {earned} AS money_sort FROM ({lifetime})"
+    first, last = clickhouse.read(
+        f"SELECT minOrNull(toDate(open_time)), maxOrNull(toDate(open_time)) FROM ({lifetime})",
+        b.values,
+    ).result_rows[0]
+    if first is None:
+        return None
+    cpis = player_chips.cost_per_install(storage, game, first.isoformat(), last.isoformat())
+    if not cpis:
+        return None
+    values = b(
+        [(network, campaign, day, cost) for (network, campaign, day), cost in cpis.items()],
+        "Array(Tuple(String, String, String, Float64))",
     )
-    return have + sorted(pid for pid in ids if worth(pid) is None)
+    paid = sql.python_round("(earned / nullIf(cost, 0))", 4)
+    return f"""
+        SELECT p.player AS value_player, {paid} AS money_sort
+        FROM (
+            SELECT player, media_source, campaign_max, toDate(open_time) AS installed,
+                   {earned} AS earned FROM ({lifetime})
+        ) AS p
+        LEFT JOIN (
+            SELECT t.1 AS source, t.2 AS campaign, toDate(t.3) AS day, t.4 AS cost
+            FROM (SELECT arrayJoin({values}) AS t)
+        ) AS c ON c.source = p.media_source AND c.campaign = p.campaign_max
+              AND c.day = p.installed
+    """
 
 
 def _progress(clickhouse, scope, ids):
@@ -374,11 +418,11 @@ def _progress(clickhouse, scope, ids):
         f"if({sql.has(b, 'LEVEL_NUMBER')} AND {sql.typed_number(b, 'LEVEL_NUMBER')},"
         f" toFloat64OrNull({sql.param(b, 'LEVEL_NUMBER')}), NULL)"
     )
-    highest, last_events = {}, {}
+    highest, latest = {}, {}
     for row in rows(
         clickhouse,
         f"""SELECT events.player AS player, max({level}) AS level,
-                   argMax((events.name, events.raw), (events.client_time, events.event_id))
+                   argMax((events.name, events.event_id), (events.client_time, events.event_id))
                        AS last
             FROM {scope.from_sql}
             WHERE {scope.where} AND events.player IN {b.texts(ids)}
@@ -387,6 +431,20 @@ def _progress(clickhouse, scope, ids):
     ):
         if row["level"] is not None:
             highest[row["player"]] = int(row["level"])
-        name, raw = row["last"]
-        last_events[row["player"]] = insights.last_event(name, json.loads(raw).get("params") or {})
+        name, eid = row["last"]
+        latest[eid] = (row["player"], name)
+    if not latest:
+        return highest, {}
+    b = Binder()
+    last_events = {}
+    for eid, params in clickhouse.read(
+        f"""SELECT event_id, JSONExtractRaw(raw, 'params')
+            FROM events PREWHERE game_id = {b.game(scope.game_id)}
+                AND event_id IN {b.texts(latest)}""",
+        b.values,
+    ).result_rows:
+        player, name = latest[eid]
+        last_events[player] = insights.last_event(
+            name, (json.loads(params) or {}) if params else {}
+        )
     return highest, last_events

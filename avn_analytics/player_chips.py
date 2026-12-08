@@ -370,22 +370,29 @@ def _option_lists(values):
     }
 
 
-def values_answer(storage, game, found):
-    """player_values from {pid: {campaign, cday, earned}} (shared with ch/pages/players_chips)."""
+def cost_per_install(storage, game, first_day, last_day):
+    """Paid install cost keyed by network, campaign and ISO UTC day."""
     from . import costs
 
-    days = sorted({item["cday"] for item in found.values() if item["cday"]})
+    if not first_day or not storage.settings.cost_api_url:
+        return {}
+    costs.ensure(storage, game, first_day, last_day)
     spend, bought = {}, {}
-    if days and storage.settings.cost_api_url:
-        costs.ensure(storage, game, days[0], days[-1])
-        for row in costs.rows(storage, game, days[0], days[-1]):
-            key = (row["network"], row["campaign"], row["day"])
-            spend[key] = spend.get(key, 0.0) + row["cost"]
-            bought[key] = bought.get(key, 0) + row["installs"]
+    for row in costs.rows(storage, game, first_day, last_day):
+        key = (row["network"], row["campaign"], row["day"])
+        spend[key] = spend.get(key, 0.0) + row["cost"]
+        bought[key] = bought.get(key, 0) + row["installs"]
+    return {key: cost / bought[key] for key, cost in spend.items() if cost and bought[key]}
+
+
+def values_answer(storage, game, found):
+    """player_values from {pid: {campaign, cday, earned}} (shared with ch/pages/players_chips)."""
+    days = sorted({item["cday"] for item in found.values() if item["cday"]})
+    costs = cost_per_install(storage, game, days[0], days[-1]) if days else {}
     result = {}
     for pid, item in found.items():
         key = (item["source"], item["campaign"], item["cday"])
-        cpi = spend[key] / bought[key] if bought.get(key) and spend.get(key) else None
+        cpi = costs.get(key)
         earned = round(segments.money(item["earned"] or 0.0), 4)
         result[pid] = {
             "source": item["source"],

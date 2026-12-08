@@ -129,9 +129,11 @@ def _where(b, game_id, players=None):
     return " AND ".join(clauses)
 
 
-def summary_sql(b, game_id, players=None):
-    """SQL: one lifetime row per player (SUMMARY_COLUMNS), over every event they sent; only these
-    players when `players` is given."""
+def summary_sql(b, game_id, players=None, *, cohort=None):
+    """SQL: one lifetime row per player (SUMMARY_COLUMNS), restricted by IDs or a cohort query."""
+    player_scope = _where(b, game_id, players)
+    if cohort is not None:
+        player_scope += f" AND events.player IN ({cohort})"
     revenue = f"ifNull({filters.real(b, 'REVENUE')}, 0)"
     banner = f"ifNull({filters.real(b, 'BANNER_REVENUE')}, 0)"
     is_open = _is(b, FIRST_OPEN)
@@ -199,7 +201,7 @@ def summary_sql(b, game_id, players=None):
                    toUInt8(countIf({_is(b, IAP, "Clicked")}) > 0) AS iap_clicked,
                    countIf({_is(b, AD, "Show")}) AS ad_shows
             FROM events
-            WHERE {_where(b, game_id, players)} AND events.player != ''
+            WHERE {player_scope} AND events.player != ''
             GROUP BY player
         )"""
 
