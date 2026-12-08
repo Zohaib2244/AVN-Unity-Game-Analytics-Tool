@@ -146,3 +146,71 @@ def test_the_answer_counts_the_levels_that_stand_out(hard_game):
         storage.clickhouse, storage, game["id"], START, END, NO_FILTERS, min_attempts=20
     )
     assert data["levels_flagged"] == 1 and "stand out in all" not in data["summary"]
+
+
+def _naive_answer(rows, stopped, min_attempts, limit, monkeypatch):
+    """The finder with the old whole-list neighbour scans, to compare with the bisected one."""
+    from statistics import median
+
+    def expected(levels, numbers, index, metric, window):
+        number = levels[index]["level"]
+        values = [
+            other[metric]
+            for other in levels
+            if other is not levels[index]
+            and abs(other["level"] - number) <= window
+            and other[metric] is not None
+        ]
+        return median(values) if len(values) >= level_difficulty.MIN_NEIGHBOURS else None
+
+    with monkeypatch.context() as patched:
+        patched.setattr(level_difficulty, "_expected", expected)
+        return level_difficulty.answer(rows, stopped, min_attempts, limit)
+
+
+def _random_levels(seed, count, spread):
+    import random
+
+    rng = random.Random(seed)
+    numbers = sorted(rng.sample(range(1, spread), count))
+    rows = []
+    for number in numbers:
+        attempts = rng.randint(0, 400)
+        completed = rng.randint(0, attempts)
+        failed = rng.randint(0, attempts - completed)
+        rows.append(
+            {
+                "level": number,
+                "attempts": attempts,
+                "players": rng.randint(0, 300),
+                "completed": completed,
+                "failed": failed,
+            }
+        )
+    players = {row["level"]: row["players"] for row in rows}
+    stopped = {
+        number: rng.randint(0, min(60, players[number]))
+        for number in rng.sample(numbers, count // 2)
+    }
+    return rows, stopped
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_bisected_neighbours_and_frontier_give_the_old_answer(seed, monkeypatch):
+    rows, stopped = _random_levels(seed, 300, 450)
+    for min_attempts in (1, 30, 200):
+        old = _naive_answer(
+            [dict(row) for row in rows], dict(stopped), min_attempts, 20, monkeypatch
+        )
+        new = level_difficulty.answer([dict(row) for row in rows], dict(stopped), min_attempts, 20)
+        assert new == old
+
+
+def test_tens_of_thousands_of_level_numbers_answer_quickly():
+    # A real game sent ~29,000 distinct LEVEL_NUMBER values; the old per-level scans took ~90 s.
+    import time
+
+    rows, stopped = _random_levels(7, 30_000, 2_000_000)
+    began = time.monotonic()
+    level_difficulty.answer(rows, stopped, level_difficulty.MIN_ATTEMPTS, 20)
+    assert time.monotonic() - began < 5

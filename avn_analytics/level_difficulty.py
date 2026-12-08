@@ -13,6 +13,8 @@ either side that have enough attempts. It is flagged when it is both clearly hig
 terms (MIN_EXCESS) and relative terms (MIN_RATIO). The answer says this as a sentence per level.
 """
 
+from bisect import bisect_left, bisect_right
+from itertools import accumulate
 from math import sqrt
 from statistics import median
 
@@ -43,14 +45,20 @@ def _low_end(count, total):
     return (rate + Z * Z / (2 * total) - spread) / (1 + Z * Z / total)
 
 
-def _expected(levels, index, metric, window):
-    number = levels[index]["level"]
+def _expected(levels, numbers, index, metric, window):
+    """The median of `metric` over the other levels within `window` numbers of this one.
+
+    `levels` is sorted by level and `numbers` holds their level numbers, so the neighbours are
+    one slice: a game with tens of thousands of level numbers costs a bisect per level, not a scan
+    of every level.
+    """
+    number = numbers[index]
+    low = bisect_left(numbers, number - window)
+    high = bisect_right(numbers, number + window)
     values = [
-        other[metric]
-        for other in levels
-        if other is not levels[index]
-        and abs(other["level"] - number) <= window
-        and other[metric] is not None
+        levels[other][metric]
+        for other in range(low, high)
+        if other != index and levels[other][metric] is not None
     ]
     return median(values) if len(values) >= MIN_NEIGHBOURS else None
 
@@ -63,6 +71,7 @@ def flag(levels, window=WINDOW, min_excess=MIN_EXCESS, min_ratio=MIN_RATIO):
     """Pure: given rows {"level", "fail_rate", "stop_share", ...} with None where a level has too
     little data, return the flagged levels, most surprising first, each with its reasons."""
     levels = sorted(levels, key=lambda row: row["level"])
+    numbers = [row["level"] for row in levels]
     found = []
     for index, row in enumerate(levels):
         reasons = []
@@ -70,7 +79,7 @@ def flag(levels, window=WINDOW, min_excess=MIN_EXCESS, min_ratio=MIN_RATIO):
             value = row.get(metric)
             if value is None:
                 continue
-            expected = _expected(levels, index, metric, window)
+            expected = _expected(levels, numbers, index, metric, window)
             if expected is None:
                 continue
             excess = value - expected
@@ -103,11 +112,14 @@ def answer(rows, stopped, min_attempts, limit):
     failed}, by level) and {furthest level: players} (shared with ch/pages/levels_difficulty)."""
     if not rows:
         return level_attempts._absent("The level starts in this range carry no LEVEL_NUMBER.")
+    # players whose furthest level is above each level: one sorted pass instead of a sum per level
+    furthest = sorted(stopped)
+    after = list(accumulate(stopped[number] for number in reversed(furthest)))[::-1] + [0]
     levels = []
     for row in rows:
         finished = row["completed"] + row["failed"]
         enough = row["attempts"] >= min_attempts and finished
-        beyond = sum(count for number, count in stopped.items() if number > row["level"])
+        beyond = after[bisect_right(furthest, row["level"])]
         frontier = beyond < MIN_PLAYERS
         levels.append(
             {
