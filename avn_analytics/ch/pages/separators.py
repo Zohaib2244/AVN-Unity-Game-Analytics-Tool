@@ -20,7 +20,7 @@ Read with FINAL: how many times a player sent an event is a count, which a dupli
 
 from ... import separators
 from ...stories import Labeler
-from ..filters import IDENTIFIED, SESSION, Binder, has, param
+from ..filters import IDENTIFIED, SESSION, Binder, Scope, has, micros, param, timestamp_text
 from ..players import KEY, first_open_cohort_sql
 from . import exact, rows
 from .performance import latest_devices, latest_models
@@ -50,6 +50,11 @@ def _players(b, game_id, start, end, filters, outcome, day, window_days):
     two: two sessions in their first days, and each category), `early` one row per cohort player
     and kind of event of their first days (pid, key, n)."""
     game = b.game(game_id)
+    over = max(day, window_days - 1)
+    # Even the latest cohort can have met the outcome only by this point. Keep earlier events
+    # for the first-day comparison, which includes play recorded before first_open.
+    last_event = timestamp_text(micros(end) + (over + 1) * 86_400_000_000)
+    history = Scope(b, game_id, end=last_event)
     purchased = (
         f"(events.name = {b.text(separators.IAP_EVENT)} AND {param(b, 'STATE')} = 'Purchased')"
     )
@@ -60,7 +65,7 @@ def _players(b, game_id, start, end, filters, outcome, day, window_days):
         cut = f"""
             SELECT events.player AS buyer, min(events.client_time) AS bought
             FROM events
-            WHERE events.game_id = {game} AND {purchased} AND events.player IN cohort_ids
+            WHERE {history.where} AND {purchased} AND events.player IN cohort_ids
             GROUP BY buyer"""
     else:
         met = f"toDate(events.client_time) = addDays(c.cday, {int(day)})"
@@ -69,7 +74,6 @@ def _players(b, game_id, start, end, filters, outcome, day, window_days):
         f"toDate(events.client_time) < addDays(c.cday, {int(window_days)})"
         " AND events.client_time < c.cut"
     )
-    over = max(day, window_days - 1)
     install = f"events.name = {b.text(separators.ATTRIBUTION)} AND {param(b, 'STATE')} = 'Install'"
     media = f"if({has(b, 'MEDIA_SOURCE')}, {param(b, 'MEDIA_SOURCE')}, NULL)"
     categories = ", ".join(
@@ -89,12 +93,12 @@ def _players(b, game_id, start, end, filters, outcome, day, window_days):
                 SELECT events.player AS pid, max({met}) AS met,
                        uniqExactIf({SESSION}, {early} AND isNotNull({SESSION})) >= 2 AS two
                 FROM events INNER JOIN cut_cohort AS c ON c.pid = events.player
-                WHERE events.game_id = {game} AND events.player IN cohort_ids
+                WHERE {history.where}
                 GROUP BY pid),
              early AS (
                 SELECT events.player AS pid, {_key(b)} AS key, count() AS n
                 FROM events INNER JOIN cut_cohort AS c ON c.pid = events.player
-                WHERE events.game_id = {game} AND events.player IN cohort_ids AND {early}
+                WHERE {history.where} AND {early}
                       AND events.name NOT IN {b.texts(separators.skipped_names(outcome))}
                 GROUP BY pid, key),
              flags AS (
@@ -102,9 +106,12 @@ def _players(b, game_id, start, end, filters, outcome, day, window_days):
                        addDays(c.cday, {int(over)}) < (
                            SELECT max(toDate(events.client_time)) FROM events
                            WHERE events.game_id = {game}) AS eligible,
-                       p.met AS met, p.two AS two, {categories}
-                FROM cohort AS c
-                LEFT JOIN per AS p ON p.pid = c.pid
+                       p.met AS met, p.two AS two,
+                       c.country AS country, c.platform AS platform, c.app_version AS app_version
+                FROM cohort AS c LEFT JOIN per AS p ON p.pid = c.pid),
+             categorized AS (
+                SELECT c.pid AS pid, c.h AS h, c.eligible AS eligible, c.met AS met, {categories}
+                FROM flags AS c
                 LEFT JOIN ({latest_devices(b, game_id, "cohort_ids")}) AS d ON d.pid = c.pid
                 LEFT JOIN ({latest_models(b, game_id, "cohort_ids")}) AS m ON m.pid = c.pid
                 LEFT JOIN (SELECT events.player AS pid, argMin(tuple({media}), {KEY}).1
@@ -204,7 +211,7 @@ def analyse(clickhouse, storage, game_id, start, end, filters, outcome="day_7", 
         f"""{players}
             SELECT pair.1 AS category, assumeNotNull(pair.2) AS value, count() AS players,
                    countIf(met) AS reached, groupBitXor(h) AS signature
-            FROM flags ARRAY JOIN [{pairs}] AS pair
+            FROM categorized ARRAY JOIN [{pairs}] AS pair
             WHERE eligible AND isNotNull(pair.2) AND pair.2 NOT IN ('', 'unknown')
             GROUP BY category, value
             ORDER BY category, value""",
