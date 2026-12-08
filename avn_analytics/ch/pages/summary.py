@@ -2,8 +2,8 @@
 
 The SQLite page copies the events from the earliest moment it reads (the period before this one,
 or the 30 days active users look back over) into a temporary table and counts that table a dozen
-times. Here the same counts are four grouped queries over the filtered events plus the session
-lengths of ch/sessions.py; insights.summary_answer turns them into the page.
+times. ClickHouse groups the period totals and daily activity together, and counts the session
+starts and breakdowns separately. insights.summary_answer turns them into the page.
 """
 
 from ...insights import (
@@ -27,31 +27,38 @@ def summary(clickhouse, storage, game_id, start, end, filters, timezone_offset_m
     month, week = active_bounds(end)
     offset = timezone_offset_minutes
 
-    # Totals of this period and the one before, new players, WAU and MAU, events of the range.
+    # The total group also counts the unfiltered events. Each day group supplies the chart
+    # and the DAU used by the active-user figures.
     b = Binder()
     scope = Scope(b, game_id, earliest, end, filters)
-    every = Scope(b, game_id, start, end)
+    every = Scope(b, game_id, earliest, end)
     first, since, before = b.time(start), b.time(month), b.time(previous_start)
-    now_ = f"events.client_time >= {first}"
-    then = f"events.client_time >= {before} AND events.client_time < {first}"
-    who = "events.player"
-    (counts,) = rows(
+    current = f"t >= {first}"
+    now_ = f"({current} AND picked)"
+    then = f"(t >= {before} AND t < {first} AND picked)"
+    active = "(identified AND picked)"
+    who = "player"
+    found = rows(
         clickhouse,
-        f"""SELECT countIf({now_}) AS events,
-                   uniqExactIf({who}, {now_} AND {IDENTIFIED}) AS players,
-                   countIf({now_} AND {IDENTIFIED}) AS identified_events,
-                   countIf({now_} AND NOT {IDENTIFIED}) AS anonymous_events,
+        f"""SELECT grouping(day) AS total, {local_day(b, offset, "t")} AS day,
+                   countIf({now_}) AS events,
+                   uniqExactIf({who}, {now_} AND identified) AS players,
+                   countIf({now_} AND identified) AS identified_events,
+                   countIf({now_} AND NOT identified) AS anonymous_events,
                    countIf({then}) AS previous_events,
-                   uniqExactIf({who}, {then} AND {IDENTIFIED}) AS previous_players,
-                   uniqExactIf({who}, {now_} AND {IDENTIFIED} AND events.name = 'first_open')
+                   uniqExactIf({who}, {then} AND identified) AS previous_players,
+                   uniqExactIf({who}, {now_} AND identified AND name = 'first_open')
                        AS new_players,
-                   uniqExactIf({who}, {IDENTIFIED} AND events.client_time >= {b.time(week)})
-                       AS wau,
-                   uniqExactIf({who}, {IDENTIFIED} AND events.client_time >= {since}) AS mau,
-                   (SELECT count() FROM events WHERE {every.where}) AS raw_events
-            FROM {scope.from_sql} WHERE {scope.where}""",
+                   uniqExactIf({who}, {active} AND t >= {b.time(week)}) AS wau,
+                   uniqExactIf({who}, {active} AND t >= {since}) AS mau,
+                   countIf({current}) AS raw_events
+            FROM (SELECT events.player AS player, events.client_time AS t, events.name AS name,
+                         {IDENTIFIED} AS identified, toUInt8({scope.where}) AS picked
+                  FROM {scope.from_sql} WHERE {every.where})
+            GROUP BY GROUPING SETS ((), (day)) ORDER BY total DESC, day""",
         b.values,
     )
+    counts, *activity_days = found
 
     # Sessions: each counts once, on the day it began (its first event read).
     b = Binder()
@@ -70,24 +77,11 @@ def summary(clickhouse, storage, game_id, start, end, filters, timezone_offset_m
     )
     per_day = {day.isoformat(): count for day, count in zip(*started["days"], strict=True)}
 
-    # Players per viewer's day: of the range (the daily series) and of the last 30 days (DAU).
-    b = Binder()
-    scope = Scope(b, game_id, min(start, month), end, filters)
-    first, since = b.time(start), b.time(month)
-    now_ = f"events.client_time >= {first}"
     days, daily = [], {}
-    for row in rows(
-        clickhouse,
-        f"""SELECT {local_day(b, offset)} AS day, countIf({now_}) AS events,
-                   uniqExactIf(events.player, {now_} AND {IDENTIFIED}) AS players,
-                   uniqExactIf(events.player, events.client_time >= {since} AND {IDENTIFIED})
-                       AS active
-            FROM {scope.from_sql} WHERE {scope.where} GROUP BY day ORDER BY day""",
-        b.values,
-    ):
+    for row in activity_days:
         day = row["day"].isoformat()
-        if row["active"]:
-            daily[day] = row["active"]
+        if row["mau"]:
+            daily[day] = row["mau"]
         if row["events"]:
             days.append(
                 {
