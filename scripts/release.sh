@@ -59,7 +59,7 @@ esac
 git rev-parse -q --verify "refs/tags/$next" > /dev/null && die "$next already exists"
 
 echo; echo "release $next  (previous: ${last:-none})"
-git log --oneline "${last:+$last..}HEAD" | head -30
+git log --oneline -30 "${last:+$last..}HEAD"
 echo
 if [ "$YES" != 1 ]; then
   [ -t 0 ] || die "needs a terminal to confirm"
