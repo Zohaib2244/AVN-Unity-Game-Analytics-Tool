@@ -413,10 +413,11 @@ Racing ingest retries can each report their submitted batch as accepted before e
 flushes. Every request still accounts for all its rows and exact `FINAL` reads count one event;
 the batch ID check drops retries received after a flush. The ingest tests pin both cases.
 
-### Usage metadata after removing the read cache and facts
+### Usage metadata after the cutover
 
-Current dashboard/tool usage rows no longer report a cached/facts source or SQLite instruction
-steps: source is `unknown` and `rows_read` is null. Historical source values remain readable.
+Dashboard reads served by the admin cache report source `cache`. ClickHouse reads no longer
+report a facts source or SQLite instruction steps. Those rows use source `unknown` when no
+other source was marked, and `rows_read` is null. Historical source values remain readable.
 Route, surface, actor, filter-name privacy, elapsed time and outcome accounting stay unchanged;
 `tests/test_usage.py` pins the current contract.
 

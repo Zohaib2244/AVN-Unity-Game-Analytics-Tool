@@ -25,7 +25,7 @@ def versions_answer(game_id, rows):
     return {"versions": rows, "deleting": deleting}
 
 
-def start(storage, game_id, chosen, confirm, done=None, *, clickhouse):
+def start(storage, game_id, chosen, confirm, done=None, *, clickhouse, finished=None):
     """Check the request and delete in a background thread; returns at once."""
     game = storage.get_game(game_id)
     if confirm != game["bundle_id"]:
@@ -46,8 +46,13 @@ def start(storage, game_id, chosen, confirm, done=None, *, clickhouse):
         except Exception:
             logger.exception("deleting versions of game %s failed", game_id)
         finally:
-            with _lock:
-                _running.pop(game_id, None)
+            try:
+                # Even a failed deletion may have changed one of the two tables.
+                if finished:
+                    finished()
+            finally:
+                with _lock:
+                    _running.pop(game_id, None)
 
     threading.Thread(target=run, name=f"delete-versions-{game_id}", daemon=True).start()
     return {"status": "deleting", "versions": chosen}

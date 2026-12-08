@@ -129,6 +129,7 @@ from .models import (
 )
 from .nutbot import NutBot
 from .nutbot_base import ToolError
+from .readcache import AdminRoute, ReadCache
 from .storage import Storage
 from .website import add_website
 from .website import overview as website_overview
@@ -219,17 +220,18 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         """A page's computation, called with the ClickHouse connection and storage first."""
         return lambda: compute(app.state.clickhouse, storage, *args, **kwargs)
 
-    def cached(game_id, kind, parts, compute):
-        """A dashboard read (ClickHouse answers each request; nothing is kept between them)."""
-        return compute()
-
     verifier = (
         AccessVerifier(settings.access_team_domain, settings.access_audience, access_keys)
         if settings.access_enabled
         else None
     )
     accounts = Accounts(storage, settings, verifier)
-    nutbot = NutBot(settings, storage, accounts)
+    read_cache = (
+        ReadCache(settings.read_cache_seconds, settings.read_cache_bytes) if admin else None
+    )
+    nutbot = NutBot(
+        settings, storage, accounts, invalidate_reads=read_cache.invalidate if admin else None
+    )
     mcp_keys = McpKeys(storage, accounts)
     mcp_server = McpServer(settings, accounts, nutbot, mcp_keys)
     export_slot = BoundedSemaphore(1)
@@ -323,6 +325,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     app.state.accounts = accounts
     app.state.nutbot = nutbot
     if admin:
+        app.state.read_cache = read_cache
         app.add_middleware(usage.UsageMiddleware, usage=storage.usage)
     app.add_middleware(BodyLimit, max_bytes=settings.max_body_bytes)
 
@@ -415,7 +418,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
         return app
 
-    admin_api = APIRouter(dependencies=[Depends(current)])
+    admin_api = APIRouter(dependencies=[Depends(current)], route_class=AdminRoute)
     add_website(app)
     # Compress answers and the website's files for browsers that accept it: JSON and scripts
     # shrink to a fifth or less. Streams (NutBot's answers, MCP events) go out as they are, so
@@ -724,15 +727,20 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             "workspaces": accounts.workspaces_for(principal),
         }
 
+    def game_list_scope(principal: Current, workspace: UUID | None = None):
+        workspace_id = accounts.pick_workspace(principal, str(workspace) if workspace else None)
+        return workspace_id, accounts.game_grants(principal, workspace_id)
+
+    GameListScope = Annotated[tuple[str, tuple[str, ...] | None], Depends(game_list_scope)]
+
     @admin_api.get("/v1/overview")
     def overview(
-        principal: Current,
-        workspace: UUID | None = None,
+        scope: GameListScope,
         totals: bool = True,
         tz_offset: Annotated[int, Query(ge=-840, le=840)] = 0,
     ):
-        workspace_id = accounts.pick_workspace(principal, str(workspace) if workspace else None)
-        visible = {game["id"] for game in accounts.games_in(principal, workspace_id)}
+        workspace_id, grants = scope
+        visible = {game["id"] for game in accounts.visible_games(workspace_id, grants)}
         usage.mark("raw" if totals and visible else "registry")
         result = website_overview(storage, visible, tz_offset, totals=totals, clickhouse=ch_reads())
         result["workspace"] = workspace_id
@@ -744,10 +752,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         return app.openapi()
 
     @admin_api.get("/v1/games")
-    def list_games(principal: Current, workspace: UUID | None = None):
+    def list_games(scope: GameListScope):
         usage.mark("registry")
-        workspace_id = accounts.pick_workspace(principal, str(workspace) if workspace else None)
-        return accounts.games_in(principal, workspace_id)
+        return accounts.visible_games(*scope)
 
     @admin_api.post("/v1/games", status_code=201)
     def register_game(game: GameCreate, response: Response, principal: Current):
@@ -811,20 +818,22 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     @admin_api.post("/v1/games/{game_id}/versions/delete", status_code=202)
     def delete_versions(game_id: UUID, body: DeleteVersions, principal: Manager):
+        game = str(game_id)
         listed = ", ".join(sorted(body.versions))
 
         def done(removed):
-            accounts.audit(principal, "events.deleted", str(game_id), f"{removed} · {listed}")
+            accounts.audit(principal, "events.deleted", game, f"{removed} · {listed}")
 
         result = cleanup.start(
             storage,
-            str(game_id),
+            game,
             body.versions,
             body.confirm,
             done,
             clickhouse=ch_reads(),
+            finished=lambda: read_cache.invalidate(game),
         )
-        accounts.audit(principal, "events.delete", str(game_id), listed)
+        accounts.audit(principal, "events.delete", game, listed)
         return result
 
     @admin_api.patch("/v1/games/{game_id}")
@@ -1064,7 +1073,6 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         no_install_record: bool = False,
         paid_installs: bool = False,
         player_group: Annotated[str, Query(max_length=8000)] = "",
-        request: Request = None,
     ):
         chosen = Filters(
             environments=env or [],
@@ -1093,20 +1101,24 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             except ToolError as error:
                 raise HTTPException(400, str(error)) from None
         if player_group:
-            # A Players-page group (player_chips.py): every condition must hold.
-            game_id = request.path_params.get("game_id") if request else None
             try:
-                found = on_ch(
-                    ch_players_chips.resolved,
-                    str(game_id),
-                    json.loads(player_group),
-                )()
-            except (ValueError, TypeError) as error:
+                chosen["player_group"] = json.loads(player_group) or []
+            except ValueError as error:
                 raise HTTPException(400, f"Group: {error}") from None
-            chosen["segments"] = [*chosen.get("segments", []), *found]
         return chosen
 
     Filtered = Annotated[dict, Depends(filters)]
+
+    def resolve_filters(game_id, chosen):
+        # Cost and churn player chips can read events too. Resolve them inside the shared read.
+        chips = chosen["player_group"]
+        if not chips:
+            return chosen
+        try:
+            found = on_ch(ch_players_chips.resolved, str(game_id), chips)()
+        except (ValueError, TypeError) as error:
+            raise HTTPException(400, f"Group: {error}") from None
+        return {**chosen, "player_group": [], "segments": [*chosen.get("segments", []), *found]}
 
     @admin_api.get("/v1/games/{game_id}/health")
     def game_health(
@@ -1119,6 +1131,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         end_date: Annotated[date | None, Query(ge=date(1970, 1, 1), le=date(9998, 12, 31))] = None,
         basis: Literal["server_ts", "client_ts"] = "server_ts",
     ):
+        chosen = resolve_filters(game_id, chosen)
         start, end = bounds(period, selected_date, end_date)
         return ch_health.health(ch_reads(), storage, str(game_id), start, end, basis, chosen)
 
@@ -1148,6 +1161,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         basis: Literal["server_ts", "client_ts"] = "server_ts",
         end_date: Annotated[date | None, Query(ge=date(1970, 1, 1), le=date(9998, 12, 31))] = None,
     ):
+        chosen = resolve_filters(game_id, chosen)
         bounds(period, selected_date, end_date)
         if not export_slot.acquire(blocking=False):
             raise HTTPException(429, "An export is already running", headers={"Retry-After": "10"})
@@ -1182,10 +1196,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     def insights_facets(
         game_id: UUID, start: DateParam, end: DateParam, tz_offset: TimezoneOffset = 0
     ):
-        days = day_range(start, end, tz_offset)
-
-        menus = on_ch(ch_facets.facets_with_builds, str(game_id), *days)
-        return cached(game_id, "facets", days, menus)
+        return on_ch(
+            ch_facets.facets_with_builds, str(game_id), *day_range(start, end, tz_offset)
+        )()
 
     @admin_api.get("/v1/games/{game_id}/insights/summary")
     def insights_summary(
@@ -1195,13 +1208,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         chosen: Filtered,
         tz_offset: TimezoneOffset = 0,
     ):
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
-        return cached(
-            game_id,
-            "summary",
-            (days, chosen, tz_offset),
-            on_ch(ch_summary.summary, str(game_id), *days, chosen, tz_offset),
-        )
+        return on_ch(ch_summary.summary, str(game_id), *days, chosen, tz_offset)()
 
     @admin_api.get("/v1/games/{game_id}/insights/sessions")
     def insights_sessions(
@@ -1211,13 +1220,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         chosen: Filtered,
         tz_offset: TimezoneOffset = 0,
     ):
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
-        return cached(
-            game_id,
-            "sessions",
-            (days, chosen, tz_offset),
-            on_ch(ch_sessions.report, str(game_id), *days, chosen, tz_offset),
-        )
+        return on_ch(ch_sessions.report, str(game_id), *days, chosen, tz_offset)()
 
     @admin_api.get("/v1/games/{game_id}/insights/retention")
     def insights_retention(
@@ -1227,13 +1232,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         chosen: Filtered,
         tz_offset: TimezoneOffset = 0,
     ):
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
-        return cached(
-            game_id,
-            "retention",
-            (days, chosen, tz_offset),
-            on_ch(ch_retention.retention, str(game_id), *days, chosen, tz_offset),
-        )
+        return on_ch(ch_retention.retention, str(game_id), *days, chosen, tz_offset)()
 
     # ─── Ads and Acquisition pages (ads.py, acquisition_report.py, costs.py) ───
     def _readable(compute):
@@ -1253,23 +1254,19 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         then_by: Annotated[str, Query(max_length=20)] = "",
         player: Annotated[str, Query(max_length=128)] = "",
     ):
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
-        return cached(
-            game_id,
-            "ad-revenue",
-            (days, chosen, group_by, then_by, player),
-            lambda: _readable(
-                on_ch(
-                    ch_ads.revenue,
-                    str(game_id),
-                    *days,
-                    chosen,
-                    group_by,
-                    40,
-                    then_by or None,
-                    player or None,
-                )
-            ),
+        return _readable(
+            on_ch(
+                ch_ads.revenue,
+                str(game_id),
+                *days,
+                chosen,
+                group_by,
+                40,
+                then_by or None,
+                player or None,
+            )
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/ads/states")
@@ -1281,13 +1278,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         tz_offset: TimezoneOffset = 0,
         player: Annotated[str, Query(max_length=128)] = "",
     ):
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
-        return cached(
-            game_id,
-            "ad-states",
-            (days, chosen, player),
-            on_ch(ch_ads.states, str(game_id), *days, chosen, player or None),
-        )
+        return on_ch(ch_ads.states, str(game_id), *days, chosen, player or None)()
 
     @admin_api.get("/v1/games/{game_id}/insights/ads/failures")
     def insights_ad_failures(
@@ -1298,13 +1291,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         tz_offset: TimezoneOffset = 0,
         player: Annotated[str, Query(max_length=128)] = "",
     ):
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
-        return cached(
-            game_id,
-            "ad-failures",
-            (days, chosen, player),
-            on_ch(ch_ads.failures, str(game_id), *days, chosen, player or None),
-        )
+        return on_ch(ch_ads.failures, str(game_id), *days, chosen, player or None)()
 
     @admin_api.get("/v1/games/{game_id}/insights/ads/failure")
     def insights_ad_failure(
@@ -1318,23 +1307,19 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         tz_offset: TimezoneOffset = 0,
         player: Annotated[str, Query(max_length=128)] = "",
     ):
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
-        return cached(
-            game_id,
-            "ad-failure",
-            (days, chosen, format, kind, reason, player),
-            lambda: _readable(
-                on_ch(
-                    ch_ads.failure,
-                    str(game_id),
-                    *days,
-                    chosen,
-                    format,
-                    kind,
-                    reason,
-                    player or None,
-                )
-            ),
+        return _readable(
+            on_ch(
+                ch_ads.failure,
+                str(game_id),
+                *days,
+                chosen,
+                format,
+                kind,
+                reason,
+                player or None,
+            )
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/ads/delivery")
@@ -1345,13 +1330,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         chosen: Filtered,
         tz_offset: TimezoneOffset = 0,
     ):
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
-        return cached(
-            game_id,
-            "ad-delivery",
-            (days, chosen),
-            on_ch(ch_ads.delivery, str(game_id), *days, chosen),
-        )
+        return on_ch(ch_ads.delivery, str(game_id), *days, chosen)()
 
     @admin_api.get("/v1/games/{game_id}/insights/ads/placements")
     def insights_ad_placements(
@@ -1361,14 +1342,10 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         chosen: Filtered,
         tz_offset: TimezoneOffset = 0,
     ):
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
 
-        return cached(
-            game_id,
-            "ad-placements",
-            (days, chosen),
-            on_ch(ch_ads.placements, str(game_id), *days, chosen),
-        )
+        return on_ch(ch_ads.placements, str(game_id), *days, chosen)()
 
     @admin_api.get("/v1/games/{game_id}/insights/ads/creatives")
     def insights_ad_creatives(
@@ -1378,13 +1355,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         chosen: Filtered,
         tz_offset: TimezoneOffset = 0,
     ):
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
-        return cached(
-            game_id,
-            "ad-creatives",
-            (days, chosen),
-            on_ch(ch_ads.creatives, str(game_id), *days, chosen, 40),
-        )
+        return on_ch(ch_ads.creatives, str(game_id), *days, chosen, 40)()
 
     @admin_api.get("/v1/games/{game_id}/events/live")
     def events_live(
@@ -1412,13 +1385,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         chosen: Filtered,
         tz_offset: TimezoneOffset = 0,
     ):
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
-        return cached(
-            game_id,
-            "performance",
-            (days, chosen),
-            on_ch(ch_performance.report, str(game_id), *days, chosen),
-        )
+        return on_ch(ch_performance.report, str(game_id), *days, chosen)()
 
     @admin_api.get("/v1/games/{game_id}/insights/churn-risk")
     def insights_churn_risk(
@@ -1427,12 +1396,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         limit: Annotated[int, Query(ge=1, le=churn_risk.MAX_LISTED)] = 100,
     ):
         """Players quiet longer than their own habit (churn_risk.py); as of the last data day."""
-        return cached(
-            game_id,
-            "churn-risk",
-            (state, limit),
-            on_ch(ch_churn.at_risk, str(game_id), state, limit),
-        )
+        return on_ch(ch_churn.at_risk, str(game_id), state, limit)()
 
     @admin_api.get("/v1/games/{game_id}/insights/churn-risk/export")
     def churn_risk_export(
@@ -1463,24 +1427,20 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         outcome: Literal["day_1", "day_3", "day_7", "pays"] = "day_7",
         window_days: Annotated[int, Query(ge=1, le=separators.MAX_WINDOW)] = 1,
     ):
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
         if outcome in ("day_1",) and window_days > 1 or outcome == "day_3" and window_days > 3:
             raise HTTPException(
                 400, f"To look at {window_days} days of play, ask about a later day."
             )
-        return cached(
-            game_id,
-            "separators",
-            (days, chosen, outcome, window_days),
-            on_ch(
-                ch_separators.analyse,
-                str(game_id),
-                *days,
-                chosen,
-                outcome,
-                window_days,
-            ),
-        )
+        return on_ch(
+            ch_separators.analyse,
+            str(game_id),
+            *days,
+            chosen,
+            outcome,
+            window_days,
+        )()
 
     @admin_api.get("/v1/games/{game_id}/insights/acquisition")
     def insights_acquisition(
@@ -1491,22 +1451,18 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         group_by: Annotated[str, Query(max_length=20)] = "campaign",
     ):
         # Install days are UTC days, like the cost service's rows.
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end)
-        return cached(
-            game_id,
-            "acquisition",
-            (days, chosen, group_by),
-            lambda: _readable(
-                on_ch(
-                    ch_acquisition.report,
-                    str(game_id),
-                    *days,
-                    chosen,
-                    start,
-                    end,
-                    group_by,
-                )
-            ),
+        return _readable(
+            on_ch(
+                ch_acquisition.report,
+                str(game_id),
+                *days,
+                chosen,
+                start,
+                end,
+                group_by,
+            )
         )
 
     @admin_api.get("/v1/games/{game_id}/insights/acquisition/cohorts")
@@ -1520,23 +1476,19 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     ):
         # cohort: a campaign name or "All paid"; cohort_source: its media source (or, with "All
         # paid", every campaign of that source).
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end)
-        return cached(
-            game_id,
-            "acquisition-cohorts",
-            (days, chosen, cohort, cohort_source),
-            lambda: _readable(
-                on_ch(
-                    ch_acquisition.cohorts,
-                    str(game_id),
-                    *days,
-                    chosen,
-                    start,
-                    end,
-                    cohort or None,
-                    cohort_source or None,
-                )
-            ),
+        return _readable(
+            on_ch(
+                ch_acquisition.cohorts,
+                str(game_id),
+                *days,
+                chosen,
+                start,
+                end,
+                cohort or None,
+                cohort_source or None,
+            )
         )
 
     @admin_api.get("/v1/games/{game_id}/cost-settings")
@@ -1570,13 +1522,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         chosen: Filtered,
         tz_offset: TimezoneOffset = 0,
     ):
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
-        return cached(
-            game_id,
-            "catalog",
-            (days, chosen),
-            on_ch(ch_catalog.catalog, str(game_id), *days, chosen),
-        )
+        return on_ch(ch_catalog.catalog, str(game_id), *days, chosen)()
 
     @admin_api.post("/v1/games/{game_id}/insights/funnel")
     def insights_funnel(game_id: UUID, query: FunnelQuery):
@@ -1587,12 +1535,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             str(game_id),
             body["filters"],
         )()
-        return cached(
-            game_id,
-            "funnel",
-            (days, body),
-            on_ch(ch_funnel.funnel, str(game_id), *days, body),
-        )
+        return on_ch(ch_funnel.funnel, str(game_id), *days, body)()
 
     @admin_api.post("/v1/games/{game_id}/insights/journeys")
     def insights_journeys(game_id: UUID, query: JourneyQuery):
@@ -1603,12 +1546,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             str(game_id),
             body["filters"],
         )()
-        return cached(
-            game_id,
-            "journeys",
-            (days, body),
-            on_ch(ch_journeys.journeys_page, str(game_id), *days, body),
-        )
+        return on_ch(ch_journeys.journeys_page, str(game_id), *days, body)()
 
     @admin_api.post("/v1/games/{game_id}/insights/journeys/players")
     def insights_journey_players(game_id: UUID, query: JourneyPlayersQuery):
@@ -1619,12 +1557,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             str(game_id),
             body["filters"],
         )()
-        return cached(
-            game_id,
-            "journey_players",
-            (days, body),
-            on_ch(ch_journeys.journey_players, str(game_id), *days, body),
-        )
+        return on_ch(ch_journeys.journey_players, str(game_id), *days, body)()
 
     @admin_api.get("/v1/games/{game_id}/insights/story")
     def insights_story(
@@ -1674,13 +1607,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         chosen: Filtered,
         tz_offset: TimezoneOffset = 0,
     ):
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
-        return cached(
-            game_id,
-            "events",
-            (days, chosen, tz_offset),
-            on_ch(ch_events.overview, str(game_id), *days, chosen, tz_offset),
-        )
+        return on_ch(ch_events.overview, str(game_id), *days, chosen, tz_offset)()
 
     @admin_api.post("/v1/games/{game_id}/insights/events/activity")
     def insights_event_activity(game_id: UUID, query: EventActivityQuery):
@@ -1707,24 +1636,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         chosen: Filtered,
         tz_offset: TimezoneOffset = 0,
     ):
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
-        return cached(
-            game_id,
-            "event_detail",
-            (name, days, chosen, tz_offset),
-            on_ch(ch_events.detail, str(game_id), name, *days, chosen, tz_offset),
-        )
+        return on_ch(ch_events.detail, str(game_id), name, *days, chosen, tz_offset)()
 
     @admin_api.post("/v1/games/{game_id}/insights/player-groups")
     def insights_player_groups(game_id: UUID, query: PlayerGroupsQuery):
         days = day_range(query.start, query.end, query.timezone_offset_minutes)
         body = query.model_dump(mode="json")
-        return cached(
-            game_id,
-            "player_groups",
-            (days, body),
-            on_ch(ch_player_groups.compare, str(game_id), *days, body),
-        )
+        return on_ch(ch_player_groups.compare, str(game_id), *days, body)()
 
     @admin_api.get("/v1/games/{game_id}/insights/levels")
     def insights_levels(
@@ -1736,6 +1656,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         exclude_returners: bool = False,
         tz_offset: TimezoneOffset = 0,
     ):
+        chosen = resolve_filters(game_id, chosen)
         return on_ch(
             ch_levels.level_progress,
             str(game_id),
@@ -1754,19 +1675,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         tz_offset: TimezoneOffset = 0,
         min_attempts: Annotated[int, Query(ge=1, le=100_000)] = level_difficulty.MIN_ATTEMPTS,
     ):
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
-        return cached(
-            game_id,
-            "level-difficulty",
-            (days, chosen, min_attempts),
-            on_ch(
-                ch_levels_difficulty.find,
-                str(game_id),
-                *days,
-                chosen,
-                min_attempts,
-            ),
-        )
+        return on_ch(
+            ch_levels_difficulty.find,
+            str(game_id),
+            *days,
+            chosen,
+            min_attempts,
+        )()
 
     @admin_api.get("/v1/games/{game_id}/insights/levels/features")
     def insights_level_features(
@@ -1778,6 +1695,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         exclude_returners: bool = False,
         tz_offset: TimezoneOffset = 0,
     ):
+        chosen = resolve_filters(game_id, chosen)
         return on_ch(
             ch_levels.level_features,
             str(game_id),
@@ -1820,6 +1738,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         limit: Annotated[int, Query(ge=1, le=2000)] = 50,
         tz_offset: TimezoneOffset = 0,
     ):
+        chosen = resolve_filters(game_id, chosen)
         return on_ch(
             ch_levels.level_players,
             str(game_id),
@@ -1850,6 +1769,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         rules: Annotated[str, Query(max_length=8000)] = "",
         tz_offset: TimezoneOffset = 0,
     ):
+        chosen = resolve_filters(game_id, chosen)
         try:
             parsed = PlayerRules.model_validate_json(rules) if rules else PlayerRules()
         except ValueError as error:
@@ -1869,15 +1789,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             "conditions": conditions,
             "metrics": metrics,
         }
-        return cached(
-            game_id,
-            "players",
-            (days, chosen, search, offset, sort, order, conditions, metrics),
-            lambda: _with_values(
-                game_id,
-                (on_ch(ch_players_list.players, **question))(),
-            ),
-        )
+        return _with_values(game_id, on_ch(ch_players_list.players, **question)())
 
     def _with_values(game_id, result):
         """Each listed player's campaign, ad revenue, cost and paid-back share (player_chips.py)."""
@@ -1892,12 +1804,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     @admin_api.get("/v1/games/{game_id}/insights/player-chip-options")
     def insights_player_chip_options(game_id: UUID):
-        return cached(
-            game_id,
-            "player-chip-options",
-            (),
-            on_ch(ch_players_chips.options, str(game_id)),
-        )
+        return on_ch(ch_players_chips.options, str(game_id))()
 
     @admin_api.get("/v1/games/{game_id}/insights/player-group-counts")
     def insights_player_group_counts(
@@ -1907,14 +1814,10 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         chosen: Filtered,
         tz_offset: TimezoneOffset = 0,
     ):
+        chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
         items = group_library.list_items(storage, str(game_id), ("players",))
-        return cached(
-            game_id,
-            "player-group-counts",
-            (days, chosen, items),
-            on_ch(ch_players_chips.counts, str(game_id), *days, chosen, items),
-        )
+        return on_ch(ch_players_chips.counts, str(game_id), *days, chosen, items)()
 
     @admin_api.get("/v1/games/{game_id}/insights/journey")
     def insights_journey(
@@ -2076,9 +1979,8 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     def audit_log(principal: TeamAdmin):
         return accounts.audit_log()
 
-    @admin_api.get("/v1/db-health")
-    def database_health(response: Response, principal: TeamAdmin):
-        response.headers["Cache-Control"] = "no-store"
+    @admin_api.get("/v1/db-health", dependencies=[Depends(team_admin)])
+    def database_health():
         return ch_health.describe(ch_reads(), storage)
 
     # The analytics worker serves every game and workspace: only global admins see or change it.
