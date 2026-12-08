@@ -17,7 +17,7 @@ from datetime import date, timedelta
 from functools import partial
 
 from ... import churn_risk
-from ..filters import IDENTIFIED, Binder, Scope, has, param, python_round
+from ..filters import Binder, Scope, has, param, python_round
 from . import rows
 from . import separators as ch_separators
 
@@ -36,9 +36,10 @@ def _day(column="events.client_time"):
     return f"toInt32(toDate32({column}))"
 
 
-def _players(b, game_id, as_of):
+def _players(b, game_id):
     """SQL: one row per identified player with a session start: pid, played (days), usual_gap,
-    away, ratio (rounded as the page shows it), last (day number) and state."""
+    away, ratio (rounded as the page shows it), last (day number) and state. Players with
+    no session starts still contribute to the game's selected and unfiltered last days."""
     scope = Scope(b, game_id, None, None, churn_risk.EXCLUDED)
     gaps = "arraySort(arrayPopFront(arrayDifference(days)))"
     middle = "intDiv(length(gaps), 2)"
@@ -48,20 +49,32 @@ def _players(b, game_id, as_of):
     )
     return f"""
         SELECT pid, played, usual_gap, away, ratio_raw,
-               {python_round("ratio_raw", 2)} AS ratio, last, {STATE} AS state
+               {python_round("ratio_raw", 2)} AS ratio, last, as_of, last_any, {STATE} AS state
         FROM (
             SELECT pid, length(days) AS played, {gaps} AS gaps,
                    if(played < {churn_risk.MIN_ACTIVE_DAYS}, 1., greatest(1., {median}))
                        AS usual_gap,
-                   days[played] AS last,
-                   greatest(0, {b.integer(as_of)} - last) AS away,
+                   days[played] AS last, as_of, last_any,
+                   greatest(0, ifNull(as_of, last) - last) AS away,
                    away / usual_gap AS ratio_raw
             FROM (
-                SELECT events.player AS pid, arraySort(groupUniqArray({_day()})) AS days
-                FROM {scope.from_sql}
-                WHERE {scope.where} AND events.name = {b.text(churn_risk.SESSION_EVENT)}
-                      AND {IDENTIFIED}
-                GROUP BY pid))"""
+                SELECT pid, days, max(latest) OVER () AS as_of,
+                       max(latest_any) OVER () AS last_any
+                FROM (
+                    SELECT player AS pid,
+                           arraySort(groupUniqArrayIf(day, selected AND player != ''
+                               AND name = {b.text(churn_risk.SESSION_EVENT)})) AS days,
+                           maxOrNullIf(day, selected) AS latest,
+                           max(day) AS latest_any
+                    FROM (
+                        SELECT events.player AS player, events.name AS name,
+                               {_day()} AS day, {scope.where} AS selected
+                        FROM {scope.from_sql} WHERE events.game_id = {b.game(game_id)}
+                    ) AS events
+                    GROUP BY pid
+                )
+            )
+        )"""
 
 
 def at_risk(clickhouse, storage, game_id, which="any", limit=100, everything=False):
@@ -69,43 +82,36 @@ def at_risk(clickhouse, storage, game_id, which="any", limit=100, everything=Fal
         raise ValueError(f"state is one of: {', '.join(churn_risk.CHOICES)}.")
     storage.get_game(game_id)
     b = Binder()
-    scope = Scope(b, game_id, None, None, churn_risk.EXCLUDED)
-    last, last_any = clickhouse.read(
-        f"""SELECT maxOrNullIf({_day()}, {scope.where}), maxOrNull({_day()})
-            FROM {scope.from_sql} WHERE events.game_id = {b.game(game_id)}""",
-        b.values,
-    ).result_rows[0]
-    as_of = None if last is None else (_EPOCH + timedelta(days=last)).isoformat()
     wanted = churn_risk.STATES if which == "any" else (which,)
     totals = dict.fromkeys(("players", "too_new", "steady", "slipping", "gone", "long_gone"), 0)
-    shown = []
-    if as_of is not None:
-        b = Binder()
-        cap = b.integer(churn_risk.listing_limit(limit, everything))
-        wanted_sql = b.texts(wanted)
-        counted, state_counts, highest = clickhouse.read(
-            f"""SELECT count(), sumMap([state], [toUInt64(1)]),
-                       groupArraySortedIf({cap})(
-                           (state != 'slipping', -toInt64(played), -ratio, pid,
-                            state, played, usual_gap, away, ratio, last),
-                           state IN {wanted_sql})
-                FROM ({_players(b, game_id, last)})""",
-            b.values,
-        ).result_rows[0]
-        totals.update(zip(*state_counts, strict=True))
-        totals["players"] = counted
-        shown = [
-            {
-                "player": pid,
-                "state": state,
-                "days_played": played,
-                "usual_gap": usual_gap,
-                "days_away": away,
-                "ratio": ratio,
-                "last_day": (_EPOCH + timedelta(days=activity_day)).isoformat(),
-            }
-            for _, _, _, pid, state, played, usual_gap, away, ratio, activity_day in highest
-        ]
+    cap = b.integer(churn_risk.listing_limit(limit, everything))
+    wanted_sql = b.texts(wanted)
+    last, last_any, counted, state_counts, highest = clickhouse.read(
+        f"""SELECT max(as_of), maxOrNull(last_any), countIf(played > 0),
+                   sumMapIf([state], [toUInt64(1)], played > 0),
+                   groupArraySortedIf({cap})(
+                       (state != 'slipping', -toInt64(played), -ratio, pid,
+                        state, played, usual_gap, away, ratio, last),
+                       played > 0 AND state IN {wanted_sql})
+            FROM ({_players(b, game_id)})""",
+        b.values,
+        spill_sort=True,
+    ).result_rows[0]
+    as_of = None if last is None else (_EPOCH + timedelta(days=last)).isoformat()
+    totals.update(zip(*state_counts, strict=True))
+    totals["players"] = counted
+    shown = [
+        {
+            "player": pid,
+            "state": state,
+            "days_played": played,
+            "usual_gap": usual_gap,
+            "days_away": away,
+            "ratio": ratio,
+            "last_day": (_EPOCH + timedelta(days=activity_day)).isoformat(),
+        }
+        for _, _, _, pid, state, played, usual_gap, away, ratio, activity_day in highest
+    ]
 
     def listing(cap):
         return shown[:cap], sum(totals[state] for state in wanted)
@@ -130,20 +136,14 @@ def members(clickhouse, storage, game_id, which="any"):
     if which not in churn_risk.CHOICES:
         raise ValueError(f"State is one of: {', '.join(churn_risk.CHOICES)}.")
     b = Binder()
-    scope = Scope(b, game_id, None, None, churn_risk.EXCLUDED)
-    (last,) = clickhouse.read(
-        f"SELECT maxOrNull({_day()}) FROM {scope.from_sql} WHERE {scope.where}", b.values
-    ).result_rows[0]
-    if last is None:
-        return []
-    b = Binder()
     wanted = churn_risk.STATES if which == "any" else (which,)
     return [
         row[0]
         for row in clickhouse.read(
-            f"SELECT pid FROM ({_players(b, game_id, last)}) WHERE state IN {b.texts(wanted)}"
+            f"SELECT pid FROM ({_players(b, game_id)}) WHERE state IN {b.texts(wanted)}"
             " ORDER BY pid",
             b.values,
+            spill_sort=True,
         ).result_rows
     ]
 
@@ -169,15 +169,16 @@ def _first_day_keys(clickhouse, game_id, ids, keys):
         (row["pid"], row["key"])
         for row in rows(
             clickhouse,
-            f"""SELECT DISTINCT events.player AS pid, {key} AS key
-                FROM events
-                INNER JOIN (SELECT events.player AS first_pid, min({_day()}) AS first_day
-                            FROM events WHERE events.game_id = {game}
-                                 AND events.player IN {players}
-                            GROUP BY first_pid) AS firsts
-                        ON firsts.first_pid = events.player
-                WHERE events.game_id = {game} AND events.player IN {players}
-                      AND {_day()} = firsts.first_day AND {key} IN {b.texts(keys)}""",
+            f"""SELECT pid, fact.1 AS key
+                FROM (
+                    SELECT events.player AS pid, min({_day()}) AS first_day,
+                           minMapIf([{key}], [{_day()}], {key} IN {b.texts(keys)}) AS kinds
+                    FROM events
+                    WHERE events.game_id = {game} AND events.player IN {players}
+                    GROUP BY pid
+                )
+                ARRAY JOIN arrayZip(kinds.1, kinds.2) AS fact
+                WHERE fact.2 = first_day""",
             b.values,
         )
     }

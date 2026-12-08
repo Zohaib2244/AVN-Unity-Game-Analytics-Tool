@@ -191,16 +191,23 @@ def _first(r):
                         min(events.client_time) AS t0 FROM {scope.from_sql} WHERE {scope.where}
                         AND events.player != '' AND events.name='first_open' GROUP BY pid
                         ORDER BY t0,pid LIMIT 200000"""
-    count = r.rows(f"SELECT count() AS n FROM ({cohort})")[0]["n"]
-    if not count:
-        return old._absent("first opens", "first_open (sent by the SDK)")
-    found = r.rows(f"""SELECT c.pid AS pid, maxOrNull({r.number("LEVEL_NUMBER", True)}) AS level,
-                       (toUnixTimestamp64Micro(min(events.client_time))
+    found = r.rows(f"""SELECT c.pid AS pid, countIf(finished) AS finishes,
+                       maxOrNullIf({r.number("LEVEL_NUMBER", True)}, finished) AS level,
+                       (toUnixTimestamp64Micro(minIf(events.client_time, finished))
                          - toUnixTimestamp64Micro(c.t0))/1e6 AS seconds
-                  FROM events JOIN ({cohort}) c ON events.player=c.pid AND events.session_id=c.sid
-                  WHERE events.game_id={b.game(r.game)} AND events.name='LEVEL_ANALYSIS'
-                    AND {param(b, "STATE")}='Completed' GROUP BY c.pid,c.t0""")
-    return old.first_session_answer(count, found)
+                  FROM events INNER JOIN ({cohort}) c ON events.player=c.pid
+                  WHERE events.game_id={b.game(r.game)} AND (events.name='first_open' OR
+                    (events.session_id=c.sid AND events.name='LEVEL_ANALYSIS'
+                     AND {param(b, "STATE")}='Completed' AS finished))
+                  GROUP BY c.pid,c.t0""")
+    if not found:
+        return old._absent("first opens", "first_open (sent by the SDK)")
+    completed = [
+        {"pid": row["pid"], "level": row["level"], "seconds": row["seconds"]}
+        for row in found
+        if row["finishes"]
+    ]
+    return old.first_session_answer(len(found), completed)
 
 
 def onboarding(clickhouse, storage, game_id, start, end, filters):

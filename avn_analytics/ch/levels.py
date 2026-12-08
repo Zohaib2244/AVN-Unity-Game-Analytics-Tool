@@ -287,102 +287,71 @@ def _typed(token):
 def attempts_sql(b, game_id, start, end, chosen, level=None):
     """SQL: one row per started attempt (level_attempts._build's `attempts` table)."""
     scope = Scope(b, game_id, start, end, chosen)
-    started = (
-        f"events.name = {b.text(LEVEL_EVENT)} AND {filters.has(b, 'STATE')}"
-        f" AND {filters.param(b, 'STATE')} = 'Started' AND {filters.has(b, 'ATTEMPT_ID')}"
+    level_name, ad_name = b.text(LEVEL_EVENT), b.text(AD_EVENT)
+    state, attempt = filters.param(b, "STATE"), filters.param(b, "ATTEMPT_ID")
+    began = (
+        f"is_level AND {filters.has(b, 'STATE')} AND state = 'Started' AND {scope.where}"
+        f" AND {filters.has(b, 'ATTEMPT_ID')}"
     )
-    level_test = ""
     if level is not None:
-        level_test = f" AND {_integer(b, 'LEVEL_NUMBER')} = {b.integer(level)}"
-    first = "(events.client_time)"
+        began += f" AND {_integer(b, 'LEVEL_NUMBER')} = {b.integer(level)}"
     picked = (
-        f"argMin(({filters.PLAYER}, {_integer(b, 'LEVEL_NUMBER')}, {_token(b, 'LEVEL_ID')},"
+        f"({filters.PLAYER}, {_integer(b, 'LEVEL_NUMBER')}, {_token(b, 'LEVEL_ID')},"
         f" {_integer(b, 'ATTEMPT')}, {_token(b, 'SOURCE')}, {_integer(b, 'MOVES_START')},"
-        f" {_flag(b, 'IS_BOSS_LEVEL')}, {_flag(b, 'IS_HARD_LEVEL')}), {first})"
-    )
-    attempt = filters.param(b, "ATTEMPT_ID")
-    since = b.time(start)
-    state = filters.param(b, "STATE")
-    results = (
-        f"events.name = {b.text(LEVEL_EVENT)} AND events.client_time >= {since}"
-        f" AND {state} IN ('Completed', 'Failed', 'Left', 'Choice')"
+        f" {_flag(b, 'IS_BOSS_LEVEL')}, {_flag(b, 'IS_HARD_LEVEL')})"
     )
 
     def best(column):
-        return (
-            f"coalesce(maxOrNullIf({column}, state = 'Completed'),"
-            f" maxOrNullIf({column}, state = 'Failed'))"
-        )
+        return f"coalesce(maxOrNullIf({column}, completed), maxOrNullIf({column}, failed))"
 
+    # The date and dashboard filters select starts. Later ends or ads belong to that same
+    # attempt even if they arrive outside the selection or have different envelope fields.
     return f"""
-        WITH started AS (
-            SELECT {attempt} AS attempt_id, min(events.client_time) AS started_at,
-                   {picked} AS row
+        SELECT * EXCEPT (row) FROM (
+        SELECT attempt_id, row.1 AS player, row.2 AS level_number,
+               nullIf(row.3, '') AS level_id, row.4 AS attempt, nullIf(row.5, '') AS entry,
+               row.6 AS moves_start, row.7 AS boss, row.8 AS hard,
+               multiIf(countIf(completed) > 0, 'Completed', countIf(failed) > 0, 'Failed',
+                       countIf(gone) > 0, 'Left', 'Open') AS result,
+               {best("raw_seconds")} AS seconds, {best("raw_moves_left")} AS moves_left,
+               {best("raw_revives")} AS revives, {best("raw_powerups")} AS powerups,
+               {best("raw_ads_reported")} AS ads_reported,
+               {best("raw_banner_impressions")} AS banner_impressions,
+               {best("raw_banner_revenue")} AS banner_revenue,
+               nullIf(argMaxIf(reason_token, {_sqlite_order("reason")},
+                               gone AND isNotNull(reason)), '') AS left_reason,
+               nullIf(argMaxIf(raw_recovered_token, {_sqlite_order("raw_recovered")},
+                               gone AND isNotNull(raw_recovered)), '') AS recovered,
+               if(countIf(choice) > 0,
+                  argMaxIf(ifNull(action_value, ''), (at, ifNull(action_value, '')), choice),
+                  NULL) AS action,
+               countIf(shown) AS ads,
+               minIf(at, began) AS started_at, argMinIf(start_row, at, began) AS row
+        FROM (
+            SELECT events.name = {level_name} AS is_level, {state} AS state,
+                   {attempt} AS attempt_id, events.client_time AS at, {began} AS began,
+                   {picked} AS start_row,
+                   is_level AND state = 'Completed' AS completed,
+                   is_level AND state = 'Failed' AS failed, is_level AND state = 'Left' AS gone,
+                   is_level AND state = 'Choice' AS choice,
+                   NOT is_level AND state = 'Show' AS shown,
+                   {filters.real(b, "SECONDS")} AS raw_seconds,
+                   {_integer(b, "MOVES_LEFT")} AS raw_moves_left,
+                   {_integer(b, "REVIVES")} AS raw_revives,
+                   {_integer(b, "POWERUPS_USED")} AS raw_powerups,
+                   {_integer(b, "ADS_SHOWN")} AS raw_ads_reported,
+                   {_integer(b, "BANNER_IMPRESSIONS")} AS raw_banner_impressions,
+                   {filters.real(b, "BANNER_REVENUE")} AS raw_banner_revenue,
+                   {_value(b, "ACTION")} AS action_value, {_value(b, "REASON")} AS reason,
+                   {_token(b, "REASON")} AS reason_token,
+                   {_value(b, "RECOVERED")} AS raw_recovered,
+                   {_token(b, "RECOVERED")} AS raw_recovered_token
             FROM {scope.from_sql}
-            WHERE {scope.where} AND {started}{level_test}
-            GROUP BY attempt_id
-        ),
-        outcome AS (
-            SELECT attempt_id,
-                   countIf(state = 'Completed') AS completed, countIf(state = 'Failed') AS failed,
-                   countIf(state = 'Left') AS gone,
-                   {best("seconds")} AS seconds, {best("moves_left")} AS moves_left,
-                   {best("revives")} AS revives, {best("powerups")} AS powerups,
-                   {best("ads_reported")} AS ads_reported,
-                   {best("banner_impressions")} AS banner_impressions,
-                   {best("banner_revenue")} AS banner_revenue,
-                   argMaxIf(reason_token, {_sqlite_order("reason")}, state = 'Left'
-                            AND isNotNull(reason)) AS left_reason,
-                   argMaxIf(recovered_token, {_sqlite_order("recovered")}, state = 'Left'
-                            AND isNotNull(recovered)) AS recovered,
-                   countIf(state = 'Choice') AS choices,
-                   argMaxIf(ifNull(action, ''), (at, ifNull(action, '')),
-                            state = 'Choice') AS action
-            FROM (
-                SELECT events.client_time AS at, {state} AS state,
-                       {filters.real(b, "SECONDS")} AS seconds,
-                       {_integer(b, "MOVES_LEFT")} AS moves_left,
-                       {_integer(b, "REVIVES")} AS revives,
-                       {_integer(b, "POWERUPS_USED")} AS powerups,
-                       {_integer(b, "ADS_SHOWN")} AS ads_reported,
-                       {_integer(b, "BANNER_IMPRESSIONS")} AS banner_impressions,
-                       {filters.real(b, "BANNER_REVENUE")} AS banner_revenue,
-                       {_value(b, "ACTION")} AS action, {_value(b, "REASON")} AS reason,
-                       {_token(b, "REASON")} AS reason_token,
-                       {_value(b, "RECOVERED")} AS recovered,
-                       {_token(b, "RECOVERED")} AS recovered_token,
-                       {attempt} AS attempt_id
-                FROM events
-                WHERE events.game_id = {b.game(game_id)} AND {results}
-                  AND {attempt} IN (SELECT attempt_id FROM started)
-            )
-            GROUP BY attempt_id
-        ),
-        ads AS (
-            SELECT {attempt} AS attempt_id, count() AS shown FROM events
-            WHERE events.game_id = {b.game(game_id)} AND events.name = {b.text(AD_EVENT)}
-              AND events.client_time >= {since} AND {state} = 'Show'
-              AND {attempt} IN (SELECT attempt_id FROM started)
-            GROUP BY attempt_id
+            WHERE events.game_id = {b.game(game_id)} AND events.client_time >= {b.time(start)}
+                  AND events.name IN ({level_name}, {ad_name})
+                  AND (began OR completed OR failed OR gone OR choice OR shown)
         )
-        SELECT started.attempt_id AS attempt_id, row.1 AS player, started_at,
-               row.2 AS level_number, nullIf(row.3, '') AS level_id, row.4 AS attempt,
-               nullIf(row.5, '') AS entry, row.6 AS moves_start, row.7 AS boss, row.8 AS hard,
-               multiIf(outcome.completed > 0, 'Completed', outcome.failed > 0, 'Failed',
-                       outcome.gone > 0, 'Left', 'Open') AS result,
-               outcome.seconds AS seconds, outcome.moves_left AS moves_left,
-               outcome.revives AS revives, outcome.powerups AS powerups,
-               outcome.ads_reported AS ads_reported,
-               outcome.banner_impressions AS banner_impressions,
-               outcome.banner_revenue AS banner_revenue,
-               nullIf(outcome.left_reason, '') AS left_reason,
-               nullIf(outcome.recovered, '') AS recovered,
-               if(outcome.choices > 0, outcome.action, NULL) AS action,
-               ifNull(ads.shown, 0) AS ads
-        FROM started
-        LEFT JOIN outcome ON outcome.attempt_id = started.attempt_id
-        LEFT JOIN ads ON ads.attempt_id = started.attempt_id
-        SETTINGS join_use_nulls = 1"""
+        GROUP BY attempt_id HAVING countIf(began) > 0)"""
 
 
 def _missing(clickhouse, game_id, start, end, chosen, level):

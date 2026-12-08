@@ -76,42 +76,51 @@ def report(
     state = param(b, "STATE")
     launch = f"events.name = {app} AND {state} = 'Launch'"
     problems = b.texts(stability.PROBLEM_REASONS)
-    # The range's launches and ad events (any state: every one makes its player "seen").
-    found = f"""
-        SELECT if({launch}, 'exit', 'ad') AS kind, events.player AS player,
-               {DIMENSIONS["country"]} AS country,
-               if({launch}, nullIf({param(b, "PREV_EXIT_REASON")}, ''), NULL) AS reason,
-               {state} AS state
-        FROM {scope.from_sql}
-        WHERE {scope.where} AND (({launch}) OR events.name = {ad})"""
-    seen = f"(SELECT player FROM ({found}) WHERE player != '')"
-    devices, models = latest_devices(b, game_id, seen), latest_models(b, game_id, seen)
-    joined = f"""
-        SELECT r.kind AS kind, r.player AS player, r.country AS country, r.reason AS reason,
-               r.state AS state, d.tier AS tier, d.ram_band AS ram_band, m.model AS model,
-               m.os_version AS os_version
-        FROM ({found}) AS r
-        LEFT JOIN ({devices}) AS d ON d.pid = r.player
-        LEFT JOIN ({models}) AS m ON m.pid = r.player"""
-    groups = ", ".join(f"({b.text(name)}, {value})" for name, value in GROUPS.items())
+    # Only the range's launches and ads count toward the report. Device/model records
+    # are lifetime facts and share the scan with those events.
+    active = f"({scope.where} AND (({launch}) OR events.name = {ad}))"
+    snapshot = (
+        f"events.name = {b.text(stability.DEVICE_EVENT)}"
+        f" AND if({has(b, 'STATE')}, {state}, 'Snapshot') = 'Snapshot' AND {IDENTIFIED}"
+    )
+    model_test = (
+        f"events.name = {b.text(stability.SESSION_EVENT)} AND {has(b, 'device_model')}"
+        f" AND {IDENTIFIED}"
+    )
+    groups = ", ".join(f"(event_kind, {b.text(name)}, {value})" for name, value in GROUPS.items())
     counted = rows(
         clickhouse,
-        f"""SELECT kind, kv.1 AS dimension, kv.2 AS value,
-                   uniqExactIf(player, player != '') AS players, count() AS events,
-                   countIf(isNotNull(reason)) AS known,
-                   countIf(reason IN {problems}) AS problems,
-                   count() AS asked, countIf(state = 'Failed') AS failed
-            FROM (SELECT kind, player, reason, state, [{groups}] AS pairs FROM ({joined})
-                  WHERE kind = 'exit' OR state IN ('Show', 'Failed'))
-            ARRAY JOIN pairs AS kv
-            GROUP BY kind, dimension, value
-            UNION ALL
-            SELECT 'everyone', '', '', uniqExact(player), countIf(kind = 'exit'),
-                   countIf(kind = 'exit' AND isNotNull(reason)),
-                   countIf(kind = 'exit' AND reason IN {problems}),
-                   countIf(kind = 'ad' AND state IN ('Show', 'Failed')),
-                   countIf(kind = 'ad' AND state = 'Failed')
-            FROM ({found})""",
+        f"""SELECT kv.1 AS kind, kv.2 AS dimension, kv.3 AS value,
+                   uniqExactIf(player, kind = 'everyone' OR player != '') AS players,
+                   countIf(event_kind = 'exit' OR kind != 'everyone') AS events,
+                   countIf(isNotNull(reason)) AS known, countIf(reason IN {problems}) AS problems,
+                   countIf(kind != 'everyone' OR (event_kind = 'ad'
+                           AND state IN ('Show', 'Failed'))) AS asked,
+                   countIf(state = 'Failed') AS failed
+            FROM (
+                SELECT player, event.1 AS event_kind, event.2 AS country, event.3 AS reason,
+                       event.4 AS state, device.1 AS tier, {_ram_band("device.2")} AS ram_band,
+                       mobile.1 AS model, mobile.2 AS os_version,
+                       arrayConcat([('everyone', '', '')],
+                           if(event_kind = 'exit' OR state IN ('Show', 'Failed'),
+                              [{groups}], [])) AS pairs
+                FROM (
+                    SELECT events.player AS player,
+                           groupArrayIf((if({launch}, 'exit', 'ad'),
+                               {DIMENSIONS["country"]},
+                               if({launch}, nullIf({param(b, "PREV_EXIT_REASON")}, ''), NULL),
+                               {state}), {active}) AS activity,
+                           argMaxIf((CAST(lower({_text(b, "TIER")}) AS Nullable(String)),
+                                     {real(b, "RAM_MB")}), {KEY}, {snapshot}) AS device,
+                           argMaxIf((CAST({param(b, "device_model")} AS Nullable(String)),
+                                     {_text(b, "os_version")}), {KEY}, {model_test}) AS mobile
+                    FROM {scope.from_sql}
+                    WHERE events.game_id = {b.game(game_id)}
+                      AND ({active} OR ({snapshot}) OR ({model_test}))
+                    GROUP BY player
+                ) ARRAY JOIN activity AS event
+            ) ARRAY JOIN pairs AS kv
+            GROUP BY kind, dimension, value""",
         b.values,
     )
     exits = {name: {} for name in GROUPS}
@@ -140,7 +149,7 @@ def report(
                 "asked": row["asked"],
                 "failed": row["failed"],
             }
-    if not everyone["launches"] and not everyone["ad_total"]:
+    if everyone is None or (not everyone["launches"] and not everyone["ad_total"]):
         return _absent(
             "app launches or ad events",
             "APP_ANALYSIS Launch (with PREV_EXIT_REASON) or AD_ANALYSIS",

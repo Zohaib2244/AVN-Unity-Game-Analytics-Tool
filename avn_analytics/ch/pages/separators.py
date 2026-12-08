@@ -18,25 +18,12 @@ of the set itself: two different sets could share both only by a hash collision.
 Read with FINAL: how many times a player sent an event is a count, which a duplicate changes.
 """
 
-from ... import separators
+from ... import separators, stability
 from ...stories import Labeler
-from ..filters import IDENTIFIED, SESSION, Binder, Scope, has, micros, param, timestamp_text
+from ..filters import SESSION, Binder, has, param, real
 from ..players import KEY, first_open_cohort_sql
 from . import exact, rows
-from .performance import latest_devices, latest_models
-
-# Later than any time the events can hold (DateTime64(6) ends in 2299): nothing is cut.
-NEVER = "toDateTime64('2299-12-31 00:00:00', 6, 'UTC')"
-CATEGORY_COLUMNS = {
-    "country": "c.country",
-    "platform": "c.platform",
-    "app_version": "c.app_version",
-    "tier": "d.tier",
-    "ram_band": "d.ram_band",
-    "model": "m.model",
-    "os_version": "m.os_version",
-    "media_source": "i.media_source",
-}
+from .performance import _ram_band, _text
 
 
 def _key(b):
@@ -45,117 +32,132 @@ def _key(b):
     return f"concat(events.name, if({state} = '', '', concat(' ', {state})))"
 
 
-def _players(b, game_id, start, end, filters, outcome, day, window_days):
-    """SQL WITH clause: `flags` has one row per cohort player (pid, h: their hash, eligible, met,
-    two: two sessions in their first days, and each category), `early` one row per cohort player
-    and kind of event of their first days (pid, key, n)."""
-    game = b.game(game_id)
-    over = max(day, window_days - 1)
-    # Even the latest cohort can have met the outcome only by this point. Keep earlier events
-    # for the first-day comparison, which includes play recorded before first_open.
-    last_event = timestamp_text(micros(end) + (over + 1) * 86_400_000_000)
-    history = Scope(b, game_id, end=last_event)
-    purchased = (
-        f"(events.name = {b.text(separators.IAP_EVENT)} AND {param(b, 'STATE')} = 'Purchased')"
-    )
+def _players(b, game_id, start, end, filters, outcome, day, window_days, last_day):
+    """One scan of each cohort player's history. Only events in the comparison window
+    accumulate an array. Outcome and device/attribution facts are scalar aggregates."""
+    cday = "c.cday"
+    when = "events.client_time"
+    event_day = f"toDate({when})"
+    state = param(b, "STATE")
+    early = f"{event_day} < addDays({cday}, {window_days})"
+    purchased = f"events.name = {b.text(separators.IAP_EVENT)} AND {state} = 'Purchased'"
     if outcome == "pays":
-        met = (
-            f"{purchased} AND toDate(events.client_time) <= addDays(c.cday, {separators.PAY_DAYS})"
-        )
-        cut = f"""
-            SELECT events.player AS buyer, min(events.client_time) AS bought
-            FROM events
-            WHERE {history.where} AND {purchased} AND events.player IN cohort_ids
-            GROUP BY buyer"""
+        purchase = f"minOrNullIf({when}, {purchased})"
+        met = f"ifNull(toDate(bought) <= addDays(cday, {separators.PAY_DAYS}), 0)"
+        before_buy = "arrayFilter(x -> isNull(bought) OR x.1 < bought, compared)"
     else:
-        met = f"toDate(events.client_time) = addDays(c.cday, {int(day)})"
-        cut = f"SELECT '' AS buyer, {NEVER} AS bought LIMIT 0"
-    early = (
-        f"toDate(events.client_time) < addDays(c.cday, {int(window_days)})"
-        " AND events.client_time < c.cut"
+        purchase = "NULL"
+        met = "returned"
+        before_buy = "compared"
+    snapshot = (
+        f"events.name = {b.text(stability.DEVICE_EVENT)}"
+        f" AND if({has(b, 'STATE')}, {state}, 'Snapshot') = 'Snapshot'"
     )
-    install = f"events.name = {b.text(separators.ATTRIBUTION)} AND {param(b, 'STATE')} = 'Install'"
-    media = f"if({has(b, 'MEDIA_SOURCE')}, {param(b, 'MEDIA_SOURCE')}, NULL)"
+    model = f"events.name = {b.text(stability.SESSION_EVENT)} AND {has(b, 'device_model')}"
+    install = f"events.name = {b.text(separators.ATTRIBUTION)} AND {state} = 'Install'"
+    skipped = b.texts(separators.skipped_names(outcome))
+    cohort = first_open_cohort_sql(b, game_id, start, end, filters)
+    latest = b(str(last_day), "Date")
+    return f"""
+        SELECT pid, cityHash64(pid) AS h, addDays(cday, {max(day, window_days - 1)}) < {latest}
+                   AS eligible,
+               {met} AS met,
+               length(arrayDistinct(arrayMap(x -> x.3, arrayFilter(x -> x.3 != '', early)))) >= 2
+                   AS two,
+               country, platform, app_version, device.1 AS tier,
+               {_ram_band("device.2")} AS ram_band, mobile.1 AS model, mobile.2 AS os_version,
+               media.1 AS media_source,
+               arrayReduce('sumMap', [keys], [arrayMap(x -> toUInt64(1), keys)]) AS counts
+        FROM (
+            SELECT *, {before_buy} AS early,
+                   arrayMap(x -> x.2, arrayFilter(x -> x.4, early)) AS keys
+            FROM (
+                SELECT c.pid AS pid, {cday} AS cday, c.country AS country, c.platform AS platform,
+                       c.app_version AS app_version,
+                       max({event_day} = addDays({cday}, {day})) AS returned,
+                       {purchase} AS bought,
+                       groupArrayIf(({when}, {_key(b)}, ifNull({SESSION}, ''),
+                                     events.name NOT IN {skipped}), {early}) AS compared,
+                       argMaxIf((CAST(lower({_text(b, "TIER")}) AS Nullable(String)),
+                                 {real(b, "RAM_MB")}), {KEY}, {snapshot}) AS device,
+                       argMaxIf((CAST({param(b, "device_model")} AS Nullable(String)),
+                                 {_text(b, "os_version")}), {KEY}, {model}) AS mobile,
+                       argMinIf(tuple({_text(b, "MEDIA_SOURCE")}), {KEY}, {install}) AS media
+                FROM events
+                INNER JOIN ({cohort} ORDER BY pid LIMIT {separators.MAX_PLAYERS}) AS c
+                    ON c.pid = events.player
+                WHERE events.game_id = {b.game(game_id)}
+                GROUP BY c.pid, c.cday, c.country, c.platform, c.app_version
+            )
+        )
+    """
+
+
+def _facts_sql(players):
     categories = ", ".join(
-        f"CAST({column} AS Nullable(String)) AS {name}" for name, column in CATEGORY_COLUMNS.items()
+        f"('{category}', ifNull(toString({category}), ''), toUInt64(1))"
+        for category in separators.CATEGORIES
     )
     return f"""
-        WITH cohort AS (
-                SELECT pid, cday, country, platform, app_version
-                FROM ({first_open_cohort_sql(b, game_id, start, end, filters)})
-                ORDER BY pid LIMIT {separators.MAX_PLAYERS}),
-             cohort_ids AS (SELECT pid FROM cohort),
-             cut_cohort AS (
-                SELECT cohort.pid AS pid, cohort.cday AS cday,
-                       if(bought_at.buyer != '', bought_at.bought, {NEVER}) AS cut
-                FROM cohort LEFT JOIN ({cut}) AS bought_at ON bought_at.buyer = cohort.pid),
-             per AS (
-                SELECT events.player AS pid, max({met}) AS met,
-                       uniqExactIf({SESSION}, {early} AND isNotNull({SESSION})) >= 2 AS two
-                FROM events INNER JOIN cut_cohort AS c ON c.pid = events.player
-                WHERE {history.where}
-                GROUP BY pid),
-             early AS (
-                SELECT events.player AS pid, {_key(b)} AS key, count() AS n
-                FROM events INNER JOIN cut_cohort AS c ON c.pid = events.player
-                WHERE {history.where} AND {early}
-                      AND events.name NOT IN {b.texts(separators.skipped_names(outcome))}
-                GROUP BY pid, key),
-             flags AS (
-                SELECT c.pid AS pid, cityHash64(c.pid) AS h,
-                       addDays(c.cday, {int(over)}) < (
-                           SELECT max(toDate(events.client_time)) FROM events
-                           WHERE events.game_id = {game}) AS eligible,
-                       p.met AS met, p.two AS two,
-                       c.country AS country, c.platform AS platform, c.app_version AS app_version
-                FROM cohort AS c LEFT JOIN per AS p ON p.pid = c.pid),
-             categorized AS (
-                SELECT c.pid AS pid, c.h AS h, c.eligible AS eligible, c.met AS met, {categories}
-                FROM flags AS c
-                LEFT JOIN ({latest_devices(b, game_id, "cohort_ids")}) AS d ON d.pid = c.pid
-                LEFT JOIN ({latest_models(b, game_id, "cohort_ids")}) AS m ON m.pid = c.pid
-                LEFT JOIN (SELECT events.player AS pid, argMin(tuple({media}), {KEY}).1
-                                  AS media_source
-                           FROM events
-                           WHERE events.game_id = {game} AND {install} AND {IDENTIFIED}
-                                 AND events.player IN cohort_ids
-                           GROUP BY pid) AS i ON i.pid = c.pid)"""
+        SELECT kind, key, players, eligible_players, reached, signature, usual,
+               length(repeat) AS repeat_players, arrayCount(x -> x.2, repeat) AS repeat_reached,
+               arrayReduce('groupBitXor', arrayMap(x -> x.3, repeat)) AS repeat_signature
+        FROM (
+            SELECT *, greatest(2, arraySort(arrayMap(x -> x.1, each))
+                                  [intDiv(players, 2) + 1]) AS usual,
+                   arrayFilter(x -> x.1 >= usual, each) AS repeat
+            FROM (
+                SELECT fact.1 AS kind, fact.2 AS key, count() AS players,
+                       countIf(eligible) AS eligible_players, countIf(eligible AND met) AS reached,
+                       groupBitXorIf(h, eligible) AS signature,
+                       groupArrayIf((fact.3, met, h), kind = 'event') AS each
+                FROM ({players})
+                ARRAY JOIN arrayConcat(
+                    [('_total', '', toUInt64(1))],
+                    if(eligible, arrayConcat(
+                        if(two, [('_sessions', '', toUInt64(1))], []),
+                        arrayFilter(x -> x.2 NOT IN ('', 'unknown'), [{categories}]),
+                        arrayMap((key, n) -> ('event', key, n), counts.1, counts.2)), [])
+                ) AS fact
+                GROUP BY kind, key
+                QUALIFY kind != 'event' OR
+                    row_number() OVER (PARTITION BY kind ORDER BY players DESC, key)
+                        <= {separators.MAX_KEYS}
+            )
+        )
+        ORDER BY players DESC, key
+    """
 
 
 def analyse(clickhouse, storage, game_id, start, end, filters, outcome="day_7", window_days=1):
     label, day, window_days = separators.checked(outcome, window_days)
     storage.get_game(game_id)
-    clickhouse = exact(clickhouse)
+    b = Binder()
+    game = b.game(game_id)
     if outcome == "pays":
-        b = Binder()
         (sends,) = clickhouse.read(
             f"""SELECT count() > 0 FROM (SELECT 1 FROM events
-                WHERE events.game_id = {b.game(game_id)}
-                      AND events.name = {b.text(separators.IAP_EVENT)}
+                WHERE events.game_id = {game} AND events.name = {b.text(separators.IAP_EVENT)}
                       AND {param(b, "STATE")} = 'Purchased' LIMIT 1)""",
             b.values,
         ).result_rows[0]
         if not sends:
             return dict(separators.NO_PURCHASES)
 
-    b = Binder()
-    players = _players(b, game_id, start, end, filters, outcome, day, window_days)
-    (totals,) = rows(
-        clickhouse,
-        f"""{players}
-            SELECT count() AS cohort, countIf(eligible) AS counted,
-                   countIf(eligible AND met) AS reached, groupBitXorIf(h, eligible) AS everyone,
-                   countIf(eligible AND two) AS two_players,
-                   countIf(eligible AND two AND met) AS two_reached,
-                   groupBitXorIf(h, eligible AND two) AS two_signature
-            FROM flags""",
+    last = clickhouse.read(
+        f"SELECT event_date FROM events WHERE game_id = {game} ORDER BY event_date DESC LIMIT 1",
         b.values,
-    )
-    if not totals["cohort"]:
+    ).result_rows
+    if not last:
         return dict(separators.NO_COHORT)
-    eligible, met = totals["counted"], totals["reached"]
-    refused = separators.too_few(eligible, met, label)
-    if refused:
+    b = Binder()
+    players = _players(b, game_id, start, end, filters, outcome, day, window_days, last[0][0])
+    found = rows(exact(clickhouse), _facts_sql(players), b.values, spill_sort=True)
+    totals = next((row for row in found if row["kind"] == "_total"), None)
+    if totals is None:
+        return dict(separators.NO_COHORT)
+    eligible, met = totals["eligible_players"], totals["reached"]
+    if refused := separators.too_few(eligible, met, label):
         return refused
 
     def counted(feature, players, reached, signature):
@@ -163,28 +165,9 @@ def analyse(clickhouse, storage, game_id, start, end, filters, outcome="day_7", 
 
     labeler = Labeler(storage.get_dictionary(game_id))
     features = []
-    for row in rows(
-        clickhouse,
-        f"""{players}
-            SELECT key, players, reached, signature, usual,
-                   length(repeat) AS repeat_players, arrayCount(x -> x.2, repeat) AS repeat_reached,
-                   arrayReduce('groupBitXor', arrayMap(x -> x.3, repeat)) AS repeat_signature
-            FROM (SELECT key, players, reached, signature, usual,
-                         arrayFilter(x -> x.1 >= usual, each) AS repeat
-                  FROM (SELECT key, players, reached, signature, each,
-                               greatest(2, arraySort(arrayMap(x -> x.1, each))
-                                               [intDiv(players, 2) + 1]) AS usual
-                        FROM (SELECT e.key AS key, count() AS players,
-                                     countIf(f.met) AS reached, groupBitXor(f.h) AS signature,
-                                     groupArray((e.n, f.met, f.h)) AS each
-                              FROM early AS e INNER JOIN flags AS f ON f.pid = e.pid
-                              WHERE f.eligible
-                              GROUP BY key
-                              ORDER BY players DESC, key
-                              LIMIT {separators.MAX_KEYS})))
-            ORDER BY players DESC, key""",
-        b.values,
-    ):
+    for row in found:
+        if row["kind"] != "event":
+            continue
         feature = separators.event_feature(labeler, row["key"], window_days)
         features.append(counted(feature, row["players"], row["reached"], row["signature"]))
         if row["repeat_players"] and row["repeat_players"] != row["players"]:
@@ -197,32 +180,21 @@ def analyse(clickhouse, storage, game_id, start, end, filters, outcome="day_7", 
                     row["repeat_signature"],
                 )
             )
+    two = next((row for row in found if row["kind"] == "_sessions"), None)
     features.append(
         counted(
             separators.sessions_feature(window_days),
-            totals["two_players"],
-            totals["two_reached"],
-            totals["two_signature"],
+            two["players"] if two else 0,
+            two["reached"] if two else 0,
+            two["signature"] if two else 0,
         )
     )
-    pairs = ", ".join(f"('{name}', {name})" for name in CATEGORY_COLUMNS)
-    found = rows(
-        clickhouse,
-        f"""{players}
-            SELECT pair.1 AS category, assumeNotNull(pair.2) AS value, count() AS players,
-                   countIf(met) AS reached, groupBitXor(h) AS signature
-            FROM categorized ARRAY JOIN [{pairs}] AS pair
-            WHERE eligible AND isNotNull(pair.2) AND pair.2 NOT IN ('', 'unknown')
-            GROUP BY category, value
-            ORDER BY category, value""",
-        b.values,
-    )
     for name in separators.CATEGORIES:
-        for row in found:
-            if row["category"] == name:
-                feature = separators.category_feature(name, row["value"])
+        for row in sorted(found, key=lambda row: row["key"]):
+            if row["kind"] == name:
+                feature = separators.category_feature(name, row["key"])
                 features.append(counted(feature, row["players"], row["reached"], row["signature"]))
-    everyone = totals["everyone"]
+    everyone = totals["signature"]
     ranked = separators.ranked(
         features,
         met,

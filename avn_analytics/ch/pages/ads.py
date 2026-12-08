@@ -580,55 +580,73 @@ def impact(clickhouse, storage, game_id, start, end, filters):
     def read(query):
         return rows(clickhouse, query, b.values)
 
-    n = read(f"SELECT count() AS n FROM ({table})")[0]["n"]
-    if not n:
+    counted = read(
+        f"""SELECT kv.1 AS kind, kv.2 AS value, kv.3 AS reason, count() AS n,
+                   countIf(state = 'Launch') AS launches,
+                   countIf(on_return AND isNotNull(away)) AS returns,
+                   quantileExactInclusiveOrNullIf(0.5)(away, on_return) AS median,
+                   quantileExactOrNullIf(0.9)(away, on_return) AS p90
+            FROM (
+                SELECT *, arrayConcat(
+                    [('all', '', '')],
+                    if(state = 'Background', [('background', ifNull(cause, 'unspecified'), '')],
+                       []),
+                    if(state = 'Launch' AND exit_ad NOT IN ('None', ''),
+                       [('on_ad', ifNull(exit_ad, ''), ifNull(reason, 'unknown'))], [])
+                ) AS kinds, state = 'Foreground' AND cause = 'Ad' AS on_return
+                FROM ({table})
+            ) ARRAY JOIN kinds AS kv GROUP BY kind, value, reason"""
+    )
+    totals = next((row for row in counted if row["kind"] == "all"), None)
+    if totals is None:
         leaving = old._absent("app events", "APP_ANALYSIS")
     else:
-        backgrounds = read(f"""SELECT ifNull(cause,'unspecified') AS cause,count() AS events
-                             FROM ({table}) WHERE state='Background' GROUP BY cause
-                             ORDER BY events DESC,cause""")
-        stats = read(f"""SELECT count(away) AS n,
-                    quantileExactInclusiveOrNull(0.5)(away) AS median,
-                    quantileExactOrNull(0.9)(away) AS p90
-                    FROM ({table}) WHERE state='Foreground' AND cause='Ad' """)[0]
-        launches = read(f"SELECT count() AS n FROM ({table}) WHERE state='Launch'")[0]["n"]
-        on_ad = read(f"""SELECT exit_ad AS format,ifNull(reason,'unknown') AS reason,count()
-                AS launches
-                          FROM ({table}) WHERE state='Launch' AND exit_ad NOT IN ('None','')
-                          GROUP BY format,reason ORDER BY launches DESC,reason,format""")
+        backgrounds = sorted(
+            (
+                {"cause": row["value"], "events": row["n"]}
+                for row in counted
+                if row["kind"] == "background"
+            ),
+            key=lambda row: (-row["events"], row["cause"]),
+        )
+        on_ad = sorted(
+            (
+                {"format": row["value"], "reason": row["reason"], "launches": row["n"]}
+                for row in counted
+                if row["kind"] == "on_ad"
+            ),
+            key=lambda row: (-row["launches"], row["reason"], row["format"]),
+        )
         leaving = old.leaving_answer(
             backgrounds,
             [],
-            launches,
+            totals["launches"],
             on_ad,
             sum(v["events"] for v in backgrounds),
             {
-                "events": stats["n"],
-                "median_away_seconds": round(stats["median"], 1) if stats["n"] else None,
-                "p90_away_seconds": round(stats["p90"], 1) if stats["n"] else None,
+                "events": totals["returns"],
+                "median_away_seconds": round(totals["median"], 1) if totals["returns"] else None,
+                "p90_away_seconds": round(totals["p90"], 1) if totals["returns"] else None,
             },
         )
     first_opens = first_open_cohort_sql(b, game_id, start, end, filters)
     cohort_sql = f"""SELECT pid,cday,first_time FROM ({first_opens})
                      ORDER BY first_time,pid LIMIT {old.MAX_IMPACT_PLAYERS}"""
-    cohort = read(f"SELECT pid,toString(cday) AS cday FROM ({cohort_sql})")
-    if not cohort:
+    history = read(f"""SELECT c.pid AS pid, toString(c.cday) AS cday,
+                groupUniqArray(toString(toDate(events.client_time))) AS days,
+                uniqExactIf(if({has(b, "AD_ID")},{param(b, "AD_ID")},NULL),
+                    events.name='AD_ANALYSIS' AND {param(b, "STATE")}='Show'
+                    AND toDate(events.client_time)=c.cday) AS ads
+                FROM events INNER JOIN ({cohort_sql}) c ON events.player=c.pid
+                WHERE events.game_id={b.game(game_id)}
+                GROUP BY c.pid,c.cday,c.first_time ORDER BY c.first_time,c.pid""")
+    if not history:
         retention = old._absent("first opens", "first_open (sent by the SDK)")
     else:
-        history = read(f"""SELECT events.player AS pid,
-                    groupUniqArray(toString(toDate(events.client_time))) AS days,
-                    uniqExactIf(if({has(b, "AD_ID")},{param(b, "AD_ID")},NULL),
-                        events.name='AD_ANALYSIS' AND {param(b, "STATE")}='Show'
-                        AND toDate(events.client_time)=c.cday) AS ads
-                    FROM events JOIN ({cohort_sql}) c ON events.player=c.pid
-                    WHERE events.game_id={b.game(game_id)} GROUP BY pid""")
-        days = {v["pid"]: set(v["days"]) for v in history}
-        shown = {v["pid"]: v["ads"] for v in history}
+        days = {v["pid"]: set(v.pop("days")) for v in history}
         last = read(
-            f"SELECT toString(toDate(max(client_time))) AS day "
-            f"FROM events WHERE game_id={b.game(game_id)}"
+            f"SELECT toString(event_date) AS day FROM events WHERE game_id={b.game(game_id)} "
+            "ORDER BY event_date DESC LIMIT 1"
         )[0]["day"]
-        for item in cohort:
-            item["ads"] = shown.get(item["pid"], 0)
-        retention = old.impact_retention_answer(cohort, days, last)
+        retention = old.impact_retention_answer(history, days, last)
     return old.impact_answer(leaving, retention)
