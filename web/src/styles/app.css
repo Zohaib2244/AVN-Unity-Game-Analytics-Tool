@@ -875,6 +875,8 @@ tr:hover .heat-n.on-hover, tr:focus-within .heat-n.on-hover { opacity: 1; }
 /* The table: the level sits next to its numbers, rows are compact, and the level number is the link. */
 .levels-grid > thead th:first-child, .levels-grid > tbody > tr > td:first-child { width: 1%; padding-right: 28px; }
 .levels-grid > tbody > tr > td { padding-block: 5px; }
+.levels-panel { overflow-anchor: none; }
+:is(.levels-grid, .comparison-table) > tbody > tr > td.level-space { padding: 0; border: 0; }
 .level-open { font-family: var(--font-mono); font-weight: 700; color: var(--text); text-decoration: none; }
 tr:hover > td > .level-open { color: var(--accent-text, var(--accent)); text-decoration: underline; text-underline-offset: 3px; }
 .level-restarts { display: inline-flex; align-items: center; gap: 3px; margin-right: 10px; color: var(--dim); font-size: 11px; }

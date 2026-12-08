@@ -1,12 +1,14 @@
 // The level table's answer strip (LevelAnswer) and its "Chart" dialog: the four levels worth a look (a click scrolls to that level's row)
 // and players remaining by level. Kept out of the page because it is read now and then, not every visit.
 import type { ReactElement } from 'react';
+import type { UseQueryResult } from '@tanstack/react-query';
 import { motion } from 'motion/react';
 import { DialogShell } from '@avn/ui';
 import { Ico, type IcoName } from '@/components/icons';
+import { QueryRegion, Skeleton } from '@/components/feedback';
 import { duration, number, shareText } from '@/lib/format';
 import { rise } from '@/lib/motion';
-import type { LevelOutlier, LevelRow } from '@/lib/types';
+import type { LevelChart, LevelHighlights, LevelOutlier, LevelOverview } from '@/lib/types';
 import { LevelViz } from './LevelViz';
 import { heatOf } from './levelDisplay';
 import { levelHighlights } from './levelMath';
@@ -15,10 +17,10 @@ import { levelHighlights } from './levelMath';
  * The chips above the level table: the level that loses the most players and the other levels worth a look.
  * Each one scrolls to its row.
  */
-export function LevelAnswer({ levels, minimum, outliers = [], onJump }: { levels: LevelRow[]; minimum: number; excludeReturners: boolean; outliers?: LevelOutlier[]; onJump: (level: number) => void }): ReactElement {
-  const { largestDrop, failQuit, hardest, slowest } = levelHighlights(levels);
+export function LevelAnswer({ levels, highlights = levelHighlights(levels), minimum, outliers = [], onJump }: { levels: LevelOverview[]; highlights?: LevelHighlights; minimum: number; excludeReturners: boolean; outliers?: LevelOutlier[]; onJump: (level: number) => void }): ReactElement {
+  const { largestDrop, failQuit, hardest, slowest } = highlights;
   const drop = largestDrop?.transition;
-  const others: Array<{ key: string; label: string; row: LevelRow | undefined; value: string }> = [
+  const others = [
     // The owner prefers the chips to a sentence: the biggest drop is the first chip.
     { key: 'drop', label: 'Biggest drop', row: drop ? largestDrop : undefined, value: drop ? shareText(drop.total_drop, drop.drop_percent ?? 0) : '' },
     { key: 'quit', label: 'Most quit after failing', row: failQuit, value: failQuit?.transition?.fail_drop_percent == null ? '' : shareText(failQuit.transition.failed_left, failQuit.transition.fail_drop_percent) },
@@ -41,12 +43,14 @@ export function LevelAnswer({ levels, minimum, outliers = [], onJump }: { levels
   );
 }
 
-type Spot = { key: string; icon: IcoName; label: string; row: LevelRow | undefined; value: string; hot: boolean };
+type Spot = { key: string; icon: IcoName; label: string; row: LevelOverview | undefined; value: string; hot: boolean };
 
-export function LevelSummary({ open, onClose, levels, minimum, dropFlag, quitFlag, firstSession, excludeReturners, onJump, onOpen }: {
-  open: boolean; onClose: () => void; levels: LevelRow[]; minimum: number; dropFlag: number; quitFlag: number; firstSession: boolean; excludeReturners: boolean;
+export function LevelSummary({ open, onClose, query, path, minimum, dropFlag, quitFlag, firstSession, excludeReturners, onJump, onOpen }: {
+  open: boolean; onClose: () => void; query: UseQueryResult<LevelChart>; path: string;
+  minimum: number; dropFlag: number; quitFlag: number; firstSession: boolean; excludeReturners: boolean;
   onJump: (level: number) => void; onOpen: (level: number) => void;
 }): ReactElement {
+  const levels = query.data?.levels ?? [];
   const { largestDrop, failQuit, hardest, slowest } = levelHighlights(levels);
   const drop = largestDrop?.transition?.drop_percent ?? null; const quit = failQuit?.transition?.fail_drop_percent ?? null;
   const spots: Spot[] = [
@@ -59,6 +63,8 @@ export function LevelSummary({ open, onClose, levels, minimum, dropFlag, quitFla
   const go = (level: number) => { onClose(); onJump(level); };
   return (
     <DialogShell open={open} onOpenChange={(next) => { if (!next) onClose(); }} title="Players remaining by level">
+      <QueryRegion query={query} path={path} skeleton={<Skeleton kind="chart" />}>
+      {() => (
       <div className="levels-summary">
         <p className="summary-range">{first && last ? `${number(levels.length)} levels · ${first.level} to ${last.level}${firstSession ? ' · new players, first session' : ''}${excludeReturners ? ' · players with no return observed' : ''}` : 'No levels yet'}</p>
         <div className="summary-spots">
@@ -72,6 +78,8 @@ export function LevelSummary({ open, onClose, levels, minimum, dropFlag, quitFla
         <LevelViz levels={levels} dropFlag={dropFlag} onOpen={(level) => { onClose(); onOpen(level); }} />
         <p className="foot-note"><Ico name="flag" size={12} /> Amber dots are levels over your {dropFlag}% drop flag · click a card to find its row, a point to open the level.</p>
       </div>
+      )}
+      </QueryRegion>
     </DialogShell>
   );
 }

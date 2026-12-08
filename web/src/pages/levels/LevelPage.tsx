@@ -41,11 +41,9 @@ export function LevelPage({ game, filters, scope, excludeReturners, level, query
             </section>
           );
         }
-        const numbers = data.levels.map((item) => item.level).sort((a, b) => a - b);
-        const at = numbers.indexOf(level);
-        const before = numbers[at - 1]; const after = numbers[at + 1];
+        const before = data.neighbors?.previous; const after = data.neighbors?.next;
         const drop = row.transition;
-        const step = (target: number | undefined, label: string) => (target == null ? null : <Link to={list} search={{ level: String(target) }} className="button small-button">{label}</Link>);
+        const step = (target: number | null | undefined, label: string) => (target == null ? null : <Link to={list} search={{ level: String(target) }} className="button small-button">{label}</Link>);
         return (
           <section className="panel level-page">
             <div className="panel-header">

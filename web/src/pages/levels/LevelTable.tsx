@@ -1,10 +1,11 @@
 // "Level flow": one toolbar (jump to a level, the flags, sort, Display, Chart), a plain-words answer naming the
 // levels worth a look, the table of every level (a step of rows at a time, “Load more” adds the next). Chart opens players remaining by level.
 // A row or a level opens that level's page. Drops and quits are drawn against per-game flag thresholds.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactElement } from 'react';
-import type { UseQueryResult } from '@tanstack/react-query';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactElement } from 'react';
+import { useQueries, type UseQueryResult } from '@tanstack/react-query';
+import { defaultRangeExtractor, useVirtualizer, useWindowVirtualizer, type Range } from '@tanstack/react-virtual';
 import { Link } from '@tanstack/react-router';
-import { prefetch, useRead } from '@/api';
+import { freshnessMs, prefetch, readFn, readKey, useRead } from '@/api';
 import { AnimatePresence, motion } from 'motion/react';
 import { Empty, QueryRegion, Skeleton, useNotify } from '@/components/feedback';
 import { Ico, type IcoName } from '@/components/icons';
@@ -13,9 +14,9 @@ import { duration, number, plural } from '@/lib/format';
 import { useStored } from '@/lib/store';
 import { POP } from '@/lib/motion';
 import { gamePath } from '@/lib/games';
-import type { Game, LevelDifficulty, LevelRow, LevelsResult } from '@/lib/types';
-import { clampPage, levelDrillGroup, loadMoreLabel, pageSizeOf, shownRows, sortLevels, type LevelNavigation, type LevelPageSize, type LevelScope, type LevelSort } from './levelMath';
-import { difficultyPath, drillPagePath } from './levelPaths';
+import type { Game, LevelChart, LevelDifficulty, LevelRow, LevelsResult } from '@/lib/types';
+import { clampPage, fetchSizeOf, levelDrillGroup, levelPageOffsets, loadMoreLabel, pageSizeOf, shownRows, type LevelNavigation, type LevelPageSize, type LevelScope, type LevelSort } from './levelMath';
+import { difficultyPath, drillPagePath, levelChartPath, levelPositionPath, levelRowsPath } from './levelPaths';
 import { HeatValue } from './LevelHeat';
 import { LevelDisplayMenu } from './LevelDisplayMenu';
 import { LevelAnswer, LevelSummary } from './LevelSummary';
@@ -60,13 +61,16 @@ type Props = {
   onNav: (patch: Partial<LevelNavigation>) => void;
   query: UseQueryResult<LevelsResult>;
   path: string;
+  base: string;
   /** A jump requested from elsewhere (Compare releases): the table scrolls to and highlights that level. */
   jump: { level: number } | null;
   onJumped: () => void;
   onOpen: (level: number) => void;
 };
 
-export function LevelTable({ game, filters, scope, nav, onNav, query, path, jump, onJumped, onOpen }: Props): ReactElement {
+const ROW_HEIGHT = 34;
+
+export function LevelTable({ game, filters, scope, nav, onNav, query, path, base, jump, onJumped, onOpen }: Props): ReactElement {
   // Levels far harder than their neighbours: one more chip in the answer strip; nothing shown while it loads or fails.
   // The finder counts every player, so it is only asked (and shown) when the table does too.
   const everyone = scope !== 'first_session' && !nav.excludeReturners;
@@ -76,40 +80,112 @@ export function LevelTable({ game, filters, scope, nav, onNav, query, path, jump
   // loaded, then the same scroll position once they are there.
   const [spot] = useState(() => returnSpot(game.id));
   const [page, setPage] = useState(spot?.page ?? 0);
+  const [nextPage, setNextPage] = useState<number | null>(null);
   const returning = useRef(spot);
-  const [highlight, setHighlight] = useState<{ level: number; token: number } | null>(null);
+  const [highlight, setHighlight] = useState<{ level: number; index: number; pending: boolean } | null>(null);
+  const [lookingFor, setLookingFor] = useState<number | null>(null);
   const [jumpText, setJumpText] = useState('');
-  const box = useRef<HTMLElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLTableSectionElement>(null);
+  const [rail, setRail] = useState(false);
+  const [margin, setMargin] = useState(0);
   const data = query.data;
-  const sorted = useMemo(() => (data ? sortLevels(data.levels, nav.sort) : []), [data, nav.sort]);
-  const current = clampPage(page, nav.pageSize, sorted.length);
+  const total = data?.total ?? 0;
+  const size = fetchSizeOf(nav.pageSize);
+  const current = clampPage(page, nav.pageSize, total);
   const minimum = data?.context.minimum_players ?? 0;
   const [stored, setDisplay] = useStored<unknown>(displayKey(game), null);
   const display = useMemo(() => cleanDisplay(stored), [stored]);
   const [summary, setSummary] = useState(false);
-  const flagged = data ? data.levels.filter((row) => heatOf(row.transition?.drop_percent, display.dropFlag).over && !row.low_sample).length : 0;
-  const shown = shownRows(current, nav.pageSize, sorted.length);
-  const more = loadMoreLabel(current, nav.pageSize, sorted.length);
+  const chartPath = levelChartPath(base);
+  const chart = useRead<LevelChart>(chartPath, { enabled: summary });
+  const position = useRead<{ index: number | null }>(lookingFor == null ? null : levelPositionPath(base, lookingFor, nav.sort), { keepPrevious: false });
+  const flagged = data?.drops?.reduce((count, [drop, levels]) => count + (heatOf(drop, display.dropFlag).over ? levels : 0), 0) ?? 0;
+  const shown = shownRows(current, nav.pageSize, total);
+  const more = loadMoreLabel(current, nav.pageSize, total);
 
+  useLayoutEffect(() => {
+    if (!body.current || !box.current) return;
+    const narrow = getComputedStyle(box.current).overflowY === 'auto';
+    if (narrow !== rail) setRail(narrow);
+    const top = body.current.getBoundingClientRect().top;
+    const position = narrow ? top - box.current.getBoundingClientRect().top + box.current.scrollTop : top + window.scrollY;
+    if (Math.abs(position - margin) > 1) setMargin(position);
+  });
+  const pendingIndex = highlight?.pending ? highlight.index : null;
+  const rangeExtractor = useCallback((range: Range) => {
+    const indices = defaultRangeExtractor(range);
+    if (pendingIndex == null || indices.includes(pendingIndex)) return indices;
+    return [...indices, pendingIndex].sort((a, b) => a - b);
+  }, [pendingIndex]);
+  const virtualOptions = { count: shown, rangeExtractor, estimateSize: () => ROW_HEIGHT, overscan: 8, scrollMargin: margin };
+  const pageRows = useWindowVirtualizer({ ...virtualOptions, enabled: !rail });
+  const railRows = useVirtualizer({ ...virtualOptions, enabled: rail, getScrollElement: () => box.current });
+  const virtual = rail ? railRows : pageRows;
+  const items = virtual.getVirtualItems();
+  const step = pageSizeOf(nav.pageSize, total);
+  const requestedOffset = (nextPage ?? current) * step;
+  const offsets = levelPageOffsets(items.map((item) => item.index), requestedOffset, size);
+  const pages = useQueries({
+    queries: offsets.map((offset) => {
+      const url = levelRowsPath(base, nav.sort, size, offset);
+      return { queryKey: readKey(url), queryFn: readFn<LevelsResult>(url), staleTime: freshnessMs(url) };
+    }),
+  });
+  const pageByOffset = new Map(offsets.map((offset, index) => [offset, pages[index]!]));
+  const nextLoaded = nextPage != null && pageByOffset.get(requestedOffset)?.isSuccess;
+  useLayoutEffect(() => {
+    if (!nextLoaded) return;
+    setPage(nextPage);
+    setNextPage(null);
+  }, [nextLoaded, nextPage]);
+  const rowAt = (index: number) => {
+    const offset = Math.floor(index / size) * size;
+    return (offset ? pageByOffset.get(offset)?.data : data)?.levels[index - offset];
+  };
+
+  const showLevel = (level: number, index: number) => {
+    setNextPage(null);
+    setPage(Math.max(current, Math.floor(index / step)));
+    setHighlight({ level, index, pending: true });
+  };
   const jumpTo = (level: number) => {
-    if (!data) return;
-    const index = sorted.findIndex((row) => row.level === level);
-    if (index < 0) { toast('No data for that level in the current filters.'); return; }
-    setPage(Math.floor(index / pageSizeOf(nav.pageSize, sorted.length)));
-    setHighlight({ level, token: Date.now() });
+    const index = data?.levels.findIndex((row) => row.level === level) ?? -1;
+    if (index >= 0) {
+      setLookingFor(null);
+      showLevel(level, index);
+    } else {
+      setLookingFor(level);
+    }
   };
   useEffect(() => { if (jump && data) { jumpTo(jump.level); onJumped(); } }, [jump, data]);
   useEffect(() => {
-    if (!highlight) return;
-    const row = box.current?.querySelector<HTMLElement>(`[data-level-row="${highlight.level}"]`);
-    row?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-    row?.querySelector<HTMLElement>('.level-open')?.focus({ preventScroll: true });
-  }, [highlight]);
+    if (lookingFor == null) return;
+    if (position.data) {
+      const { index } = position.data;
+      if (index == null) toast('No data for that level in the current filters.');
+      else showLevel(lookingFor, index);
+      setLookingFor(null);
+    } else if (position.isError) {
+      toast('Couldn’t find the level. Try again.');
+      setLookingFor(null);
+    }
+  }, [lookingFor, position.data, position.isError]);
+  const ready = highlight?.pending && rowAt(highlight.index)?.level === highlight.level;
+  useEffect(() => {
+    if (!ready) return;
+    const link = box.current?.querySelector<HTMLElement>(`[data-level-row="${highlight.level}"] .level-open`);
+    if (!link) return;
+    link.scrollIntoView({ block: 'center', behavior: 'instant' });
+    link.focus({ preventScroll: true });
+    setHighlight({ ...highlight, pending: false });
+  }, [highlight, ready, items]);
 
   useLayoutEffect(() => {
     if (!returning.current || !data?.levels.length) return;
-    const { y } = returning.current;
+    const { y, tableY } = returning.current;
     returning.current = null; forgetSpot(game.id);
+    if (box.current) box.current.scrollTop = tableY ?? 0;
     return scrollBackTo(y);
   }, [data, game.id]);
 
@@ -120,10 +196,15 @@ export function LevelTable({ game, filters, scope, nav, onNav, query, path, jump
   };
 
   const columns = display.columns;
+  const span = 1 + Object.values(columns).filter(Boolean).length;
+  const failed = pages.find((result) => result.isError);
+  const loading = pages.some((result) => result.isPending);
+  const after = virtual.getTotalSize() - (items.length ? items[items.length - 1]!.end - margin : 0);
+  const spacer = (height: number) => height > 0 ? <tr aria-hidden="true"><td colSpan={span} className="level-space" style={{ height }} /></tr> : null;
   return (
-    <section ref={box} className="panel levels-panel" onClickCapture={() => rememberSpot(game.id, { y: window.scrollY, page: current })}>
+    <section className="panel levels-panel" onClickCapture={() => rememberSpot(game.id, { y: window.scrollY, page: current, tableY: box.current?.scrollTop })}>
       <div className="levels-navigation">
-        <form id="levels-jump-form" onSubmit={onJumpSubmit}>
+        <form id="levels-jump-form" onSubmit={onJumpSubmit} aria-busy={lookingFor != null}>
           <label htmlFor="levels-jump" className="icon-field"><Ico name="search" size={14} /><span className="sr-only">Jump to level</span></label>
           <input id="levels-jump" type="text" inputMode="numeric" pattern="[0-9]*" required placeholder="Jump to level" title="Type a level number and press Enter" value={jumpText} onChange={(event) => setJumpText(event.target.value)} />
         </form>
@@ -146,9 +227,9 @@ export function LevelTable({ game, filters, scope, nav, onNav, query, path, jump
           }
           return (
             <>
-              <LevelAnswer levels={result.levels} minimum={minimum} excludeReturners={nav.excludeReturners} outliers={everyone && difficulty.data?.available ? difficulty.data.levels : []} onJump={jumpTo} />
-              <LevelSummary open={summary} onClose={() => setSummary(false)} levels={result.levels} minimum={minimum} dropFlag={display.dropFlag} quitFlag={display.quitFlag} firstSession={scope === 'first_session'} excludeReturners={nav.excludeReturners} onJump={jumpTo} onOpen={onOpen} />
-              <div className="table-wrap level-scroll levels-scroll" tabIndex={0} role="region" aria-label="Level results">
+              <LevelAnswer levels={result.levels} highlights={result.highlights} minimum={minimum} excludeReturners={nav.excludeReturners} outliers={everyone && difficulty.data?.available ? difficulty.data.levels : []} onJump={jumpTo} />
+              <LevelSummary open={summary} onClose={() => setSummary(false)} query={chart} path={chartPath} minimum={minimum} dropFlag={display.dropFlag} quitFlag={display.quitFlag} firstSession={scope === 'first_session'} excludeReturners={nav.excludeReturners} onJump={jumpTo} onOpen={onOpen} />
+              <div ref={box} className="table-wrap level-scroll levels-scroll" tabIndex={0} role="region" aria-label="Level results">
                 <table className="levels-grid">
                   <thead><tr><th>Level</th>
                     {columns.started ? <Th icon="play">Started</Th> : null}
@@ -159,9 +240,13 @@ export function LevelTable({ game, filters, scope, nav, onNav, query, path, jump
                     {columns.fails ? <Th icon="alert" title="Times the level was failed. The small number with ↻ is how often it was restarted.">Fails</Th> : null}
                     {columns.time ? <Th icon="clock">Median time</Th> : null}
                   </tr></thead>
-                  <tbody>
-                    {sorted.slice(0, shown).map((row) => (
-                      <tr key={row.level} data-level-row={row.level} className={`${highlight?.level === row.level ? 'level-highlight' : ''}`}
+                  <tbody ref={body}>
+                    {items.map(({ index, start }, position) => {
+                      const gap = spacer(start - (items[position - 1]?.end ?? margin));
+                      const row = rowAt(index);
+                      return (
+                      <Fragment key={index}>{gap}{row ? (
+                      <tr data-index={index} ref={virtual.measureElement} data-level-row={row.level} className={`${highlight?.level === row.level ? 'level-highlight' : ''}`}
                         onClick={(event) => openRow(event, row.level)}
                         onPointerOver={(event) => { if (event.pointerType === 'mouse') void prefetch(drillPagePath(game, filters, scope, row.level, { group: levelDrillGroup(row), sort: 'exit_at', lastAction: null }, 0, nav.excludeReturners)); }}>
                         <td className="level-number-cell">
@@ -176,17 +261,20 @@ export function LevelTable({ game, filters, scope, nav, onNav, query, path, jump
                         {columns.fails ? <td className="num">{row.restarts ? <span className="level-restarts" title={`${number(row.restarts)} restart${row.restarts === 1 ? '' : 's'}`}><Ico name="refresh" size={11} />{number(row.restarts)}</span> : null}<span className="level-fails">{number(row.fails)}</span></td> : null}
                         {columns.time ? <td className="num">{duration(row.median_seconds)}</td> : null}
                       </tr>
-                    ))}
+                      ) : spacer(ROW_HEIGHT)}</Fragment>
+                      );
+                    })}
+                    {spacer(after)}
                   </tbody>
                 </table>
               </div>
               <div className="table-foot levels-foot">
-                <span id="levels-page-info" className="small muted" aria-live="polite">{shown < sorted.length ? `Showing ${number(shown)} of ${plural(sorted.length, 'level')}` : `All ${plural(sorted.length, 'level')}`}{result.levels.some((row) => row.low_sample) ? ` · a dot after a level means fewer than ${number(minimum)} players started it` : ''}</span>
+                <span id="levels-page-info" className="small muted" aria-live="polite">{loading ? 'Loading levels…' : shown < total ? `Showing ${number(shown)} of ${plural(total, 'level')}` : `All ${plural(total, 'level')}`}{result.context.low_sample_levels ? ` · a dot after a level means fewer than ${number(minimum)} players started it` : ''}</span>
                 <div className="quiet-actions">
                   <label className="inline-field"><span className="sr-only">Levels added with each click</span><select id="levels-page-size" aria-label="Levels added with each click" value={nav.pageSize} onChange={(event) => { setPage(0); onNav({ pageSize: event.target.value as LevelPageSize }); }}>
                     {PAGE_SIZES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
                   </select></label>
-                  {more ? <button type="button" className="btn" id="levels-load-more" onClick={() => setPage(current + 1)}>{more}</button> : null}
+                  {failed ? <button type="button" className="btn" onClick={() => void failed.refetch()}>Retry loading levels</button> : more ? <button type="button" className="btn" id="levels-load-more" disabled={loading} onClick={() => setNextPage(current + 1)}>{more}</button> : null}
                 </div>
               </div>
             </>

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { fetchSizeOf, levelPageOffsets } from './levelMath';
 import { duration, number, percent } from '@/lib/format';
 import type { LevelRow, LevelTransition } from '@/lib/types';
 import { afterReturning, DRILL_PAGE, cleanNavigation, clampPage, loadMoreLabel, shownRows, dropChange, dropChangeLabel, dropText, lastDidDetails, lastDidLabel, levelCurve, levelDrillGroup, levelDrop, levelHighlights, levelsNote, pageCount, pageSizeOf, pickReleases, releaseChoices, sortLevels, zoomedLevels, zoomWindow } from './levelMath';
@@ -8,6 +9,14 @@ const transition = (over: Partial<LevelTransition> = {}): LevelTransition => ({
 });
 const row = (level: number, over: Partial<LevelRow> = {}): LevelRow => ({
   level, started: 100, completed: 50, completion: 50, tries_per_player: 1, fails: 0, restarts: 0, median_seconds: 60, low_sample: false, transition: transition(), ...over,
+});
+
+it('requests only visible pages and the latest requested page, including a distant jump', () => {
+  expect(fetchSizeOf('all')).toBe(100);
+  expect(levelPageOffsets([0, 24], 0, 25)).toEqual([]);
+  expect(levelPageOffsets([0, 24], 25, 25)).toEqual([25]);
+  expect(levelPageOffsets([99, 100, 101], 101, 100)).toEqual([100]);
+  expect(levelPageOffsets([239, 240], 499, 100)).toEqual([200, 400]);
 });
 
 describe('failing and then quitting', () => {

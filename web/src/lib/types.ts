@@ -218,7 +218,20 @@ export type LevelRow = {
   level: number; started: number; completed: number; completion: number | null; tries_per_player: number | null;
   fails: number; restarts: number; median_seconds: number | null; low_sample: boolean; transition: LevelTransition | null;
 };
-export type LevelsResult = { levels: LevelRow[]; context: { anonymous_events: number; minimum_players: number; scope?: string } };
+export type LevelOverview = Pick<LevelRow, 'level' | 'started' | 'completed' | 'completion' | 'median_seconds' | 'low_sample'> & {
+  transition: Pick<LevelTransition, 'available' | 'drop_percent' | 'total_drop' | 'fail_drop_percent' | 'failed_left'> | null;
+};
+export type LevelHighlights = Record<'largestDrop' | 'failQuit' | 'hardest' | 'slowest', LevelOverview | null | undefined>;
+export type LevelChart = { levels: LevelOverview[] };
+export type LevelsResult = {
+  levels: LevelRow[];
+  context: { anonymous_events: number; minimum_players: number; low_sample_levels: number; scope?: string };
+  total?: number;
+  offset?: number;
+  highlights?: LevelHighlights;
+  drops?: [percent: number, levels: number][];
+  neighbors?: { previous: number | null; next: number | null } | null;
+};
 /** What happened on a level (ads shown, powerups used, fail reasons) and what the players who met it did next. */
 export type LevelThing = { players: number; times: number; dropped: number; left_session: number; right_after: number };
 export type LevelFeatureKind = 'ads' | 'ad_placement' | 'powerups' | 'fails';

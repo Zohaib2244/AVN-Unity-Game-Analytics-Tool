@@ -1,7 +1,7 @@
 """Remaining page inputs from ClickHouse, compared with the SQLite synthetic games."""
 
 import pytest
-from ch_pages import both_apps, differences, same_answer
+from ch_pages import AUTH, both_apps, differences, same_answer
 from golden import golden
 from test_ch_pages_wave_a import MONTH
 from test_ch_pages_wave_b import _texted
@@ -292,6 +292,48 @@ def test_levels_filtered(ch_games):
             golden(),
             levels.level_progress(ch, s, gid, *MONTH, chosen),
         )
+
+
+def test_level_pages_keep_the_filtered_order_and_totals(ch_games, apps):
+    from avn_analytics.ch.pages import levels
+
+    game_id = ch_games.sdk
+    full = levels.level_progress(
+        ch_games.clickhouse, ch_games.storage, game_id, *MONTH, {"platforms": ["android"]}
+    )
+    expected = sorted(
+        full["levels"],
+        key=lambda row: (
+            row["transition"]["drop_percent"] is None,
+            -(row["transition"]["drop_percent"] or 0),
+        ),
+    )
+    _, client = apps
+    path = f"/v1/games/{game_id}/insights/levels"
+    query = {"start": MONTH[0][:10], "end": "2026-09-30", "platform": "android"}
+
+    def get(**overrides):
+        reply = client.get(path, params={**query, **overrides}, headers=AUTH)
+        assert reply.status_code == 200, reply.text
+        return reply.json()
+
+    first = get(limit=2, sort="drop")
+    second = get(limit=2, sort="drop", offset=2)
+    assert len(expected) > 2
+    _same(expected[:4], first["levels"] + second["levels"])
+    assert get(view="position", sort="drop", level=expected[2]["level"]) == {"index": 2}
+    assert get(view="position", sort="drop", level=-1) == {"index": None}
+    assert first["total"] == second["total"] == len(expected)
+    assert first["context"]["low_sample_levels"] == full["context"]["low_sample_levels"]
+    assert second["offset"] == 2 and "highlights" not in second
+    ordered = full["levels"]
+    detail = get(level=ordered[1]["level"])
+    _same(ordered[1:2], detail["levels"])
+    assert detail["neighbors"] == {"previous": ordered[0]["level"], "next": ordered[2]["level"]}
+    compact = get(view="summary")
+    assert [row["level"] for row in compact["levels"]] == [row["level"] for row in ordered]
+    assert "top_other" not in compact["levels"][0]
+    assert client.get(path, params={**query, "limit": 201}, headers=AUTH).status_code == 400
 
 
 def test_delete_versions_from_clickhouse(ch_games, monkeypatch):

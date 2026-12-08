@@ -96,3 +96,27 @@ test('opening an empty player group selects a group with players', async ({ page
   await expect(page.getByRole('button', { name: /Quit during level/ })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('[data-drill-group="failed_left"]')).toHaveCount(0);
 });
+
+test('Levels requests more rows and jumps to a distant page', async ({ page }) => {
+  await installPlayerFixture(page, { levelCount: 250 });
+  const reads: URLSearchParams[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith('/insights/levels')) reads.push(url.searchParams);
+  });
+  await page.goto('/games/viewer-game/levels');
+  await expect(page.getByText('Showing 100 of 250 levels')).toBeVisible();
+  expect([...new Set(reads.map((read) => read.get('offset')))]).toEqual(['0']);
+  await page.getByRole('button', { name: 'Load 100 more' }).click();
+  await expect(page.getByText('Showing 200 of 250 levels')).toBeVisible();
+  expect(reads.some((read) => read.get('offset') === '100')).toBe(true);
+  const jump = page.getByRole('textbox', { name: 'Jump to level' });
+  await jump.fill('245');
+  await jump.press('Enter');
+  await expect(page.getByRole('link', { name: 'Open the players behind level 245' })).toBeInViewport();
+  expect(reads.some((read) => read.get('offset') === '200')).toBe(true);
+  expect(await page.locator('[data-level-row]').count()).toBeLessThan(60);
+  await page.getByRole('combobox', { name: 'Sort' }).selectOption('drop');
+  await expect(page.getByText('Showing 100 of 250 levels')).toBeVisible();
+  expect(reads.some((read) => read.get('sort') === 'drop' && read.get('offset') === '0')).toBe(true);
+});

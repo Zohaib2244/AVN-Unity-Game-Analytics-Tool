@@ -18,8 +18,8 @@ import { LevelTable } from './levels/LevelTable';
 import { LevelScopeControls } from './levels/LevelScopeControls';
 import { PlayerGroups } from './levels/PlayerGroups';
 import { forgetSpot } from './levels/levelReturn';
-import { cleanNavigation, navigationKey, type LevelNavigation, type ReleasePrefs, type SavedLevelView } from './levels/levelMath';
-import { isCompareView, levelsPath, releasesKey, type DrillState } from './levels/levelPaths';
+import { cleanNavigation, fetchSizeOf, navigationKey, type LevelNavigation, type ReleasePrefs, type SavedLevelView } from './levels/levelMath';
+import { isCompareView, levelDetailPath, levelRowsPath, levelsPath, releasesKey, type DrillState } from './levels/levelPaths';
 
 export function LevelsPage({ game }: { game: Game }): ReactElement {
   const navigate = useNavigate();
@@ -40,10 +40,11 @@ export function LevelsPage({ game }: { game: Game }): ReactElement {
   const chosen = search.view;
   const view: 'table' | 'compare' | 'groups' | 'features' = pageLevel != null ? 'table' : chosen === 'groups' ? 'groups' : chosen === 'features' ? 'features' : chosen && isCompareView(chosen) ? 'compare' : 'table';
 
-  const path = levelsPath(game, filters, nav.scope, nav.excludeReturners);
-  const levels = useRead<LevelsResult>(path, { enabled: view === 'table' });
+  const base = levelsPath(game, filters, nav.scope, nav.excludeReturners);
+  const path = pageLevel == null ? levelRowsPath(base, nav.sort, fetchSizeOf(nav.pageSize)) : levelDetailPath(base, pageLevel);
+  const levels = useRead<LevelsResult>(path, { enabled: view === 'table', keepPrevious: false });
   // The players each level's drill has been opened on (group, sort) last; kept while the dates and filters stay.
-  const memory = useMemo(() => new Map<number, DrillState>(), [path]);
+  const memory = useMemo(() => new Map<number, DrillState>(), [base]);
 
   const listPath = gamePath(game, 'levels');
   const chooseView = (next: 'table' | 'compare' | 'groups' | 'features') => {
@@ -89,7 +90,7 @@ export function LevelsPage({ game }: { game: Game }): ReactElement {
       ) : pageLevel != null ? (
         <LevelPage game={game} filters={filters} scope={nav.scope} excludeReturners={nav.excludeReturners} level={pageLevel} query={levels} path={path} memory={memory} onOpenPlayer={openPlayer} />
       ) : (
-        <LevelTable key={path} game={game} filters={filters} scope={nav.scope} nav={nav} onNav={setNav} query={levels} path={path} jump={jump} onJumped={() => setJump(null)} onOpen={openLevel} />
+        <LevelTable key={path} game={game} filters={filters} scope={nav.scope} nav={nav} onNav={setNav} query={levels} path={path} base={base} jump={jump} onJumped={() => setJump(null)} onOpen={openLevel} />
       )}
       <PlayerViewer game={game} player={player} filters={filters} browse={browse} onClose={closePlayer} />
     </>

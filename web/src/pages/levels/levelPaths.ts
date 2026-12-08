@@ -4,7 +4,7 @@ import { filterQuery, filterState, timezoneOffset, type ActiveFilters } from '@/
 import { gamePath, gameURL } from '@/lib/games';
 import { storeGet } from '@/lib/store';
 import type { Game } from '@/lib/types';
-import { DRILL_PAGE, cleanNavigation, navigationKey, type DrillSort, type LevelDrillGroup, type LevelScope } from './levelMath';
+import { DRILL_PAGE, cleanNavigation, fetchSizeOf, navigationKey, type DrillSort, type LevelDrillGroup, type LevelScope, type LevelSort } from './levelMath';
 
 type GameRef = Pick<Game, 'id'>;
 
@@ -20,6 +20,10 @@ export function levelsQuery(state: ActiveFilters, scope: LevelScope, excludeRetu
   return query;
 }
 export const levelsPath = (game: GameRef, state: ActiveFilters, scope: LevelScope, excludeReturners = false): string => `${gameURL(game)}/insights/levels?${levelsQuery(state, scope, excludeReturners)}`;
+export const levelRowsPath = (path: string, sort: LevelSort, limit: number, offset = 0): string => `${path}&sort=${sort}&limit=${limit}&offset=${offset}`;
+export const levelDetailPath = (path: string, level: number): string => `${path}&level=${level}`;
+export const levelPositionPath = (path: string, level: number, sort: LevelSort): string => `${levelDetailPath(path, level)}&view=position&sort=${sort}`;
+export const levelChartPath = (path: string): string => `${path}&view=summary`;
 
 /** Levels far harder, or losing far more players, than the levels around them (level_difficulty.py); not split by scope. */
 export const difficultyPath = (game: GameRef, state: ActiveFilters): string => `${gameURL(game)}/insights/levels/difficulty?${filterQuery(state)}`;
@@ -49,7 +53,7 @@ export function resolvedFilters(game: GameRef): ActiveFilters {
 /** The Levels page's first request: the page opens on Level Flow. */
 export function levelsPrefetchPath(game: GameRef): string {
   const nav = cleanNavigation(storeGet(navigationKey(game)));
-  return levelsPath(game, resolvedFilters(game), nav.scope, nav.excludeReturners);
+  return levelRowsPath(levelsPath(game, resolvedFilters(game), nav.scope, nav.excludeReturners), nav.sort, fetchSizeOf(nav.pageSize));
 }
 /** The Overview's first request, for the same early start. */
 export const overviewPrefetchPath = (game: GameRef): string => `${gameURL(game)}/insights/summary?${filterQuery(resolvedFilters(game))}`;
@@ -61,4 +65,4 @@ export const releasesKey = (game: GameRef): string => `avn-level-tools-${game.id
 /** The releases the dates contain, for the two selectors. */
 export const releaseFacetsPath = (game: GameRef, state: ActiveFilters): string => `${gameURL(game)}/insights/facets?${new URLSearchParams({ start: state.range.from, end: state.range.to, tz_offset: String(timezoneOffset(state)) })}`;
 /** One release's levels: the same dates and filters, with the app version replaced by this one. */
-export const releasePath = (game: GameRef, state: ActiveFilters, version: string, excludeReturners = false, scope: LevelScope = 'all'): string => `${gameURL(game)}/insights/levels?${levelsQuery({ ...state, app_version: [version] }, scope, excludeReturners)}`;
+export const releasePath = (game: GameRef, state: ActiveFilters, version: string, excludeReturners = false, scope: LevelScope = 'all'): string => levelChartPath(levelsPath(game, { ...state, app_version: [version] }, scope, excludeReturners));

@@ -1,13 +1,14 @@
 // Compare releases: two app versions side by side, level by level (start, finish, drop, and how the drop
 // changed), plus the views saved on this device (filters, sorting, players and the chosen releases).
-import { Fragment, useState, type ReactElement } from 'react';
+import { Fragment, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { useRead } from '@/api';
 import { ConfirmDialog, DialogShell, LoadError, Spinner, useNotify } from '@/components/feedback';
 import { useSubmit } from '@/components/forms';
 import type { Facets, ActiveFilters } from '@/lib/filters';
 import { number } from '@/lib/format';
 import { storeGet, storeSet } from '@/lib/store';
-import type { Game, LevelsResult } from '@/lib/types';
+import type { Game, LevelChart } from '@/lib/types';
 import { dropChange, dropChangeLabel, dropText, pickReleases, releaseChoices, type LevelNavigation, type ReleasePrefs, type SavedLevelView } from './levelMath';
 import { activeViewKey, releaseFacetsPath, releasePath, releasesKey, savedViewsKey } from './levelPaths';
 
@@ -29,8 +30,12 @@ export function LevelCompare({ game, filters, nav, prefs, onPrefs, onRestore, on
   const choices = releaseChoices((facets.data?.app_version ?? []).map((item) => item.value));
   const pair = pickReleases(choices, prefs);
   const comparing = pair !== null && pair.a !== pair.b;
-  const first = useRead<LevelsResult>(comparing ? releasePath(game, filters, pair.a, nav.excludeReturners, nav.scope) : null, { keepPrevious: false });
-  const second = useRead<LevelsResult>(comparing ? releasePath(game, filters, pair.b, nav.excludeReturners, nav.scope) : null, { keepPrevious: false });
+  const first = useRead<LevelChart>(comparing ? releasePath(game, filters, pair.a, nav.excludeReturners, nav.scope) : null, { keepPrevious: false });
+  const second = useRead<LevelChart>(comparing ? releasePath(game, filters, pair.b, nav.excludeReturners, nav.scope) : null, { keepPrevious: false });
+  const maps = useMemo(() => [first.data, second.data].map((data) => new Map(data?.levels.map((row) => [row.level, row] as const))), [first.data, second.data]);
+  const numbers = useMemo(() => [...new Set(maps.flatMap((map) => [...map.keys()]))].sort((a, b) => a - b), [maps]);
+  const scroller = useRef<HTMLDivElement>(null);
+  const rows = useVirtualizer({ count: numbers.length, estimateSize: () => 36, getScrollElement: () => scroller.current, overscan: 8 });
 
   // Saved views: this browser only.
   const [views, setViews] = useState<Record<string, SavedLevelView>>(() => storeGet<Record<string, SavedLevelView>>(savedViewsKey(game)) ?? {});
@@ -75,22 +80,24 @@ export function LevelCompare({ game, filters, nav, prefs, onPrefs, onRestore, on
       ? <LoadError error={first.error ?? second.error} onRetry={() => { void first.refetch(); void second.refetch(); }} />
       : <div aria-live="polite"><Spinner label="Comparing releases…" /></div>;
   } else {
-    const maps = [first.data, second.data].map((data) => new Map(data.levels.map((row) => [row.level, row] as const)));
-    const numbers = [...new Set([...first.data.levels, ...second.data.levels].map((row) => row.level))].sort((x, y) => x - y);
+    const visible = rows.getVirtualItems();
+    const spacer = (height: number) => height > 0 ? <tr aria-hidden="true"><td colSpan={8} className="level-space" style={{ height }} /></tr> : null;
     result = numbers.length ? (
       <>
-        <div className="level-scroll comparison-scroll" tabIndex={0} role="region" aria-label="Release comparison">
+        <div ref={scroller} className="level-scroll comparison-scroll" tabIndex={0} role="region" aria-label="Release comparison">
           <table className="compact-table comparison-table">
             <thead>
               <tr><th rowSpan={2}>Level</th><th colSpan={3}>{pair.a}</th><th colSpan={3}>{pair.b}</th><th rowSpan={2}>Drop change · B vs A</th></tr>
               <tr><th>Start</th><th>Finish</th><th>{nav.excludeReturners ? 'Stopped · no return' : 'Drop'}</th><th>Start</th><th>Finish</th><th>{nav.excludeReturners ? 'Stopped · no return' : 'Drop'}</th></tr>
             </thead>
             <tbody>
-              {numbers.map((level) => {
+              {spacer(visible[0]?.start ?? 0)}
+              {visible.map(({ index }) => {
+                const level = numbers[index]!;
                 const before = maps[0]!.get(level); const after = maps[1]!.get(level);
                 const label = dropChangeLabel(dropChange(before, after), !!(before?.low_sample || after?.low_sample));
                 return (
-                  <tr key={level}>
+                  <tr key={level} data-index={index} ref={rows.measureElement}>
                     <td><button type="button" className="text-link level-jump-link" onClick={() => onJump(level)}>{level}</button></td>
                     {[before, after].map((row, index) => (
                       <Fragment key={index}>
@@ -103,6 +110,7 @@ export function LevelCompare({ game, filters, nav, prefs, onPrefs, onRestore, on
                   </tr>
                 );
               })}
+              {spacer(rows.getTotalSize() - (visible[visible.length - 1]?.end ?? 0))}
             </tbody>
           </table>
         </div>

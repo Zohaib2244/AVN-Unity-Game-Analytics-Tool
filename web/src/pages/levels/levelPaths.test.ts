@@ -117,3 +117,14 @@ describe('the first request of the page', () => {
     expect(levelsPrefetchPath(game)).toContain('scope=first_session');
   });
 });
+import { levelRowsPath } from './levelPaths';
+
+it('uses the chosen server sort and offset for every request', () => {
+  const base = '/v1/games/g1/insights/levels?start=2026-10-01&platform=android&scope=first_session';
+  const first = new URL(levelRowsPath(base, 'drop', 25), 'http://example.test');
+  const next = new URL(levelRowsPath(base, 'drop', 25, 25), 'http://example.test');
+  expect(Object.fromEntries(first.searchParams)).toEqual({
+    start: '2026-10-01', platform: 'android', scope: 'first_session', sort: 'drop', limit: '25', offset: '0',
+  });
+  expect(Object.fromEntries(next.searchParams)).toEqual({ ...Object.fromEntries(first.searchParams), offset: '25' });
+});

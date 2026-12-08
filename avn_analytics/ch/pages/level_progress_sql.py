@@ -299,6 +299,8 @@ def table_sql(source):
         for key, test in GROUPS.items()
     )
     return f"""
+        SELECT * EXCEPT (ordered_seconds, n)
+        FROM (
         SELECT result_level AS level, countIf(ordinary AND notEmpty(starts)) AS observed,
                {counts},
                countIf(NOT ordinary AND earlier) AS group_returning,
@@ -327,6 +329,7 @@ def table_sql(source):
             FROM ({source})
         )
         GROUP BY result_level
+        )
     """
 
 

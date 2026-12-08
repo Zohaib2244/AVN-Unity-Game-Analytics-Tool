@@ -2,7 +2,7 @@
 // was at (how far down, which page of levels) is kept here and put back once the rows exist. Without it the page
 // opens at the top and the level they just looked at is out of sight. Only used for that one trip: leaving the
 // levels section, or any later visit, starts at the top as usual.
-type Spot = { y: number; page: number };
+type Spot = { y: number; page: number; tableY?: number };
 const spots = new Map<string, Spot>();
 const away = new Set<string>();
 

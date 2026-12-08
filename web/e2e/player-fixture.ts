@@ -41,7 +41,18 @@ export async function installPlayerFixture(page: Page, options: { levelCount?: n
       { level: 11, started: 100, dropped: 20, left_session: 30, drop_available: true, low_sample: false, things: { ads: { Interstitial: { players: 62, times: 87, dropped: 17, left_session: 24, right_after: 12 }, Rewarded: { players: 9, times: 9, dropped: 1, left_session: 2, right_after: 0 } }, powerups: { shuffle: { players: 20, times: 31, dropped: 2, left_session: 4, right_after: 0 } }, fails: { OutOfMoves: { players: 30, times: 41, dropped: 9, left_session: 12, right_after: 4 } } } },
       { level: 12, started: 40, dropped: 4, left_session: 8, drop_available: true, low_sample: false, things: { ads: { Rewarded: { players: 14, times: 22, dropped: 1, left_session: 2, right_after: 0 } } } },
     ], kinds: { ads: ['Interstitial', 'Rewarded'], powerups: ['shuffle'], fails: ['OutOfMoves'] }, context: { minimum_players: 1 } };
-    else if (path.endsWith('/levels')) json = { levels: Array.from({ length: options.levelCount ?? 1 }, (_, index) => ({ level: options.levelCount ? index + 1 : 12, started: 2, completed: 0, completion: 0, tries_per_player: 1, fails: 2, restarts: 0, median_seconds: 30, low_sample: false, transition: { available: true, next_level: options.levelCount ? index + 2 : 13, drop_percent: 100, total_drop: 2, left: 2, finished_stopped: 0, kept_going: 0, unknown_progress: 0, net_change: -2 } })), context: { anonymous_events: 0, minimum_players: 1 } };
+    else if (path.endsWith('/levels')) {
+      const levels = Array.from({ length: options.levelCount ?? 1 }, (_, index) => ({ level: options.levelCount ? index + 1 : 12, started: 2, completed: 0, completion: 0, tries_per_player: 1, fails: 2, restarts: 0, median_seconds: 30, low_sample: false, transition: { available: true, next_level: options.levelCount ? index + 2 : 13, drop_percent: 100, total_drop: 2, left: 2, finished_stopped: 0, kept_going: 0, unknown_progress: 0, net_change: -2 } }));
+      const level = url.searchParams.get('level');
+      const offset = Number(url.searchParams.get('offset') ?? 0);
+      const limit = Number(url.searchParams.get('limit') ?? 100);
+      const at = levels.findIndex((row) => row.level === Number(level));
+      const context = { anonymous_events: 0, minimum_players: 1, low_sample_levels: 0 };
+      json = url.searchParams.get('view') === 'summary' ? { levels }
+        : url.searchParams.get('view') === 'position' ? { index: at < 0 ? null : at }
+        : level !== null ? { levels: at < 0 ? [] : levels.slice(at, at + 1), context, neighbors: { previous: levels[at - 1]?.level, next: levels[at + 1]?.level } }
+        : { levels: levels.slice(offset, offset + limit), context, total: levels.length, offset, drops: [[100, levels.length]] };
+    }
     else if (path.endsWith('/levels/players')) json = { level: 12, group: 'left', total: 2, offset: 0, counts: { left: 2, finished_stopped: 0, kept_going: 0 }, last_actions: [], players: players.map((p) => ({ player: p.player, tries: 1, fails: 1, completed: false, exit_at: at, exit_event: 'level_fail', last_action: 'Level failed', next_action: 'Menu', last_event: null, session_seconds: 780, last_seen: at, came_back: false, app_version: '1.4.2' })) };
     else if (path.endsWith('/player-summary')) json = {
       player: url.searchParams.get('player'), events_counted: 40, partial: false, first_seen: at, last_seen: at,

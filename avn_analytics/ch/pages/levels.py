@@ -1,8 +1,10 @@
 """Levels table, features and player lists from ClickHouse."""
 
 import json
+from bisect import bisect_left
 from collections import Counter
 from itertools import groupby
+from typing import Literal
 
 from fastapi import HTTPException
 
@@ -13,6 +15,10 @@ from . import exact, rows
 from . import level_progress_sql as sql
 
 BATCH = journeys.LEVEL_BATCH * 10  # players per read
+LevelSort = Literal["level", "drop", "failquit", "completion", "tries", "time"]
+LevelView = Literal["table", "summary", "position"]
+PAGE_SIZE = 100
+MAX_PAGE_SIZE = 200
 
 
 def _sqlite_value(value):
@@ -152,37 +158,110 @@ def _inputs(clickhouse, storage, game_id, scope, filters, exclude_returners):
     return clickhouse, definitions, verbs, filters
 
 
-def _table(clickhouse, game_id, start, end, filters, scope, definitions, verbs):
+def _counts(clickhouse, game_id, start, end, filters, scope, definitions, verbs):
     b = Binder()
     moment = event_levels.moment_sql(b, definitions, verbs)
     source = sql.classified(b, game_id, start, end, filters, scope, moment)
     found = rows(clickhouse, sql.table_sql(source), b.values, spill_sort=True)
-    observed = {r["level"] for r in found if r["observed"]}
-    counts = {r["level"]: r["group_started"] for r in found}
-    transitions, levels = {}, {}
-    for r in found:
-        number = r["level"]
-        groups = {key: r[f"group_{key}"] for key in journeys.LEVEL_GROUPS}
-        started, failed = groups["started"], groups["failed"]
-        available = bool(started) and number + 1 in observed
+    return {row["level"]: row for row in found}
+
+
+def _drop(row, available, count, total):
+    return round(100 * row[count] / row[total], 1) if available and row[total] else None
+
+
+def _overview(counts, threshold):
+    result = {}
+    for number, row in sorted(counts.items()):
+        started = row["group_started"]
         if not started:
             continue
+        available = bool(counts.get(number + 1, {}).get("observed"))
+        median = row["median_seconds"]
+        result[number] = {
+            "level": number,
+            "started": started,
+            "completed": row["matched_completed"],
+            "completion": round(100 * row["matched_completed"] / started, 1),
+            "tries_per_player": round(row["total_attempts"] / started, 2),
+            "median_seconds": round(median, 1) if median is not None else None,
+            "low_sample": started < threshold,
+            "transition": {
+                "available": available,
+                "total_drop": row["group_total_drop"],
+                "drop_percent": _drop(row, available, "group_total_drop", "group_started"),
+                "failed_left": row["group_failed_left"],
+                "fail_drop_percent": _drop(row, available, "group_failed_left", "group_failed"),
+            },
+        }
+    return result
+
+
+def _sort_key(row, sort):
+    if sort == "level":
+        return (False, row["level"])
+    if sort == "drop":
+        value = row["transition"]["drop_percent"]
+    elif sort == "failquit":
+        value = row["transition"]["fail_drop_percent"]
+    elif sort == "completion":
+        value = row["completion"]
+    elif sort == "tries":
+        value = row["tries_per_player"]
+    else:
+        value = row["median_seconds"]
+    return (value is None, (value or 0) * (1 if sort == "completion" else -1))
+
+
+def _highlights(overview):
+    confident = [row for row in overview.values() if not row["low_sample"]]
+    largest_drop = max(
+        (row for row in confident if row["transition"]["available"]),
+        key=lambda row: row["transition"]["drop_percent"],
+        default=None,
+    )
+    fail_quit = max(
+        (row for row in confident if row["transition"]["fail_drop_percent"] is not None),
+        key=lambda row: (row["transition"]["fail_drop_percent"], row["transition"]["failed_left"]),
+        default=None,
+    )
+    hardest = min(confident, key=lambda row: row["completion"], default=None)
+    slowest = max(
+        (row for row in overview.values() if row["median_seconds"] is not None),
+        key=lambda row: row["median_seconds"],
+        default=None,
+    )
+    drops = Counter(
+        row["transition"]["drop_percent"] for row in confident if row["transition"]["available"]
+    )
+    return {
+        "largestDrop": largest_drop,
+        "failQuit": fail_quit,
+        "hardest": hardest,
+        "slowest": slowest,
+    }, sorted(drops.items())
+
+
+def _table(clickhouse, game_id, start, end, filters, scope, definitions, verbs, counts, numbers):
+    transitions, levels = {}, {}
+    for number in numbers:
+        r = counts[number]
+        groups = {key: r[f"group_{key}"] for key in journeys.LEVEL_GROUPS}
+        started = groups["started"]
+        after = counts.get(number + 1, {})
+        available = bool(after.get("observed"))
         transitions[number] = {
             "summary": {
                 **groups,
                 "next_level": number + 1,
                 "available": available,
-                "drop_percent": round(100 * groups["total_drop"] / started, 1)
-                if available
-                else None,
-                "fail_drop_percent": round(100 * groups["failed_left"] / failed, 1)
-                if available and failed
-                else None,
+                "drop_percent": _drop(r, available, "group_total_drop", "group_started"),
+                "fail_drop_percent": _drop(r, available, "group_failed_left", "group_failed"),
                 "matched_completed": r["matched_completed"],
                 "entrants": groups["returning"] + groups["missing_history"],
                 "starters_returning": r["starters_returning"],
                 "starters_missing_history": r["starters_missing_history"],
-                "net_change": counts.get(number + 1, 0) - started if available else None,
+                "net_change": after.get("group_started", 0) - started if available else None,
             }
         }
         levels[number] = {
@@ -218,25 +297,94 @@ def _table(clickhouse, game_id, start, end, filters, scope, definitions, verbs):
             params = {key: json.loads(value) for key, value in r["label_params"]}
             label = reader.label_of(name, params, r["version"] or None)
             levels[r["number"]][bucket][label] += r["count"]
+    return {"levels": levels, "transitions": transitions}
+
+
+def _anonymous(clickhouse, game_id, start, end, filters):
     b = Binder()
     chosen, _ = sql.scopes(b, game_id, start, end, filters)
-    anonymous = clickhouse.read(
+    return clickhouse.read(
         f"SELECT count() FROM {chosen.from_sql} WHERE {chosen.where} AND NOT {IDENTIFIED}",
         b.values,
     ).result_rows[0][0]
-    return {"levels": levels, "transitions": transitions, "anonymous_events": anonymous}
 
 
 def level_progress(
-    clickhouse, storage, game_id, start, end, filters=None, scope="all", exclude_returners=False
+    clickhouse,
+    storage,
+    game_id,
+    start,
+    end,
+    filters=None,
+    scope="all",
+    exclude_returners=False,
+    *,
+    limit=None,
+    offset=0,
+    sort: LevelSort = "level",
+    level=None,
+    view: LevelView = "table",
 ):
-    """journeys.level_progress from ClickHouse."""
+    """Level measures for a page, or the full answer for the analysis tools."""
     clickhouse, definitions, verbs, filters = _inputs(
         clickhouse, storage, game_id, scope, filters, exclude_returners
     )
-    scan = _table(clickhouse, game_id, start, end, filters, scope, definitions, verbs)
+    counts = _counts(clickhouse, game_id, start, end, filters, scope, definitions, verbs)
     threshold = storage.analytics_thresholds(game_id)["levels_min_players"]
-    return journeys.render_levels(scan, threshold, scope)
+    if view == "summary":
+        # Charts and release comparisons only use these measures. Leave the event labels and
+        # player-group details in the paged view.
+        return {"levels": list(_overview(counts, threshold).values())}
+
+    numbers = sorted(number for number, row in counts.items() if row["group_started"])
+    total = len(numbers)
+    overview = None
+    neighbors = None
+    if view == "position":
+        if level is None or level not in numbers:
+            return {"index": None}
+        overview = _overview(counts, threshold)
+        numbers.sort(key=lambda number: _sort_key(overview[number], sort))
+        return {"index": numbers.index(level)}
+    if level is not None:
+        at = bisect_left(numbers, level)
+        if at < total and numbers[at] == level:
+            neighbors = {
+                "previous": numbers[at - 1] if at else None,
+                "next": numbers[at + 1] if at + 1 < total else None,
+            }
+            selected = [level]
+        else:
+            selected = []
+    elif limit is not None:
+        overview = _overview(counts, threshold)
+        numbers = sorted(numbers, key=lambda number: _sort_key(overview[number], sort))
+        selected = numbers[offset : offset + limit]
+    else:
+        selected = numbers
+    scan = _table(
+        clickhouse, game_id, start, end, filters, scope, definitions, verbs, counts, selected
+    )
+    scan["anonymous_events"] = (
+        _anonymous(clickhouse, game_id, start, end, filters) if not offset else 0
+    )
+    answer = journeys.render_levels(scan, threshold, scope)
+    # The renderer serves the unpaged tools too, and normally emits only level order.
+    by_level = {row["level"]: row for row in answer["levels"]}
+    answer["levels"] = [by_level[number] for number in selected]
+    if level is not None:
+        answer["neighbors"] = neighbors
+    elif overview is not None:
+        answer.update(total=total, offset=offset)
+        if not offset:
+            highlights, drops = _highlights(overview)
+            answer.update(highlights=highlights, drops=drops)
+        answer["context"]["low_sample_levels"] = sum(
+            row["group_started"] < threshold
+            for number, row in counts.items()
+            if row["group_started"]
+        )
+    return answer
 
 
 def level_features(

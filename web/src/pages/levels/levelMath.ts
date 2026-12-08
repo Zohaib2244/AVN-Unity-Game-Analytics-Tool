@@ -2,7 +2,7 @@
 // the players-remaining curve and heat strip maths, sorting and paging of the level table.
 import { duration, number, percent } from '@/lib/format';
 import type { ActiveFilters } from '@/lib/filters';
-import type { LevelLastEvent, LevelPlayer, LevelRow } from '@/lib/types';
+import type { LevelLastEvent, LevelOverview, LevelPlayer, LevelRow } from '@/lib/types';
 import { adLabel, reasonLabel } from '@/pages/sessions/model';
 
 // Who is counted: everyone active in the dates, or new players within their first session.
@@ -78,6 +78,11 @@ export function sortLevels(levels: LevelRow[], sort: LevelSort): LevelRow[] {
   return sort === 'level' ? list : list.sort((a, b) => keys[sort](a) - keys[sort](b));
 }
 export const pageSizeOf = (pageSize: LevelPageSize, total: number): number => (pageSize === 'all' ? Math.max(1, total) : Number(pageSize));
+export const fetchSizeOf = (pageSize: LevelPageSize): number => pageSize === 'all' ? 100 : Number(pageSize);
+/** Only ask for pages in view and the one explicitly requested by Load more. */
+export function levelPageOffsets(indices: number[], requested: number, size: number): number[] {
+  return [...new Set([...indices, requested].map((index) => Math.floor(index / size) * size))].filter((offset) => offset > 0);
+}
 export const pageCount = (pageSize: LevelPageSize, total: number): number => Math.max(1, Math.ceil(total / pageSizeOf(pageSize, total)));
 export const clampPage = (page: number, pageSize: LevelPageSize, total: number): number => Math.min(page, pageCount(pageSize, total) - 1);
 /** The table shows the first `page + 1` steps of rows: “Load more” adds one step, and a jump loads up to the level. */
@@ -91,7 +96,7 @@ export function loadMoreLabel(page: number, pageSize: LevelPageSize, total: numb
 }
 
 /** The key numbers above the table: the largest drop, hardest and slowest level (small samples not ranked). */
-export function levelHighlights(levels: LevelRow[]): { largestDrop: LevelRow | undefined; failQuit: LevelRow | undefined; hardest: LevelRow | undefined; slowest: LevelRow | undefined } {
+export function levelHighlights<T extends LevelOverview>(levels: T[]): { largestDrop: T | undefined; failQuit: T | undefined; hardest: T | undefined; slowest: T | undefined } {
   const largestDrop = levels.filter((row) => !row.low_sample && row.transition?.available).sort((a, b) => (b.transition!.drop_percent ?? 0) - (a.transition!.drop_percent ?? 0))[0];
   const failQuit = levels.filter((row) => !row.low_sample && row.transition?.fail_drop_percent != null).sort((a, b) => b.transition!.fail_drop_percent! - a.transition!.fail_drop_percent! || b.transition!.failed_left - a.transition!.failed_left)[0];
   const hardest = levels.filter((row) => !row.low_sample).sort((a, b) => (a.completion ?? 100) - (b.completion ?? 100))[0];
@@ -108,12 +113,12 @@ export type LevelCurve = {
   steepest: number[]; heat: HeatCell[]; summary: string;
 };
 /** The drop to the next level that counts for the picture: only levels with enough players and a next level. */
-export const levelDrop = (row: Pick<LevelRow, 'transition' | 'low_sample'>): number | null => (row.transition?.available && !row.low_sample ? row.transition.drop_percent : null);
+export const levelDrop = (row: Pick<LevelOverview, 'transition' | 'low_sample'>): number | null => (row.transition?.available && !row.low_sample ? row.transition.drop_percent : null);
 
 /** The levels the chart zooms to: from and to level numbers, inclusive. */
 export type LevelWindow = { from: number; to: number };
 /** The rows inside the window; the whole list when there is none or the window holds fewer than three levels. */
-export function zoomedLevels(levels: LevelRow[], window: LevelWindow | null): LevelRow[] {
+export function zoomedLevels<T extends LevelOverview>(levels: T[], window: LevelWindow | null): T[] {
   if (!window) return levels;
   const inside = levels.filter((row) => row.level >= window.from && row.level <= window.to);
   return inside.length >= 3 ? inside : levels;
@@ -122,7 +127,7 @@ export function zoomedLevels(levels: LevelRow[], window: LevelWindow | null): Le
  * The window one step in (half of the levels shown, around their middle) or out (twice as many). Out that
  * reaches every level is no window (null).
  */
-export function zoomWindow(levels: LevelRow[], from: number, to: number, direction: 'in' | 'out'): LevelWindow | null {
+export function zoomWindow(levels: LevelOverview[], from: number, to: number, direction: 'in' | 'out'): LevelWindow | null {
   const all = levels.map((row) => row.level).sort((a, b) => a - b);
   const shown = all.filter((level) => level >= from && level <= to);
   if (!shown.length) return null;
@@ -134,7 +139,7 @@ export function zoomWindow(levels: LevelRow[], from: number, to: number, directi
 }
 
 // The curve (the two steepest drops marked) and one heat cell per level, h0 (no next level) to h6 (the biggest drop).
-export function levelCurve(levels: LevelRow[]): LevelCurve | null {
+export function levelCurve(levels: LevelOverview[]): LevelCurve | null {
   const rows = levels.filter((row) => row.started != null);
   if (rows.length < 2) return null;
   const width = 800, height = 190, left = 40, right = 12, top = 18, bottom = 24;
@@ -185,12 +190,12 @@ export function pickReleases(choices: string[], saved: ReleasePrefs): { a: strin
 }
 
 /** "27.4% · 120" for a row's drop, or — when the next level has no data. */
-export function dropText(row: LevelRow | undefined): string {
+export function dropText(row: LevelOverview | undefined): string {
   return row?.transition?.drop_percent == null ? '—' : `${percent(row.transition.drop_percent)} · ${number(row.transition.total_drop)}${row.low_sample ? ' · small sample' : ''}`;
 }
 
 /** The change in drop from release A to B, in percentage points (one decimal), or null when either side has no drop. */
-export function dropChange(first: LevelRow | undefined, second: LevelRow | undefined): number | null {
+export function dropChange(first: LevelOverview | undefined, second: LevelOverview | undefined): number | null {
   const before = first?.transition?.drop_percent;
   const after = second?.transition?.drop_percent;
   return before == null || after == null ? null : Math.round((after - before) * 10) / 10;

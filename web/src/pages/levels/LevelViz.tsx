@@ -8,14 +8,14 @@ import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactElem
 import { motion } from 'motion/react';
 import { number, percent } from '@/lib/format';
 import { EASE } from '@/lib/motion';
-import type { LevelRow } from '@/lib/types';
+import type { LevelOverview } from '@/lib/types';
 import { heatOf } from './levelDisplay';
 import { levelCurve, zoomedLevels, zoomWindow, type LevelWindow } from './levelMath';
 
 /** A dot on every level reads as noise once there are many levels; the line and the hovered level say enough. */
 const DOT_LIMIT = 40;
 
-export function LevelViz({ levels, dropFlag, onOpen }: { levels: LevelRow[]; dropFlag: number; onOpen: (level: number) => void }): ReactElement | null {
+export function LevelViz({ levels, dropFlag, onOpen }: { levels: LevelOverview[]; dropFlag: number; onOpen: (level: number) => void }): ReactElement | null {
   const [near, setNear] = useState<number | null>(null);
   const [window, setWindow] = useState<LevelWindow | null>(null);
   const [drag, setDrag] = useState<{ from: number; to: number; x: number } | null>(null);

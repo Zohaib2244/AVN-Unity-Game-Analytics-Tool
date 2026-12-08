@@ -1735,6 +1735,11 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         scope: Literal["all", "first_session"] = "all",
         exclude_returners: bool = False,
         tz_offset: TimezoneOffset = 0,
+        limit: Annotated[int, Query(ge=1, le=ch_levels.MAX_PAGE_SIZE)] = ch_levels.PAGE_SIZE,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        sort: ch_levels.LevelSort = "level",
+        level: int | None = None,
+        view: ch_levels.LevelView = "table",
     ):
         return on_ch(
             ch_levels.level_progress,
@@ -1743,6 +1748,11 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             chosen,
             scope,
             exclude_returners=exclude_returners,
+            limit=limit,
+            offset=offset,
+            sort=sort,
+            level=level,
+            view=view,
         )()
 
     @admin_api.get("/v1/games/{game_id}/insights/levels/difficulty")
