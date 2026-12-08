@@ -31,6 +31,9 @@ def backend(tmp_path, monkeypatch, request):
         lan_admin=False,
         access_team_domain="example.cloudflareaccess.com",
         access_audience="test-audience",
+        # These tests add events between identical questions; the read cache would answer
+        # them from before the events arrived (tests/test_readcache.py covers the cache).
+        read_cache_seconds=0,
     )
     with TestClient(create_app(settings, admin=True, access_keys={})) as client:
         yield client
