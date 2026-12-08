@@ -357,3 +357,29 @@ def test_games_without_attempts_say_so(ch_games, games):
     assert levels.attempts(ch_games.clickhouse, game, start, end, {}, 1) == expected
     expected = golden()
     assert levels.designs(ch_games.clickhouse, game, start, end, {}) == expected
+
+
+@pytest.mark.parametrize("game", ["sdk", "crafted"])
+@pytest.mark.parametrize("window", list(WINDOWS))
+@pytest.mark.parametrize("label", LEVEL_FILTERS)
+def test_attempt_results_are_the_attempts_columns(ch_games, games, game, window, label):
+    """The difficulty finder's slim read gives attempts_sql's player, level and result (only
+    Completed and Failed are told apart there)."""
+    from collections import Counter
+
+    from avn_analytics.ch.filters import Binder
+
+    start, end = WINDOWS[window]
+
+    def read(make, outcome):
+        b = Binder()
+        table = make(b, games[game], start, end, FILTERS[label])
+        found = ch_games.clickhouse.read(
+            f"SELECT player, level_number, {outcome} FROM ({table})", b.values, final=True
+        ).result_rows
+        return Counter(found)
+
+    full = read(levels.attempts_sql, "if(result IN ('Completed', 'Failed'), result, '')")
+    assert full == read(levels.attempt_results_sql, "result")
+    if (game, window, label) == ("crafted", "cut", "none"):
+        assert {row[2] for row in full} == {"Completed", "Failed", ""}

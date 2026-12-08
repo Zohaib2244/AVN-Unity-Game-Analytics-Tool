@@ -183,7 +183,8 @@ def _batch_records(clickhouse, game_id, end, filters, scope, members, reader, gr
 
 def player_ranges(clickhouse, game_id, end):
     """Contiguous ranges of players, (low, high) with None for an open end, each holding about
-    query_memory / ROW_BYTES of the game's events before `end`: one range for most games.
+    query_memory / ROW_BYTES of the game's events before `end` (more only by the events of the
+    player who fills it: one player's history is never split): one range for most games.
 
     Every Levels window is per player, so each range is read on its own and the answers merged;
     memory then depends on the range size, not the game's. Ranges, not hashes, because the
@@ -379,14 +380,8 @@ def _table(clickhouse, game_id, start, end, filters, scope, definitions, verbs, 
             "other": Counter(),
         }
     if levels:
-        # Only the first-session and returner reads need each player's history.
-        ranges = (
-            player_ranges(clickhouse, game_id, end)
-            if scope == "first_session" or (filters or {}).get("exclude_returners")
-            else [(None, None)]
-        )
         labelled = {}
-        for players in ranges:
+        for players in player_ranges(clickhouse, game_id, end):
             b = Binder()
             query = sql.labels_sql(
                 b,
