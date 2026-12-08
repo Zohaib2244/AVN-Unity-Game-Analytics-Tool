@@ -419,3 +419,18 @@ def test_acquisition_cohorts_by_source(ch_games, sourced, request, apps, costed)
     )
     _same(expected, reads)
     assert expected["days"]
+
+
+def test_levels_queries_do_not_use_the_replay_event_cap(ch_games, monkeypatch):
+    from avn_analytics import journeys
+    from avn_analytics.ch.pages import levels
+
+    monkeypatch.setattr(journeys, "MAX_FUNNEL_EVENTS", 1)
+    ch, storage, game_id = ch_games.clickhouse, ch_games.storage, ch_games.sdk
+    result = levels.level_progress(ch, storage, game_id, *MONTH)
+    played = result["levels"][0]
+    assert played["started"] > 1
+    features = levels.level_features(ch, storage, game_id, *MONTH)
+    assert features["levels"][0]["started"] == played["started"]
+    group = levels.level_players(ch, storage, game_id, *MONTH, None, played["level"], "started")
+    assert group["counts"]["started"] == played["started"]

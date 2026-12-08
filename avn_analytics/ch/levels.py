@@ -80,8 +80,8 @@ def _python_int(text):
     not fit 64 bits, where toInt64 would wrap)."""
     number = filters._python_float(text)
     return (
-        f"if(isFinite(ifNull({number}, nan)) AND {number} = floor({number})"
-        f" AND abs({number}) < 9.2e18, toInt64({number}), NULL)"
+        "arrayMap(n -> if(isFinite(ifNull(n, nan)) AND n = floor(n)"
+        f" AND abs(n) < 9.2e18, toInt64(n), NULL), [{number}])[1]"
     )
 
 
@@ -122,30 +122,22 @@ def moment_sql(b, definitions, verbs_by_name):
     # 1. the dictionary: the first matching rule mapping to a level moment, per version
     mapped, may_map = _mapped_sql(b, definitions, key_number)
     # 2. a parameter named after a verb, holding a whole number
-    verb_key = (
-        f"arrayFirstOrNull(kv -> {_verb_of(b, 'kv.1')} != ''"
-        f" AND isNotNull({_python_int('kv.2')}) AND ({levelish}"
-        f" OR positionCaseInsensitiveUTF8(kv.1, 'level') > 0), {PAIRS})"
-    )
     by_key = (
-        f"if(isNull({verb_key}), ('', NULL),"
-        f" ({_verb_of(b, f'assumeNotNull({verb_key}).1')},"
-        f" {_python_int(f'assumeNotNull({verb_key}).2')}))"
+        f"arrayFirst(x -> x.1 != '' AND isNotNull(x.2), arrayMap(kv -> "
+        f"({_verb_of(b, 'kv.1')}, if({levelish} OR positionCaseInsensitiveUTF8(kv.1, 'level') > 0,"
+        f" {_python_int('kv.2')}, NULL)), {PAIRS}))"
     )
     # 3. a level-ish name: the verb from its words, else an action/status/state value
     value_verb = (
-        f"arrayFirstOrNull(v -> v != '', arrayMap(kv -> if(lowerUTF8(kv.1) IN"
+        f"arrayFirst(v -> v != '', arrayMap(kv -> if(lowerUTF8(kv.1) IN"
         f" ('action', 'status', 'state'), {_verb_of(b, 'kv.2')}, ''), {PAIRS}))"
     )
     by_name = (
-        f"if(NOT {levelish}, ('', NULL), (if({name_verb} != '', {name_verb},"
-        f" ifNull({value_verb}, '')), {key_number}))"
+        f"if({levelish}, (if({name_verb} != '', {name_verb}, {value_verb}),"
+        f" {key_number}), ('', NULL))"
     )
-    return f"""multiIf(
-        NOT ({levelish} OR {may_map}), ('', NULL),
-        isNotNull(({mapped}).2), {mapped},
-        isNotNull(({by_key}).2), {by_key},
-        ({by_name}).1 != '' AND isNotNull(({by_name}).2), {by_name},
+    return f"""if({levelish} OR {may_map},
+        arrayFirst(x -> x.1 != '' AND isNotNull(x.2), [{mapped}, {by_key}, {by_name}]),
         ('', NULL))"""
 
 

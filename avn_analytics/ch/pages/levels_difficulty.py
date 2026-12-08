@@ -35,22 +35,20 @@ def find(
     table = attempts_sql(b, game_id, start, end, filters)
     levels = rows(
         clickhouse,
-        f"""SELECT level_number AS level, count() AS attempts, uniqExact(player) AS players,
-                   countIf(result = 'Completed') AS completed,
-                   countIf(result = 'Failed') AS failed
-            FROM ({table}) WHERE isNotNull(level_number)
-            GROUP BY level_number ORDER BY level_number""",
+        f"""SELECT level, sum(attempts) AS attempts, countIf(player IS NOT NULL) AS players,
+                   sum(completed) AS completed, sum(failed) AS failed,
+                   countIf(level = furthest) AS stopped
+            FROM (
+                SELECT *, max(level) OVER (PARTITION BY player) AS furthest
+                FROM (
+                    SELECT player, level_number AS level, count() AS attempts,
+                           countIf(result = 'Completed') AS completed,
+                           countIf(result = 'Failed') AS failed
+                    FROM ({table}) WHERE isNotNull(level_number)
+                    GROUP BY player, level
+                )
+            ) GROUP BY level ORDER BY level""",
         b.values,
     )
-    stopped = {
-        row["level"]: row["players"]
-        for row in rows(
-            clickhouse,
-            f"""SELECT furthest AS level, count() AS players FROM (
-                    SELECT player, max(level_number) AS furthest FROM ({table})
-                    WHERE isNotNull(level_number) GROUP BY player)
-                GROUP BY furthest""",
-            b.values,
-        )
-    }
+    stopped = {row["level"]: row.pop("stopped") for row in levels}
     return level_difficulty.answer(levels, stopped, min_attempts, limit)

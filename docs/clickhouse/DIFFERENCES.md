@@ -342,13 +342,12 @@ and player lists (`levels.py`), the Players list's value columns and money sorts
 (`cleanup.delete`) are asked the same questions as their SQLite functions
 (`tests/test_ch_pages_wave_d.py`) and answer identically on the test games except:
 
-### Levels: the same walk, fed from ClickHouse
+### Levels query limits
 
-Not a difference, a note: Levels decides who started, finished, failed, quit or came back by
-walking each player's history in order (`journeys.player_levels`). ClickHouse sends that history,
-player by player and in (client time, event ID) order, to the same Python walk, so every number,
-group and player list is SQLite's, and so are the "Too many events" refusals past
-`MAX_FUNNEL_EVENTS`. An all-SQL version ran out of the query memory limit on the test games.
+ClickHouse counts level progress, features and player-group memberships over ordered history.
+The query time, memory and row limits apply to these reads. Levels no longer rejects a range
+based on `MAX_FUNNEL_EVENTS`. For a player group, the exit captions use the relevant session
+runs and their following launch events. Level numbers use the SQL level-moment rules above.
 
 ### Live events: paged by receipt time
 

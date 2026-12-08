@@ -1253,7 +1253,18 @@ def _endings_by_cause(last_actions):
 
 
 def players_in_group(
-    groups, level, group, offset, limit, sort, last_action, cause=None, ending=None, *, reader=None
+    groups,
+    level,
+    group,
+    offset,
+    limit,
+    sort,
+    last_action,
+    cause=None,
+    ending=None,
+    *,
+    reader=None,
+    counts=None,
 ):
     """One page of a level group's players, from that level's groups."""
     members = groups[group]
@@ -1280,7 +1291,9 @@ def players_in_group(
     return {
         "level": level,
         "group": group,
-        "counts": {name: len(items) for name, items in groups.items()},
+        "counts": counts
+        if counts is not None
+        else {name: len(items) for name, items in groups.items()},
         "last_actions": [
             {"text": text, "players": count}
             for text, count in sorted(last_actions.items(), key=lambda item: (-item[1], item[0]))[
