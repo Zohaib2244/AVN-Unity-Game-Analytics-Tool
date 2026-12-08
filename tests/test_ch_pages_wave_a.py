@@ -11,20 +11,18 @@ from datetime import datetime, timedelta
 
 import fixed_clock
 import pytest
-from ch_pages import AUTH, both_apps, differences, same_answer
+from ch_pages import both_apps, differences, same_answer
 from golden import golden
 from stores import FILTERS, ranges
 from synthetic import ANCHOR
 from test_ch_filters import _segment_filters
 
 from avn_analytics import (
-    churn_risk,
     ingest_meter,
     segment_performance,
     session_state,
     website,
 )
-from avn_analytics.ch.pages import churn as ch_churn
 from avn_analytics.ch.pages import performance as ch_performance
 from avn_analytics.ch.pages import sessions as ch_sessions
 from avn_analytics.ch.pages import summary as ch_summary
@@ -546,109 +544,3 @@ def test_performance_device_groups_match(ch_games, devices, chosen, min_sample):
     assert {row["value"] for row in dimensions["device_tier"]["rows"]} >= {"low", "high"}
     if min_sample == 1 and "app_versions" not in chosen:  # 3.0 alone has too few low phones
         assert expected["findings"]
-
-
-# --- Churn risk -------------------------------------------------------------------------------
-
-
-def _churn_batches():
-    """Players whose session-start days give every state: steady, slipping, gone, long gone, too
-    new, medians of an even number of gaps, ties in days played and ratio, and a test build."""
-    counter = iter(range(1, 100_000))
-    plans = {
-        "steady": [40, 38, 36, 34, 2, 0],
-        "slip-a": [30, 28, 26, 24, 22, 20, 14],
-        "slip-b": [31, 29, 27, 25, 23, 21, 15],
-        "slip-even": [20, 19, 17, 16, 10],
-        "gone": [60, 59, 58, 57, 40],
-        "gone-tie": [61, 60, 59, 58, 41],
-        "long": [140, 139, 138, 100],
-        "new": [3, 1],
-        "every-day": [12, 11, 10, 9, 8, 7, 6, 5],
-        "editor": [50, 49, 48, 30],
-    }
-    batches = []
-    for player, days in plans.items():
-        events = []
-        for number, day in enumerate(days):
-            for name, params in (("session_start", {}), ("level_start", {"level": number})):
-                events.append(
-                    {
-                        "event_id": f"00000000-0000-4000-c000-{next(counter):012d}",
-                        "device_id": f"churn-{player}",
-                        "session_id": f"{player}-{number}",
-                        "app_version": "4.0",
-                        "build": "400",
-                        "platform": "editor" if player == "editor" else "android",
-                        "name": name,
-                        "params": params,
-                        "client_ts": timestamp(ANCHOR - timedelta(days=day, hours=number % 5)),
-                    }
-                )
-        batches.append(events)
-    return batches
-
-
-@pytest.fixture(scope="module")
-def churned(ch_games):
-
-    from avn_analytics.models import Batch, GameCreate
-
-    storage = ch_games.storage
-    game_id = _register(
-        storage, GameCreate(name="Churned", bundle_id="com.avn.chchurned", platform="android")
-    )
-    for events in _churn_batches():
-        storage.ingest(game_id, Batch.model_validate({"events": events}), "DE")
-    return game_id
-
-
-def _churn_game(ch_games, churned, game):
-    return churned if game == "churned" else getattr(ch_games, game)
-
-
-@pytest.mark.parametrize("everything", [False, True])
-@pytest.mark.parametrize("limit", [1, 3, 100])
-@pytest.mark.parametrize("which", churn_risk.CHOICES)
-@pytest.mark.parametrize("game", ["churned", "sdk", "parity"])
-def test_churn_risk_matches(ch_games, churned, game, which, limit, everything):
-    storage, game_id = ch_games.storage, _churn_game(ch_games, churned, game)
-    expected = golden()
-    actual = ch_churn.at_risk(ch_games.clickhouse, storage, game_id, which, limit, everything)
-    assert not differences(expected, actual)
-    if game == "churned":
-        counts = expected["counts"]
-        assert all(counts[state] for state in ("steady", "slipping", "gone", "long_gone"))
-        assert counts["too_new"] and expected["players"]
-
-
-def test_churn_risk_without_sessions(ch_games, delivered):
-    """A game whose players never played on three days: both say why there is no list."""
-    game_id, _ = delivered
-    expected = golden()
-    assert not expected["available"]
-    assert ch_churn.at_risk(ch_games.clickhouse, ch_games.storage, game_id) == expected
-
-
-@pytest.mark.parametrize("game", ["churned", "sdk", "parity"])
-def test_churn_first_day_reads_match(ch_games, churned, game):
-    """The reads behind the first-day notes, asked directly (the test games are too small for
-    the Who stays analysis to name a behaviour, so the page itself doesn't reach them)."""
-    game_id = _churn_game(ch_games, churned, game)
-    assert ch_churn._last_day(ch_games.clickhouse, game_id) == golden()
-    players = golden()
-    keys = ["session_start", "level_start", "APP_ANALYSIS Launch", "AD_ANALYSIS Show", "x"]
-    expected = golden()
-    assert expected
-    actual = ch_churn._first_day_keys(ch_games.clickhouse, game_id, [*players, "nobody"], keys)
-    assert actual == expected
-
-
-def test_churn_risk_routes(ch_games, churned, apps):
-    for game in (churned, ch_games.sdk):
-        path = f"/v1/games/{game}/insights/churn-risk"
-        expected, reads = same_answer(apps, path, state="any", limit=50)
-        assert not differences(expected, reads)
-        text = apps[1].get(f"{path}/export", params={"state": "slipping"}, headers=AUTH)
-        assert text.status_code == 200
-        assert golden() == text.text

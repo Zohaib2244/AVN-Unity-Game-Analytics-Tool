@@ -535,8 +535,8 @@ def _aggregate_sql(b, game_id, condition):
 
 
 def player_group(chips):
-    """The segment conditions of a Players-page group (player_chips.conditions). Cost, paid-back
-    and churn chips need other data: resolve them first (player_chips.resolve_costs)."""
+    """The segment conditions of a Players-page group (player_chips.conditions). Cost and
+    paid-back chips need other data: resolve them first (player_chips.resolve_costs)."""
     from ..player_chips import conditions
 
     return conditions(list(chips))

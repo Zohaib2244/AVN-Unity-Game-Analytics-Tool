@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { gameGroups } from './games';
+import { MOVED_SECTIONS, gameGroups, isSection } from './games';
 import type { Game } from './types';
 
 const game = (over: Partial<Game>): Game => ({ id: over.id || over.bundle_id || 'g', name: 'Tiny Adventures', bundle_id: 'com.studio.tiny', platform: 'android', created_at: '2024-01-01T00:00:00Z', ...over });
@@ -42,5 +42,14 @@ describe('gameGroups', () => {
     expect(all!.archived).toBe(true);
     expect(all!.primary.id).toBe('a');
     expect(all!.last_event).toBeNull();
+  });
+});
+
+describe('removed sections', () => {
+  it('send saved links to the removed stay and risk pages to the Overview', () => {
+    for (const old of ['stay', 'risk']) {
+      expect(isSection(old)).toBe(false);
+      expect(MOVED_SECTIONS[old]).toBe('overview');
+    }
   });
 });

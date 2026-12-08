@@ -33,7 +33,6 @@ from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddle
 from . import (
     avn_events_standard,
     ch,
-    churn_risk,
     cleanup,
     costs,
     device_specs,
@@ -48,14 +47,12 @@ from . import (
     nutbot_commands,
     sdk_package,
     segments,
-    separators,
     usage,
 )
 from .auth import AccessVerifier, Accounts, Principal
 from .ch.pages import acquisition as ch_acquisition
 from .ch.pages import ads as ch_ads
 from .ch.pages import catalog as ch_catalog
-from .ch.pages import churn as ch_churn
 from .ch.pages import device_specs as ch_device_specs
 from .ch.pages import dictionary as ch_dictionary
 from .ch.pages import events_page as ch_events
@@ -73,7 +70,6 @@ from .ch.pages import players_chips as ch_players_chips
 from .ch.pages import players_list as ch_players_list
 from .ch.pages import players_summary as ch_players_summary
 from .ch.pages import retention as ch_retention
-from .ch.pages import separators as ch_separators
 from .ch.pages import sessions as ch_sessions
 from .ch.pages import setup as ch_setup
 from .ch.pages import story as ch_story
@@ -1388,59 +1384,6 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         chosen = resolve_filters(game_id, chosen)
         days = day_range(start, end, tz_offset)
         return on_ch(ch_performance.report, str(game_id), *days, chosen)()
-
-    @admin_api.get("/v1/games/{game_id}/insights/churn-risk")
-    def insights_churn_risk(
-        game_id: UUID,
-        state: Literal["any", "slipping", "gone"] = "any",
-        limit: Annotated[int, Query(ge=1, le=churn_risk.MAX_LISTED)] = 100,
-    ):
-        """Players quiet longer than their own habit (churn_risk.py); as of the last data day."""
-        return on_ch(ch_churn.at_risk, str(game_id), state, limit)()
-
-    @admin_api.get("/v1/games/{game_id}/insights/churn-risk/export")
-    def churn_risk_export(
-        game_id: UUID,
-        principal: Current,
-        state: Literal["any", "slipping", "gone"] = "any",
-    ):
-        result = on_ch(ch_churn.at_risk, str(game_id), state, everything=True)()
-        if not result["available"]:
-            raise HTTPException(404, result["note"])
-        accounts.audit(principal, "export.download", str(game_id), f"churn risk ({state})")
-        return Response(
-            churn_risk.csv_text(result),
-            media_type="text/csv; charset=utf-8",
-            headers={
-                "Content-Disposition": f'attachment; filename="{game_id}-at-risk-{state}.csv"',
-                "Cache-Control": "no-store",
-            },
-        )
-
-    @admin_api.get("/v1/games/{game_id}/insights/separators")
-    def insights_separators(
-        game_id: UUID,
-        start: DateParam,
-        end: DateParam,
-        chosen: Filtered,
-        tz_offset: TimezoneOffset = 0,
-        outcome: Literal["day_1", "day_3", "day_7", "pays"] = "day_7",
-        window_days: Annotated[int, Query(ge=1, le=separators.MAX_WINDOW)] = 1,
-    ):
-        chosen = resolve_filters(game_id, chosen)
-        days = day_range(start, end, tz_offset)
-        if outcome in ("day_1",) and window_days > 1 or outcome == "day_3" and window_days > 3:
-            raise HTTPException(
-                400, f"To look at {window_days} days of play, ask about a later day."
-            )
-        return on_ch(
-            ch_separators.analyse,
-            str(game_id),
-            *days,
-            chosen,
-            outcome,
-            window_days,
-        )()
 
     @admin_api.get("/v1/games/{game_id}/insights/acquisition")
     def insights_acquisition(

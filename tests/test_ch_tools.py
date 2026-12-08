@@ -341,8 +341,6 @@ def test_tools_use_clickhouse(ch_games):
         "get_level_attempts": {"level": 1},
         "get_level_designs": {},
         "get_level_outliers": {},
-        "get_who_stays": {},
-        "get_churn_risk": {},
         "get_where_it_breaks": {},
         "run_funnel": {"steps": steps},
         "get_journeys": {"steps": steps},

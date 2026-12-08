@@ -146,7 +146,6 @@ def test_cost_memberships_are_not_truncated_or_limited_by_sql_variables(tmp_path
         storage,
         game["id"],
         [{"cost": "paid_back", "min": 100, "max": None}],
-        members=lambda _: [],
         cost_values=lambda: values,
     )
     assert len(found[0]["players"]) == 25_001
@@ -167,3 +166,15 @@ def test_cost_memberships_are_not_truncated_or_limited_by_sql_variables(tmp_path
 def test_invalid_chip_numbers_and_comparisons_cannot_be_saved(chip):
     with pytest.raises(ValueError):
         player_chips.conditions([chip])
+
+
+def test_a_removed_chip_kind_is_read_without_it():
+    """A saved group made while a chip kind was still offered keeps working: that chip no longer
+    narrows it, and unknown kinds are still refused."""
+    earned = {"kind": "earned", "min": 1}
+    for kind in player_chips.RETIRED:
+        retired = {"kind": kind, "value": "any"}
+        assert player_chips.conditions([retired, earned]) == player_chips.conditions([earned])
+        assert player_chips.conditions([retired]) == []
+    with pytest.raises(ValueError):
+        player_chips.conditions([{"kind": "nonsense"}])

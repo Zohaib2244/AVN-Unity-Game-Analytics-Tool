@@ -9,8 +9,7 @@ through insights.where honours it. Two kinds of condition come out of here:
 - aggregate conditions ({"aggregate": ...}): a per-player sum, count or extreme over some events,
   between a minimum and a maximum (see segments.clause);
 - player lists ({"players": [...]}) for what SQL alone can't say: whether a player has paid back
-  what they cost, which needs the cost service's numbers (costs.py), or has gone quiet longer than
-  their own habit (churn_risk.py).
+  what they cost, which needs the cost service's numbers (costs.py).
 
 The chip shapes are checked here; anything unexpected is a ValueError with a sentence for people.
 """
@@ -44,9 +43,11 @@ KINDS = (
     "days_active",
     "sessions",
     "last_seen",
-    "churn_risk",
     "event",
 )
+# Kinds no longer offered. A saved group (or a browser's remembered one) that still holds one is
+# read without it, so the rest of the group and the other groups' counts keep working.
+RETIRED = ("churn_risk",)
 
 
 def _values(chip):
@@ -99,6 +100,8 @@ def conditions(chips, now=None):
     now = now or datetime.now(UTC)
     found = []
     for chip in chips:
+        if isinstance(chip, dict) and chip.get("kind") in RETIRED:
+            continue
         if not isinstance(chip, dict) or chip.get("kind") not in KINDS:
             raise ValueError("Unknown kind of condition.")
         kind = chip["kind"]
@@ -228,13 +231,6 @@ def conditions(chips, now=None):
                     stamp(beyond) if beyond is not None else None,
                 )
             )
-        elif kind == "churn_risk":
-            from .churn_risk import CHOICES
-
-            value = chip.get("value") or "any"
-            if value not in CHOICES:
-                raise ValueError("At risk is slipping, gone or either.")
-            found.append({"churn": value})
         elif kind == "event":
             event = str(chip.get("event") or "")[:NAME_LIMIT]
             if not event:
@@ -283,21 +279,17 @@ def conditions(chips, now=None):
     return found
 
 
-def resolve_costs(storage, game_id, found, *, members, cost_values):
-    """Turn {"cost": ...} and {"churn": ...} placeholders into lists of the players who meet them:
-    their campaign's cost per install on their install day (cost), their ad revenue over it
-    (paid_back, in %), or those who have gone quiet longer than usual (churn_risk).
+def resolve_costs(storage, game_id, found, *, cost_values):
+    """Turn {"cost": ...} placeholders into lists of the players who meet them: their campaign's
+    cost per install on their install day (cost) or their ad revenue over it (paid_back, in %).
 
-    members(which) and cost_values() read them (ch/pages/players_chips.py)."""
-    if not any("cost" in item or "churn" in item for item in found):
+    cost_values() reads them (ch/pages/players_chips.py)."""
+    if not any("cost" in item for item in found):
         return found
 
     value = None
     resolved = []
     for item in found:
-        if "churn" in item:
-            resolved.append({"players": members(item["churn"])})
-            continue
         if "cost" not in item:
             resolved.append(item)
             continue

@@ -12,7 +12,7 @@ const empty: UsageReport = {
 
 describe('usage breakdown', () => {
   it('labels only the declared route or tool', () => {
-    expect(taskLabel('/v1/games/{game_id}/insights/churn-risk/export')).toBe('Churn risk · Export');
+    expect(taskLabel('/v1/games/{game_id}/insights/acquisition/cohorts')).toBe('Acquisition · Cohorts');
     expect(taskLabel('/v1/db-health')).toBe('Server status · Databases');
     expect(taskLabel('/v1/games/{game_id}/insights/something-new')).toBe('Something new');
     expect(taskLabel('get_ltv')).toBe('Lifetime value');

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { blankChip, chipReady, chipWords, chipsFromSearch, groupParam, groupSummary, type Chip } from './chips';
+import { blankChip, chipReady, chipWords, chipsFromSearch, groupParam, groupSummary, knownChips, type Chip, type ChipKind } from './chips';
 
 describe('player group chips', () => {
   it('read as plain sentences', () => {
@@ -33,6 +33,11 @@ describe('player group chips', () => {
     expect(chipsFromSearch({ chip: '{"kind":"event"}' })).toEqual([]);
     expect(chipsFromSearch({ chip: 'not json' })).toEqual([]);
     expect(chipsFromSearch({})).toEqual([]);
+  });
+
+  it('drops chips of a kind no longer offered from a saved or remembered group', () => {
+    const kept: Chip = { kind: 'earned', min: 1, max: null };
+    expect(knownChips([{ kind: 'removed' as ChipKind, value: 'paid' }, kept])).toEqual([kept]);
   });
 });
 
