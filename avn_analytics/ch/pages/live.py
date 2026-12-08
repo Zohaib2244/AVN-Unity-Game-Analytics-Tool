@@ -10,19 +10,19 @@ from . import time_text
 
 
 def counts(clickhouse, game_id, recent_from, versions_from, hours_from, versions_shown):
-    """(last receipt, events and players since recent_from, {"YYYY-MM-DDTHH": events} since
-    hours_from, the busiest versions since versions_from), as ingest_meter._counts."""
+    """Return the last receipt, live meter counts, busiest versions and all-time row count."""
     b = Binder()
     received = "events.server_time"
     recent = b.time(recent_from)
     hour = f"formatDateTime(toStartOfHour({received}), '%Y-%m-%dT%H', 'UTC')"
-    last, events, players, hours, versions = clickhouse.read(
+    last, events, players, hours, versions, total = clickhouse.read(
         f"""SELECT maxOrNull({received}),
                    countIf({received} >= {recent}),
                    uniqExactIf(events.player, {IDENTIFIED} AND {received} >= {recent}),
                    sumMapIf([{hour}], [toUInt64(1)], {received} >= {b.time(hours_from)}),
                    sumMapIf([{DIMENSIONS["app_version"]}], [toUInt64(1)],
-                            {received} >= {b.time(versions_from)})
+                            {received} >= {b.time(versions_from)}),
+                   count()
             FROM events WHERE events.game_id = {b.game(game_id)}""",
         b.values,
     ).result_rows[0]
@@ -33,4 +33,5 @@ def counts(clickhouse, game_id, recent_from, versions_from, hours_from, versions
         players,
         dict(zip(*hours, strict=True)),
         [{"version": name, "events": count} for name, count in busiest[:versions_shown]],
+        total,
     )

@@ -130,8 +130,7 @@ def test_live_meter_matches(ch_games, game, later):
     now = golden() + later
     expected = golden()
     actual = ingest_meter.ingest_meter(storage, game_id, now, clickhouse=ch_games.clickhouse)
-    # The stored size was the SQLite file's; it is now the ClickHouse parts' (DIFFERENCES.md).
-    assert actual.pop("stored_bytes") > 0
+    assert actual.pop("stored_bytes") == storage.events_bytes(game_id) > 0
     expected.pop("stored_bytes")
     assert actual == expected
     if later < timedelta(minutes=5):
