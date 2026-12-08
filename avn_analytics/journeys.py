@@ -290,7 +290,7 @@ def route(query):
 
 def flow(labeler, player, status, last, events, one_session):
     """One player's flow: the shape of the events between the two steps and how it ended."""
-    chapters = stories.story(events, labeler)
+    chapters = stories.story(events, labeler, describe_sessions=False)
     signature = stories.story_signature(chapters, one_session)
     shown = signature[:MAX_SIGNATURE] + (("…",) if len(signature) > MAX_SIGNATURE else ())
     segments = [segment for chapter in chapters for segment in chapter["segments"]]

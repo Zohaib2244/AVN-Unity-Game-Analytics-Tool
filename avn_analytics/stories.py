@@ -702,7 +702,7 @@ def compress(items):
     return segments
 
 
-def story(events, labeler, include_hidden=False):
+def story(events, labeler, include_hidden=False, *, describe_sessions=True):
     """Sessions as chapters: [{number, start, end, seconds, gap, segments}]."""
     sessions, order = {}, []
     for event in events:
@@ -712,15 +712,22 @@ def story(events, labeler, include_hidden=False):
             order.append(key)
         sessions[key].append(event)
     chapters, previous_end = [], None
-    now = session_state.clock()
+    now = session_state.clock() if describe_sessions else None
     ordered = sorted(order, key=lambda k: sessions[k][0]["client_ts"])
     for index, key in enumerate(ordered, start=1):
         raw = sessions[key]
         start, end = raw[0]["client_ts"], raw[-1]["client_ts"]
-        state = SessionState()
-        for e in raw:
-            received = e.get("server_ts") or e["client_ts"]
-            state.add(e["name"], e["client_ts"], received, e["params"].get("seq"), e["params"])
+        summary = {}
+        if describe_sessions:
+            state = SessionState()
+            for e in raw:
+                received = e.get("server_ts") or e["client_ts"]
+                state.add(e["name"], e["client_ts"], received, e["params"].get("seq"), e["params"])
+            summary = {
+                field: value
+                for field, value in state.summary(now).items()
+                if field in CHAPTER_STATE
+            }
         items = clean_events(raw, labeler, include_hidden)
         chapters.append(
             {
@@ -728,11 +735,7 @@ def story(events, labeler, include_hidden=False):
                 "session_id": key,
                 "start": start,
                 "end": end,
-                **{
-                    field: value
-                    for field, value in state.summary(now).items()
-                    if field in CHAPTER_STATE
-                },
+                **summary,
                 "gap": round(_seconds(previous_end, start), 1) if previous_end else None,
                 "events": len(raw),
                 "segments": compress(items),

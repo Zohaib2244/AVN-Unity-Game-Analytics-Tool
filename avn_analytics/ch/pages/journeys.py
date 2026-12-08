@@ -8,10 +8,9 @@ step's session when the span is one session, without the ignored names) until th
 MAX_PLAYER_EVENTS events (continued). Here that walk is worked out per player in SQL with array
 functions over the player's events in (client time, event ID) order: where the walk starts, where
 each of the three endings would fall, the first of them, the events kept between and the last
-event the walk looked at. Python receives only those events (at most MAX_PLAYER_EVENTS per player,
-each read from its envelope as received, `raw`, so names, times and parameters are what SQLite
-kept) and words each flow with journeys.flow (stories.story, which applies the game's dictionary),
-then groups them as on SQLite.
+event the walk looked at. Python receives those events' timestamps and session IDs, plus the
+typed parameters of the visible events. journeys.flow applies the game's dictionary and composes
+the story text.
 
 There is no "too many events" refusal (DIFFERENCES.md, "No size refusal (Journeys)").
 
@@ -19,6 +18,7 @@ Read with FINAL: a duplicate event would be walked twice.
 """
 
 import json
+from functools import lru_cache
 
 from ... import journeys, stories
 from ..filters import IDENTIFIED, Binder, Scope, step_sql
@@ -82,15 +82,23 @@ def player_flows(clickhouse, storage, game_id, start, end, query):
     b = Binder()
     scope = Scope(b, game_id, start, end, query.get("filters"))
     flows = _flows_sql(b, scope, origin, goal, window, one_session, ignore)
+    hidden = stories.BOUNDARY_EVENTS | {
+        name for name in labeler.definitions if labeler.hidden(name)
+    }
+    visible = f"added AND e.name NOT IN {b.texts(sorted(hidden))}"
     found = rows(
         exact(clickhouse),
-        f"""SELECT f.player AS player, f.status AS status, f.last AS last,
-                   has(f.picked, e.event_id) AS added, e.raw AS raw
+        f"""SELECT f.player AS player, f.status AS status, e.event_id = f.last AS is_last,
+                   has(f.picked, e.event_id) AS added, e.name AS name,
+                   JSONExtractString(e.raw, 'client_ts') AS at,
+                   if(added, JSONExtractRaw(e.raw, 'session_id'), '') AS session_id,
+                   if({visible}, JSONExtractRaw(e.raw, 'app_version'), '') AS version,
+                   if({visible}, JSONExtractRaw(e.raw, 'params'), '') AS params
             FROM (SELECT player, status, last, picked,
                          arrayJoin(arrayDistinct(arrayPushBack(picked, last))) AS wanted
                   FROM ({flows})) AS f
             INNER JOIN (SELECT events.event_id AS event_id, events.raw AS raw,
-                               events.client_time AS client_time
+                               events.client_time AS client_time, events.name AS name
                         FROM {scope.from_sql}
                         WHERE {scope.where} AND {IDENTIFIED}) AS e ON e.event_id = f.wanted
             ORDER BY player, e.client_time, e.event_id""",
@@ -98,6 +106,7 @@ def player_flows(clickhouse, storage, game_id, start, end, query):
     )
     results = []
     current = None
+    sent_value = lru_cache(maxsize=4096)(json.loads)
 
     def finish():
         if current is not None:
@@ -121,17 +130,16 @@ def player_flows(clickhouse, storage, game_id, start, end, query):
                 "last": None,
                 "events": [],
             }
-        event = json.loads(row["raw"])
-        if event["event_id"] == row["last"]:
-            current["last"] = event["client_ts"]
+        if row["is_last"]:
+            current["last"] = row["at"]
         if row["added"]:
             current["events"].append(
                 {
-                    "name": event["name"],
-                    "client_ts": event["client_ts"],
-                    "session_id": event.get("session_id"),
-                    "params": event.get("params") or {},
-                    "app_version": event.get("app_version"),
+                    "name": row["name"],
+                    "client_ts": row["at"],
+                    "session_id": sent_value(row["session_id"]) if row["session_id"] else None,
+                    "params": (json.loads(row["params"]) or {}) if row["params"] else {},
+                    "app_version": sent_value(row["version"]) if row["version"] else None,
                 }
             )
     finish()
