@@ -1,7 +1,7 @@
 {
   "name": "avn-analytics-web",
   "private": true,
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "AVN Analytics admin website: React + TypeScript + Vite on @avn/ui (avn-ux, avn-family)",
   "type": "module",
   "scripts": {
