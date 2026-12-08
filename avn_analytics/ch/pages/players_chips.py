@@ -5,7 +5,7 @@ and money of the listed players (player_chips.player_values, beside `insights/pl
 
 A chip is a segment condition (player_chips.conditions), so a group's members are the players
 that ch/filters.segment_sql keeps: all counts are one grouped query over the range's players.
-Cost, paid-back and churn chips name players found elsewhere (the cost service, Churn risk);
+Cost and paid-back chips name players found elsewhere (the cost service);
 player_chips.resolve_costs turns them into player lists first, as on the SQLite path.
 """
 
@@ -14,7 +14,7 @@ from functools import partial
 from ... import player_chips
 from ..filters import IDENTIFIED, Binder, Scope, segment_sql
 from ..players import summary, summary_sql
-from . import acquisition, churn, exact, rows
+from . import acquisition, exact, rows
 
 
 def options(clickhouse, storage, game_id):
@@ -99,14 +99,13 @@ def player_values(clickhouse, storage, game_id, players):
 
 
 def resolved(clickhouse, storage, game_id, chips):
-    """player_chips.resolved: cost and churn chips resolved from ClickHouse event reads (and the
-    cost records), as player lists."""
+    """player_chips.resolved: cost chips resolved from the cost records and ClickHouse's
+    acquisition read, as player lists."""
     clickhouse = exact(clickhouse)
     return player_chips.resolve_costs(
         storage,
         game_id,
         player_chips.conditions(chips),
-        members=partial(churn.members, clickhouse, storage, game_id),
         cost_values=lambda: player_chips._cost_values(
             storage, game_id, loader=partial(acquisition.load, clickhouse)
         ),

@@ -15,13 +15,13 @@ export type ChipKind =
   | 'ad_format' | 'ad_network' | 'ad_creative' | 'ad_failed' | 'earned'
   | 'paid_back' | 'cost'
   | 'highest_level' | 'stopped_on'
-  | 'days_active' | 'sessions' | 'last_seen' | 'churn_risk'
+  | 'days_active' | 'sessions' | 'last_seen'
   | 'event';
 
 export type Chip = {
   kind: ChipKind;
   values?: string[];
-  value?: 'paid' | 'organic' | 'none' | 'any' | 'slipping' | 'gone';
+  value?: 'paid' | 'organic' | 'none';
   min?: number | null; max?: number | null;
   from?: string; to?: string;
   level?: number;
@@ -41,7 +41,7 @@ export const MENU: Array<{ heading: string; items: Array<{ kind: ChipKind; label
   { heading: 'Ads', items: [{ kind: 'ad_format', label: 'Saw a format' }, { kind: 'ad_network', label: 'Saw a network' }, { kind: 'ad_creative', label: 'Saw a creative' }, { kind: 'ad_failed', label: 'Had an ad fail' }, { kind: 'earned', label: 'Earned from ads' }] },
   { heading: 'Money', items: [{ kind: 'paid_back', label: 'Paid back their cost' }, { kind: 'cost', label: 'Cost to acquire' }] },
   { heading: 'Progress', items: [{ kind: 'highest_level', label: 'Highest level' }, { kind: 'stopped_on', label: 'Stopped on a level' }] },
-  { heading: 'Activity', items: [{ kind: 'days_active', label: 'Days active' }, { kind: 'sessions', label: 'Sessions' }, { kind: 'last_seen', label: 'Last seen' }, { kind: 'churn_risk', label: 'At risk' }] },
+  { heading: 'Activity', items: [{ kind: 'days_active', label: 'Days active' }, { kind: 'sessions', label: 'Sessions' }, { kind: 'last_seen', label: 'Last seen' }] },
   { heading: 'Anything else', items: [{ kind: 'event', label: 'Did an event…' }, { kind: 'event', label: 'Never did an event…', never: true }] },
 ];
 
@@ -50,7 +50,6 @@ export function blankChip(kind: ChipKind, never = false): Chip {
   if (VALUE_KINDS[kind]) return { kind, values: [] };
   switch (kind) {
     case 'install_type': return { kind, value: 'paid' };
-    case 'churn_risk': return { kind, value: 'any' };
     case 'installed': return { kind, from: '', to: '' };
     case 'ad_failed': return { kind, values: [] };
     case 'earned': return { kind, min: 0.5, max: null };
@@ -102,7 +101,6 @@ export function chipWords(chip: Chip): [string, string] {
     case 'days_active': return ['played on', `${rangeText(chip, plainNumber)} days`];
     case 'sessions': return ['played', `${rangeText(chip, plainNumber)} sessions`];
     case 'last_seen': return chip.more_than_days != null ? ['not seen for', `${plainNumber(chip.more_than_days)}+ days`] : ['seen in the last', `${plainNumber(chip.within_days ?? 0)} days`];
-    case 'churn_risk': return ['are', chip.value === 'slipping' ? 'slipping away' : chip.value === 'gone' ? 'gone quiet for good' : 'at risk of leaving'];
     case 'event': {
       const name = chip.event || '…';
       const test = chip.param ? chip.op ? ` with ${chip.param} ${OP_WORDS[chip.op] ?? chip.op}${valuelessOp(chip.op) ? '' : ` ${chip.rule_value ?? ''}`}` : ` with ${chip.param} ${orList(chip.values)}` : '';
@@ -133,7 +131,10 @@ export function groupParam(chips: Chip[]): string {
 /** A one-line summary of a saved group for the side list. */
 export const groupSummary = (chips: Chip[]): string => chips.map((chip) => chipWords(chip).join(' ')).join(' · ');
 
-const CHIP_KINDS: ChipKind[] = ['campaign', 'media_source', 'install_type', 'installed', 'ad_format', 'ad_network', 'ad_creative', 'ad_failed', 'earned', 'paid_back', 'cost', 'highest_level', 'stopped_on', 'days_active', 'sessions', 'last_seen', 'churn_risk', 'event'];
+const CHIP_KINDS: ChipKind[] = ['campaign', 'media_source', 'install_type', 'installed', 'ad_format', 'ad_network', 'ad_creative', 'ad_failed', 'earned', 'paid_back', 'cost', 'highest_level', 'stopped_on', 'days_active', 'sessions', 'last_seen', 'event'];
+
+/** The chips of a kind still offered: a saved or remembered group may hold one of a kind since removed. */
+export const knownChips = (chips: Chip[]): Chip[] => chips.filter((chip) => CHIP_KINDS.includes(chip.kind));
 
 /** One chip sent whole as `chip=` (a finding's "See players"): kept only when it is a known, complete chip. */
 function chipFromJSON(text: string): Chip[] {
@@ -143,7 +144,7 @@ function chipFromJSON(text: string): Chip[] {
   } catch { return []; }
 }
 
-/** "See these players" from Ads, Acquisition or Who stays arrives as campaign= / source= / install= / chip=: turn it into chips. */
+/** "See these players" from Ads or Acquisition arrives as campaign= / source= / install= / chip=: turn it into chips. */
 export function chipsFromSearch(search: Record<string, string | undefined>): Chip[] {
   if (search.chip) return chipFromJSON(search.chip);
   if (search.campaign && search.source) return [{ kind: 'media_source', values: [search.source] }, { kind: 'campaign', values: [search.campaign] }];

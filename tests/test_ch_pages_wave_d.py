@@ -122,7 +122,6 @@ def test_chips(ch_games, game):
     for chip in (
         {"kind": "cost", "min": 0},
         {"kind": "paid_back", "min": 0},
-        {"kind": "churn_risk", "value": "any"},
     ):
         _same(
             golden(),
@@ -131,7 +130,7 @@ def test_chips(ch_games, game):
 
 
 def test_cost_chips(ch_games, monkeypatch):
-    """Cost, paid-back and churn chips with cost rows for every campaign: the same players, the
+    """Cost and paid-back chips with cost rows for every campaign: the same players, the
     same group counts and the same listed values."""
     from dataclasses import replace
 
@@ -155,8 +154,6 @@ def test_cost_chips(ch_games, monkeypatch):
         {"kind": "cost", "min": 0},
         {"kind": "cost", "min": 4, "max": 6},
         {"kind": "paid_back", "min": 1},
-        {"kind": "churn_risk", "value": "any"},
-        {"kind": "churn_risk", "value": "gone"},
     )
     for chip in chips:
         expected = golden()

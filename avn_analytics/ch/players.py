@@ -1,6 +1,6 @@
 """Per-player lifetime facts in ClickHouse, as grouped queries over the events.
 
-Three kinds of per-player rows (read by retention starts, Acquisition, Who stays, Ad impact, the
+Three kinds of per-player rows (read by retention starts, Acquisition, Ad impact, the
 Players chips and the install-source segments), worked out when asked instead of kept:
 
 - `summary_sql`: one row per player: first and last client and server time, events, the first
@@ -262,7 +262,7 @@ def summary(clickhouse, game_id, players):
 def first_open_cohort_sql(b, game_id, start, end, chosen=None):
     """SQL: (pid, cday, first_time, country, platform, app_version) of the players whose first
     `first_open` under the filters falls in [start, end), with the dimensions of that event: the
-    cohort of Acquisition, Who stays and Ad impact."""
+    cohort of Acquisition and Ad impact."""
     scope = filters.Scope(b, game_id, start, end, chosen)
     key = KEY
     dimensions = ", ".join(
