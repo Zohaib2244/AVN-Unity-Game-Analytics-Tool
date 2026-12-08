@@ -510,7 +510,7 @@ curl --fail-with-body http://127.0.0.1:8100/v1/events \
 | Saved funnels | `GET` / `POST /v1/games/{id}/insights/funnels`, `PUT` / `DELETE /v1/games/{id}/insights/funnels/{funnel_id}` |
 | Saved timeline highlights | `GET` / `POST /v1/games/{id}/insights/highlights`, `PUT` / `DELETE /v1/games/{id}/insights/highlights/{rule_id}` (`name`, `color`, `conditions`; game access required) |
 | Retention cohorts | `GET /v1/games/{id}/insights/retention?start=…&end=…` (accepts the filter parameters) |
-| Level progress | `GET /v1/games/{id}/insights/levels?start=…&end=…` (`scope=all` or `first_session`; optional `exclude_returners=true` excludes observed returners from the entire player group; also supported by `/insights/levels/features` and `/insights/levels/players`; accepts the filter parameters) |
+| Level progress | `GET /v1/games/{id}/insights/levels?start=…&end=…` (`scope=all` or `first_session`; optional `exclude_returners=true` excludes observed returners from the entire player group; also supported by `/insights/levels/features` and `/insights/levels/players`; accepts the filter parameters; `labels=false` leaves out each level's `powerups`, `top_powerups`, `other_events` and `top_other` and skips the read behind them, which the website does) |
 | Player information, device specs | `GET /v1/games/{id}/insights/device-specs?player=…` (contacts Wikipedia; only when called) |
 | Analytics processing (global admin) | `GET` / `PUT /v1/admin/analytics-worker`; PUT `{"desired": "running"}` or `{"desired": "stopped"}`; status separates desired, acknowledged state, heartbeat, progress and errors |
 | Slow-read hint for an authorized game | `GET /v1/games/{id}/insights/processing` returns only `{paused}` |

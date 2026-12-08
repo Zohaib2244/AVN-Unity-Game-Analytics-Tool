@@ -240,3 +240,64 @@ def test_labels_read_only_the_parameters_a_label_can_show(ch_games):
     )
     groups = [row[1] for row in clickhouse.read(query, b.values).result_rows]
     assert groups.count("shop_view") == 2 and groups.count("promo") == 2
+
+
+def _counted(monkeypatch, module, name):
+    """Count the calls to module.name, which still runs."""
+    calls = []
+    real = getattr(module, name)
+
+    def spy(*args, **kwargs):
+        calls.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, spy)
+    return calls
+
+
+def _clear(*calls):
+    for found in calls:
+        found.clear()
+
+
+def _without_labels(answer):
+    rows = [
+        {k: v for k, v in row.items() if k not in levels.LABEL_FIELDS} for row in answer["levels"]
+    ]
+    return {**answer, "levels": rows}
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_labels_false_is_the_answer_without_the_label_fields_and_skips_their_read(
+    ch_games, monkeypatch, count
+):
+    s, gid, clickhouse = ch_games.storage, ch_games.sdk, ch_games.clickhouse
+    if count > 1:
+        _ranges(monkeypatch, clickhouse, _history(clickhouse, gid), count)
+    ranges = _counted(monkeypatch, levels, "player_ranges")
+    label_reads = _counted(monkeypatch, sql, "labels_sql")
+    reads = {
+        "table": {},
+        "first": {"scope": "first_session", "exclude_returners": True},
+        "paged": {"limit": 3, "sort": "drop"},
+        "later page": {"limit": 3, "offset": 3},
+        "level": {"level": 2},
+    }
+    for name, options in reads.items():
+        _clear(ranges, label_reads)
+        full = levels.level_progress(clickhouse, s, gid, *MONTH, **options)
+        assert len(ranges) == 1, name  # the counts and the labels share one run
+        assert len(label_reads) == len(levels.player_ranges(clickhouse, gid, MONTH[1])) >= count
+        _clear(ranges, label_reads)
+        plain = levels.level_progress(clickhouse, s, gid, *MONTH, labels=False, **options)
+        assert len(ranges) == 1 and not label_reads, name
+        assert full["levels"], name
+        assert all(not set(levels.LABEL_FIELDS) & set(row) for row in plain["levels"])
+        assert plain == _without_labels(full), name
+    # The game has labels to leave out.
+    full = levels.level_progress(clickhouse, s, gid, *MONTH)
+    assert any(row["top_powerups"] or row["top_other"] for row in full["levels"])
+    for view in ("summary", "position"):
+        _clear(ranges, label_reads)
+        levels.level_progress(clickhouse, s, gid, *MONTH, view=view, level=2, labels=False)
+        assert len(ranges) == 1 and not label_reads

@@ -27,6 +27,9 @@ MAX_PAGE_SIZE = 200
 # SDK-shaped game they peak at 450-550 bytes per history event. A game is read in buckets of
 # players with at most query_memory / ROW_BYTES events each, so a bucket peaks near half the cap.
 ROW_BYTES = 1200
+# The row fields journeys.render_levels fills from the label read (the top power-ups and other
+# events per level). The website shows none of them, so its requests skip that read.
+LABEL_FIELDS = ("powerups", "top_powerups", "other_events", "top_other")
 
 
 def _sqlite_value(value):
@@ -258,9 +261,9 @@ def _inputs(clickhouse, storage, game_id, scope, filters, exclude_returners):
     return clickhouse, definitions, verbs, filters
 
 
-def _counts(clickhouse, game_id, start, end, filters, scope, definitions, verbs):
+def _counts(clickhouse, game_id, start, end, filters, scope, definitions, verbs, ranges):
     found = []
-    for players in player_ranges(clickhouse, game_id, end):
+    for players in ranges:
         b = Binder()
         moment = event_levels.moment_sql(b, definitions, verbs)
         source = sql.classified(b, game_id, start, end, filters, scope, moment, players=players)
@@ -344,7 +347,20 @@ def _highlights(overview):
     }, sorted(drops.items())
 
 
-def _table(clickhouse, game_id, start, end, filters, scope, definitions, verbs, counts, numbers):
+def _table(
+    clickhouse,
+    game_id,
+    start,
+    end,
+    filters,
+    scope,
+    definitions,
+    verbs,
+    counts,
+    numbers,
+    ranges,
+    labels,
+):
     transitions, levels = {}, {}
     for number in numbers:
         r = counts[number]
@@ -379,9 +395,9 @@ def _table(clickhouse, game_id, start, end, filters, scope, definitions, verbs, 
             "powerups": Counter(),
             "other": Counter(),
         }
-    if levels:
+    if levels and labels:
         labelled = {}
-        for players in player_ranges(clickhouse, game_id, end):
+        for players in ranges:
             b = Binder()
             query = sql.labels_sql(
                 b,
@@ -436,12 +452,17 @@ def level_progress(
     sort: LevelSort = "level",
     level=None,
     view: LevelView = "table",
+    labels: bool = True,
 ):
-    """Level measures for a page, or the full answer for the analysis tools."""
+    """Level measures for a page, or the full answer for the analysis tools.
+
+    labels=False leaves out LABEL_FIELDS and skips the read behind them (the website's table)."""
     clickhouse, definitions, verbs, filters = _inputs(
         clickhouse, storage, game_id, scope, filters, exclude_returners
     )
-    counts = _counts(clickhouse, game_id, start, end, filters, scope, definitions, verbs)
+    # Each run counts the game's whole history: the counts and the labels share one.
+    ranges = player_ranges(clickhouse, game_id, end)
+    counts = _counts(clickhouse, game_id, start, end, filters, scope, definitions, verbs, ranges)
     threshold = storage.analytics_thresholds(game_id)["levels_min_players"]
     if view == "summary":
         # Charts and release comparisons only use these measures. Leave the event labels and
@@ -475,7 +496,18 @@ def level_progress(
     else:
         selected = numbers
     scan = _table(
-        clickhouse, game_id, start, end, filters, scope, definitions, verbs, counts, selected
+        clickhouse,
+        game_id,
+        start,
+        end,
+        filters,
+        scope,
+        definitions,
+        verbs,
+        counts,
+        selected,
+        ranges,
+        labels,
     )
     scan["anonymous_events"] = (
         _anonymous(clickhouse, game_id, start, end, filters) if not offset else 0
@@ -484,6 +516,10 @@ def level_progress(
     # The renderer serves the unpaged tools too, and normally emits only level order.
     by_level = {row["level"]: row for row in answer["levels"]}
     answer["levels"] = [by_level[number] for number in selected]
+    if not labels:
+        for row in answer["levels"]:
+            for field in LABEL_FIELDS:
+                del row[field]
     if level is not None:
         answer["neighbors"] = neighbors
     elif overview is not None:

@@ -11,7 +11,14 @@ from test_group_library import saved
 from test_highlights import rule
 
 from avn_analytics import readcache
-from avn_analytics.api import ch_funnel, ch_players_chips, ch_summary, cleanup, create_app
+from avn_analytics.api import (
+    ch_funnel,
+    ch_levels,
+    ch_players_chips,
+    ch_summary,
+    cleanup,
+    create_app,
+)
 from avn_analytics.config import Settings
 
 
@@ -68,6 +75,23 @@ def test_post_reads_normalize_json_and_keep_list_order(backend, monkeypatch):
     assert admin.post(url, json={**DAY, "steps": steps}).json() == {"calls": 1}
     assert admin.post(url, json={"steps": steps, "filters": {}, **DAY}).json() == {"calls": 1}
     assert admin.post(url, json={**DAY, "steps": steps[::-1]}).json() == {"calls": 2}
+
+
+def test_levels_with_and_without_labels_are_cached_apart(backend, monkeypatch):
+    admin, _, _ = backend
+    url = f"/v1/games/{register(admin)['id']}/insights/levels"
+    calls = []
+
+    def level_progress(*_args, labels=True, **_options):
+        calls.append(labels)
+        return {"labels": labels, "calls": len(calls)}
+
+    monkeypatch.setattr(ch_levels, "level_progress", level_progress)
+    assert admin.get(url, params=DAY).json() == {"labels": True, "calls": 1}
+    assert admin.get(url, params={**DAY, "labels": "false"}).json() == {"labels": False, "calls": 2}
+    assert admin.get(url, params=DAY).json() == {"labels": True, "calls": 1}
+    assert admin.get(url, params={**DAY, "labels": "false"}).json()["calls"] == 2
+    assert calls == [True, False]
 
 
 def test_hit_skips_player_group_resolution(backend, monkeypatch, summary_count):

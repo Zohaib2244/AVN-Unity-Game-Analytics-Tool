@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { ActiveFilters } from '@/lib/filters';
 import { storeSet } from '@/lib/store';
 import { DRILL_PAGE, navigationKey } from './levelMath';
-import { activeViewKey, drillPagePath, drillPath, drillQuery, featuresPath, isCompareView, levelsPath, levelsPrefetchPath, levelsQuery, listPath, releaseFacetsPath, releasePath, releasesKey, savedViewsKey } from './levelPaths';
+import { activeViewKey, drillPagePath, drillPath, drillQuery, featuresPath, isCompareView, levelChartPath, levelDetailPath, levelPositionPath, levelsPath, levelsPrefetchPath, levelsQuery, listPath, releaseFacetsPath, releasePath, releasesKey, savedViewsKey } from './levelPaths';
 
 const game = { id: 'g1' };
 const state: ActiveFilters = {
@@ -61,6 +61,14 @@ describe('addresses the Levels page asks for', () => {
     expect(params(url).get('end')).toBe('2024-03-07');
     expect(params(url).get('tz_offset')).toBe('0');
     expect(params(url).getAll('not_env')).toEqual(['editor', 'development', 'test', 'debug']);
+  });
+  it('skips the level labels (top power-ups and other events) in every Levels read, and only there', () => {
+    const base = levelsPath(game, state, 'all');
+    for (const path of [base, levelRowsPath(base, 'level', 100), levelDetailPath(base, 3), levelChartPath(base), levelPositionPath(base, 3, 'drop'), releasePath(game, state, '1.0')]) {
+      expect(params(path).get('labels')).toBe('false');
+    }
+    expect(params(featuresPath(game, state, 'all')).has('labels')).toBe(false);
+    expect(drillQuery(state, 'all', 3, { group: 'left', sort: 'exit_at', lastAction: null }).has('labels')).toBe(false);
   });
 });
 

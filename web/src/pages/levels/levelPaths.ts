@@ -19,7 +19,8 @@ export function levelsQuery(state: ActiveFilters, scope: LevelScope, excludeRetu
   if (scope === 'first_session') query.set('scope', 'first_session');
   return query;
 }
-export const levelsPath = (game: GameRef, state: ActiveFilters, scope: LevelScope, excludeReturners = false): string => `${gameURL(game)}/insights/levels?${levelsQuery(state, scope, excludeReturners)}`;
+/** The page shows no level's top power-ups or other events, so it asks the server to skip that read (`labels=false`). */
+export const levelsPath = (game: GameRef, state: ActiveFilters, scope: LevelScope, excludeReturners = false): string => `${gameURL(game)}/insights/levels?${levelsQuery(state, scope, excludeReturners)}&labels=false`;
 export const levelRowsPath = (path: string, sort: LevelSort, limit: number, offset = 0): string => `${path}&sort=${sort}&limit=${limit}&offset=${offset}`;
 export const levelDetailPath = (path: string, level: number): string => `${path}&level=${level}`;
 export const levelPositionPath = (path: string, level: number, sort: LevelSort): string => `${levelDetailPath(path, level)}&view=position&sort=${sort}`;

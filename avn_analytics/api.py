@@ -1660,6 +1660,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         sort: ch_levels.LevelSort = "level",
         level: int | None = None,
         view: ch_levels.LevelView = "table",
+        labels: bool = True,
     ):
         chosen = resolve_filters(game_id, chosen)
         return on_ch(
@@ -1674,6 +1675,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             sort=sort,
             level=level,
             view=view,
+            labels=labels,
         )()
 
     @admin_api.get("/v1/games/{game_id}/insights/levels/difficulty")
