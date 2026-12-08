@@ -44,18 +44,14 @@ def catalog(clickhouse, storage, game_id, start, end, filters=None):
         FROM {scope.from_sql} ARRAY JOIN {PAIRS} AS kv
         WHERE {scope.where} AND notEmpty(events.params)
           AND kv.1 NOT IN {b.texts(sorted(HIDDEN_PARAMS))}"""
-    totals = {
-        (row["name"], row["key"]): row["count"]
-        for row in rows(
-            clickhouse,
-            f"SELECT name, key, count() AS count FROM ({pairs}) GROUP BY name, key",
-            b.values,
-        )
-    }
     found = rows(
         clickhouse,
-        f"""SELECT name, key, kind, whole, value, count() AS count FROM ({pairs})
-            GROUP BY name, key, kind, whole, value
+        f"""SELECT name, key, kind, whole, value, count,
+                   sum(count) OVER (PARTITION BY name, key) AS total
+            FROM (
+                SELECT name, key, kind, whole, value, count() AS count
+                FROM ({pairs}) GROUP BY name, key, kind, whole, value
+            )
             ORDER BY name, key, count DESC, kind = 'string' DESC,
                      if(kind = 'string', 0, toFloat64OrZero(value)) DESC, value DESC
             LIMIT {VALUES_SHOWN} BY name, key""",
@@ -65,7 +61,7 @@ def catalog(clickhouse, storage, game_id, start, end, filters=None):
         if row["name"] not in events:
             continue
         param = events[row["name"]]["params"].setdefault(
-            row["key"], {"key": row["key"], "count": totals[row["name"], row["key"]], "values": []}
+            row["key"], {"key": row["key"], "count": row["total"], "values": []}
         )
         param["values"].append(_shown(row["kind"], row["whole"], row["value"]))
     for event in events.values():
