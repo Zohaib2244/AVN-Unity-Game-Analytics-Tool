@@ -70,55 +70,54 @@ def at_risk(clickhouse, storage, game_id, which="any", limit=100, everything=Fal
     storage.get_game(game_id)
     b = Binder()
     scope = Scope(b, game_id, None, None, churn_risk.EXCLUDED)
-    (last,) = clickhouse.read(
-        f"SELECT maxOrNull({_day()}) FROM {scope.from_sql} WHERE {scope.where}", b.values
+    last, last_any = clickhouse.read(
+        f"""SELECT maxOrNullIf({_day()}, {scope.where}), maxOrNull({_day()})
+            FROM {scope.from_sql} WHERE events.game_id = {b.game(game_id)}""",
+        b.values,
     ).result_rows[0]
     as_of = None if last is None else (_EPOCH + timedelta(days=last)).isoformat()
     wanted = churn_risk.STATES if which == "any" else (which,)
-    totals = {"players": 0, "too_new": 0, "steady": 0, "slipping": 0, "gone": 0, "long_gone": 0}
-    listed = 0
+    totals = dict.fromkeys(("players", "too_new", "steady", "slipping", "gone", "long_gone"), 0)
+    shown = []
     if as_of is not None:
         b = Binder()
-        for row in rows(
-            clickhouse,
-            f"""SELECT state, count() AS players FROM ({_players(b, game_id, last)})
-                GROUP BY state""",
+        cap = b.integer(churn_risk.listing_limit(limit, everything))
+        wanted_sql = b.texts(wanted)
+        counted, state_counts, highest = clickhouse.read(
+            f"""SELECT count(), sumMap([state], [toUInt64(1)]),
+                       groupArraySortedIf({cap})(
+                           (state != 'slipping', -toInt64(played), -ratio, pid,
+                            state, played, usual_gap, away, ratio, last),
+                           state IN {wanted_sql})
+                FROM ({_players(b, game_id, last)})""",
             b.values,
-        ):
-            totals[row["state"]] = row["players"]
-            totals["players"] += row["players"]
-            listed += row["players"] if row["state"] in wanted else 0
-
-    def listing(cap):
-        b = Binder()
+        ).result_rows[0]
+        totals.update(zip(*state_counts, strict=True))
+        totals["players"] = counted
         shown = [
             {
-                "player": row["pid"],
-                "state": row["state"],
-                "days_played": row["played"],
-                "usual_gap": row["usual_gap"],
-                "days_away": row["away"],
-                "ratio": row["ratio"],
-                "last_day": (_EPOCH + timedelta(days=row["last"])).isoformat(),
+                "player": pid,
+                "state": state,
+                "days_played": played,
+                "usual_gap": usual_gap,
+                "days_away": away,
+                "ratio": ratio,
+                "last_day": (_EPOCH + timedelta(days=activity_day)).isoformat(),
             }
-            for row in rows(
-                clickhouse,
-                f"""SELECT pid, state, played, usual_gap, away, ratio, last
-                    FROM ({_players(b, game_id, last)})
-                    WHERE state IN {b.texts(wanted)}
-                    ORDER BY state != 'slipping', played DESC, ratio DESC, pid
-                    LIMIT {b.integer(cap)}""",
-                b.values,
-            )
+            for _, _, _, pid, state, played, usual_gap, away, ratio, activity_day in highest
         ]
-        return shown, listed
+
+    def listing(cap):
+        return shown[:cap], sum(totals[state] for state in wanted)
 
     def early(shown):
         return churn_risk._missing_early(
             storage,
             game_id,
             shown,
-            last_day=lambda: _last_day(clickhouse, game_id),
+            last_day=lambda: (
+                (_EPOCH + timedelta(days=last_any)).isoformat() if last_any is not None else None
+            ),
             first_day_keys=lambda ids, keys: _first_day_keys(clickhouse, game_id, ids, keys),
             analyse=partial(ch_separators.analyse, clickhouse),
         )

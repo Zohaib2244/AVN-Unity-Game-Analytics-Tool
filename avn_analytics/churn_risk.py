@@ -99,6 +99,10 @@ def _missing_early(storage, game_id, rows, *, last_day, first_day_keys, analyse)
     ]
 
 
+def listing_limit(limit, everything):
+    return MAX_EXPORT if everything else max(1, min(int(limit), MAX_LISTED))
+
+
 def answer(as_of, totals, listing, which, limit, everything, early):
     """The page from the day the data runs to, the totals per state, `listing(cap)` (the first
     `cap` ranked players of the state asked for, and how many there are in all) and
@@ -114,7 +118,7 @@ def answer(as_of, totals, listing, which, limit, everything, early):
             "note": f"No player has played on {MIN_ACTIVE_DAYS} different days yet, so nobody "
             "has a usual rhythm to compare with.",
         }
-    cap = MAX_EXPORT if everything else max(1, min(int(limit), MAX_LISTED))
+    cap = listing_limit(limit, everything)
     shown, total = listing(cap)
     early_facts = early(shown)
     for row in shown:
