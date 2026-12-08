@@ -105,7 +105,7 @@ CREATE TABLE events (
     INDEX event_id_bf event_id TYPE bloom_filter GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree
-PARTITION BY (game_id, toYYYYMM(event_date))
+PARTITION BY toYYYYMM(least(greatest(event_date, toDate('2020-01-01')), toDate('2039-12-01')))
 ORDER BY (game_id, event_date, player, client_time, event_id);
 ```
 
@@ -114,9 +114,10 @@ Choices and why:
 - **ORDER BY (game, day, player, time, event_id).** Date ranges prune to the days asked for;
   inside a day each player's events are already in replay order `(client_time, event_id)`, which
   is the order every per-player computation (sessions, attempts, journeys) uses today.
-- **Partition by game and month.** Deleting a game is `DROP PARTITION`, month pruning is free.
-  About 20 games × 12 months is far below ClickHouse's partition comfort zone. Revisit if the
-  number of games grows past a few hundred.
+- **Partition by month.** The same async insert flush can put several games in one part. Deleting
+  a game moves only its rows to `deleted_game_events`.
+  The partition month is clamped from January 2020 through December 2039 to bound partition churn
+  from incorrect device clocks.
 - **Parameters as `Map(String, String)` plus `raw`.** Values stay exactly as sent (today's rule:
   stored as sent, interpreted at read time). Hot parameters (`LEVEL_NUMBER`, `STATE`, `REVENUE`,
   `ATTEMPT_ID`, ...) get `MATERIALIZED` typed columns in phase 4 if a measured query needs them.
