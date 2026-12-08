@@ -434,3 +434,64 @@ def test_levels_queries_do_not_use_the_replay_event_cap(ch_games, monkeypatch):
     assert features["levels"][0]["started"] == played["started"]
     group = levels.level_players(ch, storage, game_id, *MONTH, None, played["level"], "started")
     assert group["counts"]["started"] == played["started"]
+
+
+@pytest.mark.parametrize("scope, away", [("all", 8.0), ("first_session", None)])
+def test_level_return_lists_the_exit_from_the_first_run(ch_games, scope, away):
+    from datetime import UTC, datetime, timedelta
+    from uuid import uuid4
+
+    from avn_analytics.ch.pages import levels
+    from avn_analytics.models import Batch, GameCreate, timestamp
+
+    storage, ch = ch_games.storage, ch_games.clickhouse
+    game = storage.register_game(
+        GameCreate(
+            name="Returned",
+            bundle_id=f"com.avn.returned{scope.replace('_', '')}",
+            platform="android",
+        )
+    )["id"]
+    start = datetime(2026, 10, 1, tzinfo=UTC)
+    moments = [
+        (0, "first", "level_start", {"level": 1}),
+        (1, "first", "AD_ANALYSIS", {"STATE": "Show", "FORMAT": "Interstitial"}),
+        (2, "first", "session_end", {}),
+        (10, "next", "APP_ANALYSIS", {"STATE": "Launch", "PREV_EXIT_REASON": "Crash"}),
+        (11, "next", "level_start", {"level": 1}),
+        (12, "next", "level_complete", {"level": 1}),
+        (13, "next", "level_start", {"level": 2}),
+    ]
+    events = [
+        {
+            "event_id": str(uuid4()),
+            "device_id": "returner",
+            "session_id": session,
+            "name": name,
+            "params": params,
+            "client_ts": timestamp(start + timedelta(seconds=at)),
+        }
+        for at, session, name, params in moments
+    ]
+    batch = Batch.model_validate(
+        {"context": {"app_version": "1.0", "build": "1", "platform": "android"}, "events": events}
+    )
+    storage.ingest(game, batch, "US")
+    result = levels.level_players(
+        ch,
+        storage,
+        game,
+        timestamp(start),
+        timestamp(start + timedelta(days=1)),
+        None,
+        1,
+        "came_back_later",
+        scope=scope,
+    )
+    assert result["counts"]["came_back_later"] == result["total"] == 1
+    player = result["players"][0]
+    assert player["exit_event"] == events[0]["event_id"]
+    assert player["last_action"] == "Left during interstitial ad"
+    assert player["away_seconds"] == away
+    assert player["reached_next"] is (scope == "all")
+    assert player["last_seen"] == events[-1]["client_ts"]

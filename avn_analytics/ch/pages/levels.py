@@ -156,7 +156,7 @@ def _table(clickhouse, game_id, start, end, filters, scope, definitions, verbs):
     b = Binder()
     moment = event_levels.moment_sql(b, definitions, verbs)
     source = sql.classified(b, game_id, start, end, filters, scope, moment)
-    found = rows(clickhouse, sql.table_sql(source), b.values)
+    found = rows(clickhouse, sql.table_sql(source), b.values, spill_sort=True)
     observed = {r["level"] for r in found if r["observed"]}
     counts = {r["level"]: r["group_started"] for r in found}
     transitions, levels = {}, {}
@@ -212,7 +212,7 @@ def _table(clickhouse, game_id, start, end, filters, scope, definitions, verbs):
             definitions,
         )
         reader = journeys._Reader(stories.Labeler(definitions))
-        for r in rows(clickhouse, query, b.values):
+        for r in rows(clickhouse, query, b.values, spill_sort=True):
             name = r["name"]
             bucket = "powerups" if journeys._powerup_name(name) else "other"
             params = {key: json.loads(value) for key, value in r["label_params"]}
@@ -250,7 +250,8 @@ def level_features(
     moment = event_levels.moment_sql(b, definitions, verbs)
     source = sql.classified(b, game_id, start, end, filters, scope, moment, features=True)
     features, observed = {}, set()
-    for number, key, *counts, _ in clickhouse.read(sql.features_sql(source), b.values).result_rows:
+    query = clickhouse.read(sql.features_sql(source), b.values, spill_sort=True)
+    for number, key, *counts, _ in query.result_rows:
         if key:
             features.setdefault(number, {})[key] = counts
         else:
@@ -295,7 +296,7 @@ def level_players(
     counts = dict.fromkeys(journeys.LEVEL_GROUPS, 0)
     details = {}
     for player, memberships, member, detail in clickhouse.read(
-        sql.members_sql(b, source, level, group), b.values
+        sql.members_sql(b, source, level, group), b.values, spill_sort=True
     ).result_rows:
         for membership in memberships:
             counts[membership] += 1

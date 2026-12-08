@@ -32,6 +32,11 @@
                     <max>100000000</max>
                     <changeable_in_readonly/>
                 </max_rows_to_read>
+                <max_bytes_before_external_sort>
+                    <min>1</min>
+                    <max from_env="AVN_QUERY_MEMORY"/>
+                    <changeable_in_readonly/>
+                </max_bytes_before_external_sort>
                 <final><changeable_in_readonly/></final>
             </constraints>
         </avn_read>

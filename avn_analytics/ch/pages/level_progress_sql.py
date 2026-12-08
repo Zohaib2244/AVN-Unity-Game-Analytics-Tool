@@ -84,7 +84,8 @@ def _feature_inputs(b):
     format_key, placement, powerup = [key(*pair) for pair in kinds]
     reason = value("FAIL_REASON")
     return f""",
-        {_explicit_level()} AS mentioned,
+        if(name IN {tuple(sorted(journeys.FEATURE_NAMES))}, {_explicit_level()}, NULL)
+            AS mentioned,
         multiIf(verb = 'failed',
                   [concat('fails|', if({reason} = '', 'Unspecified', {reason}))],
                 name = 'AD_ANALYSIS' AND {state} = 'Show', [{format_key}, {placement}],
@@ -108,7 +109,7 @@ def _ordered(cohort, first_session, features):
     ancillary = (
         f""", last_value(if(picked_level, level, NULL)) IGNORE NULLS OVER ({BEFORE})
                    AS previous_level,
-              if(picked_level OR {selected}, {feature_number}, NULL) AS feature_level,
+              if({selected} AND notEmpty(feature_keys), {feature_number}, NULL) AS feature_level,
               arrayFilter(x -> x != '', keys) AS feature_keys"""
         if features
         else ""
@@ -121,24 +122,32 @@ def _ordered(cohort, first_session, features):
         if features
         else ""
     )
+    contributes = "isNotNull(level)"
+    if features:
+        contributes += " OR isNotNull(feature_level)"
+    # Session changes and resets can be any event. Once those are located the level windows
+    # need only level moments and features. This keeps unrelated history out of the wide sorts.
     return f"""
-        SELECT * {reset}
+        SELECT *,
+               min(level) OVER ({BEFORE}) AS earlier_level,
+               max(level) OVER ({PLAYER} ORDER BY t
+                                   RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)
+                   AS higher_level,
+               argMaxIf(level, pos, picked_level) OVER ({PLAYER}) AS latest_level,
+               argMaxIf(verb, pos, picked_level) OVER ({PLAYER}) AS latest_verb
         FROM (
-            SELECT *, {selected} AS selected, {selected} AND isNotNull(level) AS picked_level,
-                   min(level) OVER ({BEFORE}) AS earlier_level,
-                   max(level) OVER ({PLAYER} ORDER BY t
-                                       RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)
-                       AS higher_level,
-                   minIf(version, version != '') OVER ({BEFORE}) AS earlier_min_version,
-                   max(version) OVER ({BEFORE}) AS earlier_max_version,
-                   min(t) OVER ({PLAYER}) AS first_time,
-                   max(pos) OVER ({PLAYER}) AS last_pos,
-                   minIf(pos, {boundary}) OVER ({AFTER}) AS next_run,
-                   argMaxIf(level, pos, picked_level) OVER ({PLAYER}) AS latest_level,
-                   argMaxIf(verb, pos, picked_level) OVER ({PLAYER}) AS latest_verb
-                   {ancillary}
-            FROM ({cohort})
+            SELECT * {reset}
+            FROM (
+                SELECT *, {selected} AS selected, {selected} AND isNotNull(level) AS picked_level,
+                       minIf(version, version != '') OVER ({BEFORE}) AS earlier_min_version,
+                       max(version) OVER ({BEFORE}) AS earlier_max_version,
+                       min(t) OVER ({PLAYER}) AS first_time,
+                       minIf(pos, {boundary}) OVER ({AFTER}) AS next_run
+                       {ancillary}
+                FROM ({cohort})
+            )
         )
+        WHERE {contributes}
     """
 
 
@@ -184,7 +193,7 @@ def _by_level(ordered, features, details):
                argMinIf(higher_level, pos, selected AND on_level AND {STARTED}) AS higher,
                groupArrayIf((pos, elapsed_at, sid, verb = 'completed'),
                             picked_level AND on_level AND verb != 'failed') AS timings,
-               any(first_time) AS first_time, any(last_pos) AS last_pos,
+               any(first_time) AS first_time,
                any(latest_sid) AS latest_sid, any(latest_level) AS latest_level,
                any(latest_verb) AS latest_verb
                {feature_array} {detail_columns}

@@ -35,10 +35,21 @@ class ClickHouse:
         self.reader = reader
         self._settings = settings
 
-    def read(self, sql: str, parameters=None, *, query_id: UUID | None = None, final=False):
+    def read(
+        self,
+        sql: str,
+        parameters=None,
+        *,
+        query_id: UUID | None = None,
+        final=False,
+        spill_sort=False,
+    ):
         """Run a bounded read. Pass a unique ID from the caller when it needs to cancel."""
         query_id = query_id or uuid4()
         limits = self._read_limits(query_id, final)
+        if spill_sort:
+            # Several sorts may be live at once in a query with nested windows.
+            limits["max_bytes_before_external_sort"] = max(1, self._settings.query_memory // 16)
         try:
             result = self.reader.query(sql, parameters=parameters, settings=limits)
             # Consume the bounded result while server exceptions can still be classified.

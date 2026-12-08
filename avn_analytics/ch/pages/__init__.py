@@ -33,9 +33,9 @@ def exact(clickhouse):
     return clickhouse if isinstance(clickhouse, _Exact) else _Exact(clickhouse)
 
 
-def rows(clickhouse, sql, parameters):
+def rows(clickhouse, sql, parameters, **options):
     """A read's rows as dicts by column name."""
-    result = clickhouse.read(sql, parameters)
+    result = clickhouse.read(sql, parameters, **options)
     return [dict(zip(result.column_names, row, strict=True)) for row in result.result_rows]
 
 
