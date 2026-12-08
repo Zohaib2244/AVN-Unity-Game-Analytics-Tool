@@ -37,6 +37,11 @@
                     <max from_env="AVN_QUERY_MEMORY"/>
                     <changeable_in_readonly/>
                 </max_bytes_before_external_sort>
+                <max_bytes_before_external_join>
+                    <min>1</min>
+                    <max from_env="AVN_QUERY_MEMORY"/>
+                    <changeable_in_readonly/>
+                </max_bytes_before_external_join>
                 <final><changeable_in_readonly/></final>
             </constraints>
         </avn_read>

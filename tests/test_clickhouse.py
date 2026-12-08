@@ -10,6 +10,10 @@ from fastapi.testclient import TestClient
 
 from avn_analytics.api import create_app
 from avn_analytics.ch import QueryStopped, connect, migrate, migrations
+from avn_analytics.ch.pages import churn
+from avn_analytics.config import Settings
+from avn_analytics.models import GameCreate
+from avn_analytics.storage import Storage
 
 _SLOW_QUERY = "SELECT sum(sleepEachRow(0.000025)) FROM numbers(1000000)"
 
@@ -91,9 +95,10 @@ def test_read_user_and_limits(clickhouse):
     assert clickhouse.read(
         """
         SELECT currentUser(), getSetting('readonly'), getSetting('max_execution_time'),
-               getSetting('max_memory_usage'), getSetting('max_rows_to_read')
+               getSetting('max_memory_usage'), getSetting('max_rows_to_read'),
+               getSetting('max_bytes_before_external_join')
         """
-    ).first_row == ("avn_read", 1, 10, 128 * 1024**2, 100_000_000)
+    ).first_row == ("avn_read", 1, 10, 128 * 1024**2, 100_000_000, 16 * 1024**2)
     first_id = UUID(clickhouse.read("SELECT initialQueryID()").first_row[0])
     second_id = UUID(clickhouse.read("SELECT initialQueryID()").first_row[0])
     assert first_id != second_id
@@ -110,6 +115,53 @@ def test_read_timeout_is_reported(clickhouse_settings):
         with pytest.raises(QueryStopped) as raised:
             clickhouse.read(_SLOW_QUERY, query_id=query_id)
         assert (raised.value.reason, raised.value.query_id) == ("timeout", query_id)
+
+
+def test_churn_with_a_large_environment_join_under_one_gib(tmp_path):
+    from ch_server import local_server
+
+    budget = 1024**3
+    with local_server(tmp_path / "churn-server", query_memory=budget) as (url, _):
+        settings = Settings(
+            data_dir=tmp_path,
+            clickhouse_url=url,
+            clickhouse_password="temporary-test-writer",
+            clickhouse_read_password="temporary-test-reader",
+            query_memory=budget,
+            query_seconds=120,
+        )
+        with connect(settings) as clickhouse:
+            storage = Storage(settings, clickhouse=clickhouse)
+            storage.initialize()
+            game = storage.register_game(
+                GameCreate(name="Regulars", bundle_id="com.avn.regulars", platform="android")
+            )["id"]
+            game_param = {"game": game}
+            clickhouse.writer.command(
+                """INSERT INTO events
+                   (game_id, event_id, name, client_time, server_time, device_id, session_id,
+                    app_version, build, platform)
+                   WITH toDateTime64('2026-10-01', 6, 'UTC')
+                        + toIntervalDay(intDiv(number, 10000) % 29) AS at
+                   SELECT {game:UUID}, toString(number), 'session_start', at, at,
+                          toString(number % 10000),
+                          concat(hex(SHA256(toString(number))), hex(SHA256(toString(number + 1)))),
+                          '1.0', '1', 'android'
+                   FROM numbers(1200000)""",
+                parameters=game_param,
+                settings={"async_insert": 0},
+            )
+            clickhouse.writer.command(
+                """INSERT INTO session_environments (game_id, session_id, environment, row_version)
+                   SELECT game_id, session_id, 'production', 1
+                   FROM events WHERE game_id = {game:UUID}""",
+                parameters=game_param,
+                settings={"async_insert": 0},
+            )
+            answer = churn.at_risk(clickhouse, storage, game)
+            assert answer["available"] and answer["as_of"] == "2026-10-29"
+            assert answer["counts"]["measured"] == answer["counts"]["steady"] == 10000
+            assert answer["players"] == []
 
 
 def test_cancel_running_read_by_query_id(clickhouse):

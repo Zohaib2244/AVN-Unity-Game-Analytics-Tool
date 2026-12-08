@@ -66,6 +66,9 @@ class ClickHouse:
             "max_execution_time": self._settings.query_seconds,
             "max_memory_usage": self._settings.query_memory,
             "max_rows_to_read": MAX_ROWS_TO_READ,
+            # Switch growing hash joins to grace hash before other operators run out of room.
+            # Several joins can share the same query memory cap.
+            "max_bytes_before_external_join": max(1, self._settings.query_memory // 8),
             "query_id": str(query_id),
             "wait_end_of_query": 1,
         }
