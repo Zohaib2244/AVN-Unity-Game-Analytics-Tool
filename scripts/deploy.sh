@@ -158,7 +158,7 @@ ship() { # ship <tag>
   echo "deployed now : $current"
   echo "deploying    : $target"
   if [ "$current" != "(none)" ] && git_src rev-parse -q --verify "refs/tags/$current" > /dev/null; then
-    echo; git_src log --oneline "$current..$target" | head -30
+    echo; git_src log --oneline -30 "$current..$target"
     echo; git_src diff --stat "$current" "$target" | tail -15
     git_src diff --quiet "$current" "$target" -- compose.yaml Dockerfile || echo "NOTE: compose.yaml or Dockerfile changed in this release"
   fi
