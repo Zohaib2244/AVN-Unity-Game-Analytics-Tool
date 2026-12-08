@@ -298,9 +298,18 @@ def _array_counts(b, values, buckets):
     )
 
 
-def report(clickhouse, game_id, start, end, chosen=None, timezone_offset_minutes=0, now=None):
-    """The Sessions page's session numbers (session_report.report without the delivery and data
-    quality tables, which read the ingest records and move with that page in phase 5)."""
+def report(
+    clickhouse,
+    game_id,
+    start,
+    end,
+    chosen=None,
+    timezone_offset_minutes=0,
+    now=None,
+    *,
+    include_quality=False,
+):
+    """Compute totals, daily figures and optional quality rows from one session scan."""
     from ..insights import version_key
 
     now = now or session_state.clock()
@@ -314,8 +323,23 @@ def report(clickhouse, game_id, start, end, chosen=None, timezone_offset_minutes
         " trip_causes, trip_keys))))"
     )
     ad_aways = "arrayMap(r -> r.3, arrayFilter(r -> r.4 = 'Ad', inside))"
-    row = clickhouse.read(
-        f"""SELECT count(), uniqExact(player), sum(tenths), {closed_count},
+    day = filters.local_day(b, timezone_offset_minutes, "started_at")
+    groups = "(), (day), (platform, version)" if include_quality else "(), (day)"
+    kind = (
+        "multiIf(grouping(day) = 0, 1, grouping(platform) = 0, 2, 0)"
+        if include_quality
+        else ("if(grouping(day) = 0, 1, 0)")
+    )
+    dimensions = "platform, version" if include_quality else "'', ''"
+    quality = (
+        f""", countIf(closed_by = 'client'), countIf(outcome_reason = 'inferred'),
+              {_median("arrayFlatten(groupArray(end_delays))")}"""
+        if include_quality
+        else ""
+    )
+    found = clickhouse.read(
+        f"""SELECT {kind} AS kind, day, {dimensions},
+                   count(), uniqExact(player), sum(tenths), {closed_count},
                    countIf(in_progress = 1), countIf(status = 'open' AND in_progress = 0),
                    {_mean_sql(closed, closed_count)}, {_rounded(_median(closed))},
                    {_ordered_sum(_ordered("arrayMap(r -> r.3, inside)"))},
@@ -328,9 +352,27 @@ def report(clickhouse, game_id, start, end, chosen=None, timezone_offset_minutes
                    {_array_counts(b, "arrayMap(r -> r.1, returns)", AWAYS)},
                    arrayMap(c -> (c, countEqual(arrayMap(t -> t.3, {leaves}), c)),
                             arrayDistinct(arrayMap(t -> t.3, {leaves})))
-            FROM ({sessions})""",
+                   {quality}
+            FROM (SELECT *, {day} AS day FROM ({sessions}))
+            GROUP BY GROUPING SETS ({groups}) ORDER BY kind, day""",
         b.values,
-    ).result_rows[0]
+    ).result_rows
+    days, quality_rows = [], []
+    for group, date, platform, version, *values in found:
+        if group == 0:
+            row = values[:19]
+        elif group == 1:
+            days.append(
+                {
+                    "day": date.isoformat(),
+                    "sessions": values[0],
+                    "average_seconds": values[6],
+                    "median_seconds": values[7],
+                }
+            )
+        else:
+            client, inferred, delay = values[19:]
+            quality_rows.append((platform, version, values[0], values[3], client, inferred, delay))
     (
         count,
         players,
@@ -352,23 +394,6 @@ def report(clickhouse, game_id, start, end, chosen=None, timezone_offset_minutes
         aways,
         causes,
     ) = row
-    b = Binder()
-    sessions = sessions_sql(b, game_id, start, end, chosen, now)
-    day = filters.local_day(b, timezone_offset_minutes, "started_at")
-    days = [
-        {
-            "day": value.isoformat(),
-            "sessions": number,
-            "average_seconds": mean,
-            "median_seconds": middle_of_day,
-        }
-        for value, number, mean, middle_of_day in clickhouse.read(
-            f"""SELECT {day} AS day, count(), {_mean_sql(closed, closed_count)},
-                       {_rounded(_median(closed))}
-                FROM ({sessions}) GROUP BY day ORDER BY day""",
-            b.values,
-        ).result_rows
-    ]
     offset = timedelta(minutes=timezone_offset_minutes)
     change = None
     if modern and modern != count:
@@ -378,7 +403,7 @@ def report(clickhouse, game_id, start, end, chosen=None, timezone_offset_minutes
             "at": at,
             "day": (datetime.fromisoformat(at) + offset).date().isoformat(),
         }
-    return {
+    answer = {
         "sessions": count,
         "players": players,
         "play_seconds": round((tenths or 0) / 10, 1),
@@ -405,6 +430,10 @@ def report(clickhouse, game_id, start, end, chosen=None, timezone_offset_minutes
         "previous_runs": previous_runs(clickhouse, game_id, start, end, chosen),
     }
 
+    if include_quality:
+        answer["quality_rows"] = quality_rows
+    return answer
+
 
 def previous_runs(clickhouse, game_id, start, end, chosen=None):
     """session_report._previous_runs: launches after the app ended in the background (the
@@ -417,28 +446,29 @@ def previous_runs(clickhouse, game_id, start, end, chosen=None):
         FROM ({events_sql(b, game_id, start, end, chosen)})
         WHERE name = 'APP_ANALYSIS' AND app_state = 'Launch' AND prev_exit = 'Background'
           AND ct >= {b.time(start)} AND ct < {b.time(end)}"""
-    rows = clickhouse.read(
-        f"""SELECT 'row', reason, importance, count(), min(position),
-                   arrayMap(t -> (t.1, t.2), arraySort(t -> t.1,
-                       arrayMap(a -> (a, countEqual(groupArray(ad), a)), groupUniqArray(ad))))
-            FROM ({launches}) GROUP BY reason, importance
-            UNION ALL
-            SELECT 'ad', ad, NULL, count(), min(position), []
-            FROM ({launches}) GROUP BY ad""",
+    combinations = clickhouse.read(
+        f"""SELECT reason, importance, ad, count(), min(position)
+            FROM ({launches}) GROUP BY reason, importance, ad""",
         b.values,
     ).result_rows
-    ordered = sorted((row for row in rows if row[0] == "row"), key=lambda row: (-row[3], row[4]))
-    formats = sorted((row for row in rows if row[0] == "ad"), key=lambda row: (-row[3], row[4]))
+    formats, reasons = {}, {}
+    for reason, importance, ad, count, start in combinations:
+        uses, first = formats.get(ad, (0, start))
+        formats[ad] = uses + count, min(first, start)
+        ads, launches, first = reasons.setdefault((reason, importance), ({}, 0, start))
+        ads[ad] = count
+        reasons[(reason, importance)] = ads, launches + count, min(first, start)
+    ordered = sorted(reasons.items(), key=lambda item: (-item[1][1], item[1][2]))
     return {
-        "total": sum(row[3] for row in ordered),
-        "formats": [row[1] for row in formats],
+        "total": sum(launches for _, (_, launches, _) in ordered),
+        "formats": sorted(formats, key=lambda ad: (-formats[ad][0], formats[ad][1])),
         "rows": [
             {
-                "reason": row[1],
-                "importance": row[2],
-                "launches": row[3],
-                "ads": dict(row[5]),
+                "reason": reason,
+                "importance": importance,
+                "launches": launches,
+                "ads": dict(sorted(ads.items())),
             }
-            for row in ordered
+            for (reason, importance), (ads, launches, _) in ordered
         ],
     }

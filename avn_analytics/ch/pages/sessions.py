@@ -17,9 +17,11 @@ def report(clickhouse, storage, game_id, start, end, filters, timezone_offset_mi
     storage.get_game(game_id)
     now = session_state.clock()
     clickhouse = exact(clickhouse)
-    answer = sessions.report(clickhouse, game_id, start, end, filters, timezone_offset_minutes, now)
+    answer = sessions.report(
+        clickhouse, game_id, start, end, filters, timezone_offset_minutes, now, include_quality=True
+    )
     tally = _tally(clickhouse, game_id, start, end, filters)
-    answer["quality"] = _quality(clickhouse, game_id, start, end, filters, now, tally)
+    answer["quality"] = _quality(answer.pop("quality_rows"), tally)
     answer["delivery"] = _delivery(clickhouse, game_id, start, end, filters, tally)
     answer["ingest_counts_available"] = tally is not None
     return answer
@@ -45,25 +47,12 @@ def _tally(clickhouse, game_id, start, end, filters):
     return session_report.kept_tally(found, filters)
 
 
-def _quality(clickhouse, game_id, start, end, filters, now, tally):
-    """session_report._quality: the chosen sessions by their last event's platform and version."""
-    b = Binder()
-    chosen = sessions.sessions_sql(b, game_id, start, end, filters, now)
+def _quality(found, tally):
     counts, middles = {}, {}
-    for row in rows(
-        clickhouse,
-        f"""SELECT platform, version, count() AS sessions,
-                   countIf(status = 'closed') AS closed,
-                   countIf(closed_by = 'client') AS client,
-                   countIf(outcome_reason = 'inferred') AS inferred,
-                   {_median("arrayFlatten(groupArray(end_delays))")} AS middle
-            FROM ({chosen}) GROUP BY platform, version""",
-        b.values,
-    ):
-        key = (row.pop("platform"), row.pop("version"))
-        middle = row.pop("middle")
-        middles[key] = None if middle is None else round(middle, 1)
-        counts[key] = row
+    for platform, version, total, closed, client, inferred, delay in found:
+        key = (platform, version)
+        counts[key] = {"sessions": total, "closed": closed, "client": client, "inferred": inferred}
+        middles[key] = None if delay is None else round(delay, 1)
     return session_report.quality_rows(counts, middles, tally)
 
 
