@@ -470,9 +470,12 @@ def exit_rows_sql(b, game_id, end, filters, scope, exits):
 
     Duration reads all occurrences of the last exit's session. Each run needs the next six
     events for the next launch and the last non-end event before the run for the gap caption.
+    The players' range lets the events sorting key skip other players' granules.
     """
     history = Scope(b, game_id, None, end, journeys._history_filters(filters))
     seeds = b(exits, "Array(Tuple(String, String, String))")
+    # A bound list, not arrayMap over the seeds: that form was three times slower.
+    players = sorted({player for player, *_ in exits})
     first = f"QUALIFY sid = first_value(sid) OVER ({ORDER})" if scope == "first_session" else ""
     count = journeys.LAUNCH_WITHIN
     return f"""
@@ -516,7 +519,8 @@ def exit_rows_sql(b, game_id, end, filters, scope, exits):
                             FROM (SELECT arrayJoin({seeds}) AS x)
                         ) AS anchors ON anchors.pid = events.player
                         WHERE {history.where}
-                          AND events.player IN arrayMap(x -> x.1, {seeds})
+                          AND events.player IN {b.texts(players)}
+                          AND events.player BETWEEN {b.text(players[0])} AND {b.text(players[-1])}
                         {first}
                     )
                 )

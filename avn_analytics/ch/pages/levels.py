@@ -15,6 +15,10 @@ from . import exact, loose, rows
 from . import level_progress_sql as sql
 
 BATCH = journeys.LEVEL_BATCH * 10  # players per read
+# ClickHouse takes a large bound value as an HTML form field of at most 128 KiB
+# (http_max_field_value_size, which the read-only user cannot raise): lists of players and event
+# IDs are sent in parts of at most this many bytes.
+FIELD_BYTES = 100_000
 LevelSort = Literal["level", "drop", "failquit", "completion", "tries", "time"]
 LevelView = Literal["table", "summary", "position"]
 PAGE_SIZE = 100
@@ -119,35 +123,62 @@ def _exit_record(player, found, detail, reader, group):
     return record
 
 
+def _sized(items, cost):
+    """Split items so each chunk's bound values stay under FIELD_BYTES."""
+    chunk, used = [], 0
+    for item in items:
+        size = cost(item)
+        if chunk and used + size > FIELD_BYTES:
+            yield chunk
+            chunk, used = [], 0
+        chunk.append(item)
+        used += size
+    if chunk:
+        yield chunk
+
+
+def _text_bytes(*texts):
+    """A bound value's size in the request: its UTF-8 bytes plus quotes and separators."""
+    return sum(len((text or "").encode()) + 4 for text in texts)
+
+
 def _exit_records(clickhouse, game_id, end, filters, scope, members, reader, group):
     players = list(members)
-    for offset in range(0, len(players), BATCH):
-        batch = players[offset : offset + BATCH]
-        exits = [(player, members[player][0][0], members[player][1]) for player in batch]
-        b = Binder()
-        found = rows(
-            clickhouse, sql.exit_rows_sql(b, game_id, end, filters, scope, exits), b.values
-        )
-        if not found:
-            continue
-        # Seek these IDs separately so the ordered history pass never carries the raw column.
+    exits = [(player, members[player][0][0], members[player][1]) for player in players]
+    for offset in range(0, len(exits), BATCH):
+        for batch in _sized(exits[offset : offset + BATCH], lambda seed: _text_bytes(*seed)):
+            yield from _batch_records(
+                clickhouse, game_id, end, filters, scope, members, reader, group, batch
+            )
+
+
+def _batch_records(clickhouse, game_id, end, filters, scope, members, reader, group, exits):
+    b = Binder()
+    found = rows(clickhouse, sql.exit_rows_sql(b, game_id, end, filters, scope, exits), b.values)
+    # Seek these IDs separately so the ordered history pass never carries the raw column. Rows
+    # come in player order, so each part's players are a range of the sorting key.
+    payloads = {}
+    for chunk in _sized(found, lambda row: _text_bytes(row["eid"])):
         b = Binder()
         query = f"""SELECT event_id,
-                           if(event_id IN {b.texts([r["eid"] for r in found if r["needs_params"]])},
+                           if(event_id IN {b.texts([r["eid"] for r in chunk if r["needs_params"]])},
                               JSONExtractRaw(raw, 'params'), ''),
                            JSONExtractRaw(raw, 'params', 'seq')
                     FROM events
                     PREWHERE game_id = {b.game(game_id)}
-                         AND event_id IN {b.texts([r["eid"] for r in found])}
+                         AND player BETWEEN {b.text(chunk[0]["player"])}
+                                        AND {b.text(chunk[-1]["player"])}
+                         AND event_id IN {b.texts([r["eid"] for r in chunk])}
                     WHERE client_time < {b.time(end)}"""
-        payloads = {
-            eid: (params, seq) for eid, params, seq in clickhouse.read(query, b.values).result_rows
-        }
-        for row in found:
-            row["params"], row["seq"] = payloads.get(row["eid"], ("", ""))
-        for player, events in groupby(found, key=lambda row: row["player"]):
-            if record := _exit_record(player, events, members[player], reader, group):
-                yield record
+        payloads.update(
+            (eid, (params, seq))
+            for eid, params, seq in clickhouse.read(query, b.values).result_rows
+        )
+    for row in found:
+        row["params"], row["seq"] = payloads.get(row["eid"], ("", ""))
+    for player, events in groupby(found, key=lambda row: row["player"]):
+        if record := _exit_record(player, events, members[player], reader, group):
+            yield record
 
 
 def player_ranges(clickhouse, game_id, end):
