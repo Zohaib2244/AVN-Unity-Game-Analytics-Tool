@@ -27,6 +27,8 @@ export function LevelViz({ levels, dropFlag, onOpen }: { levels: LevelOverview[]
   if (!curve) return null;
   const { width, height, left, right, points } = curve;
   const showDots = points.length <= DOT_LIMIT;
+  // Where the grouped levels start, when the server grouped any.
+  const firstRange = points.findIndex((point) => point.to != null);
   const hovered = near == null ? null : points[near] ?? null;
 
   const nearest = (event: { currentTarget: SVGSVGElement; clientX: number }): number => {
@@ -57,7 +59,7 @@ export function LevelViz({ levels, dropFlag, onOpen }: { levels: LevelOverview[]
   return (
     <div className="level-curve-wrap">
       <div className="curve-tools" role="group" aria-label="Zoom the chart">
-        <span className="small muted">{window ? `Levels ${points[0]!.level}–${points[points.length - 1]!.to ?? points[points.length - 1]!.level}` : levels.some((row) => row.to != null) ? `Levels ${levels[0]!.level}–${number(levels[levels.length - 1]!.to ?? levels[levels.length - 1]!.level)} · drag across the chart to zoom` : `All ${number(levels.length)} levels · drag across the chart to zoom`}</span>
+        <span className="small muted">{window ? `Levels ${number(points[0]!.level)}–${number(points[points.length - 1]!.to ?? points[points.length - 1]!.level)}` : levels.some((row) => row.to != null) ? `Levels ${number(levels[0]!.level)}–${number(levels[levels.length - 1]!.to ?? levels[levels.length - 1]!.level)} · drag across the chart to zoom` : `All ${number(levels.length)} levels · drag across the chart to zoom`}</span>
         <button type="button" className="btn sm" aria-label="Zoom in" disabled={points.length < 6} onClick={() => zoomTo(zoomWindow(levels, points[0]!.level, points[points.length - 1]!.level, 'in'))}>+</button>
         <button type="button" className="btn sm" aria-label="Zoom out" disabled={!window} onClick={() => zoomTo(zoomWindow(levels, points[0]!.level, points[points.length - 1]!.level, 'out'))}>−</button>
         {window ? <button type="button" className="btn sm" onClick={() => zoomTo(null)}>Reset zoom</button> : null}
@@ -72,6 +74,12 @@ export function LevelViz({ levels, dropFlag, onOpen }: { levels: LevelOverview[]
             <text className="chart-axis" x={left - 6} y={tick.y + 4} textAnchor="end">{number(tick.value)}</text>
           </g>
         ))}
+        {firstRange >= 0 ? (
+          <g aria-hidden="true">
+            <line className="chart-grid" x1={points[firstRange]!.x} x2={points[firstRange]!.x} y1={curve.ticks[curve.ticks.length - 1]?.y ?? 0} y2={curve.ticks[0]?.y ?? height} strokeDasharray="3 3" />
+            <text className="chart-axis" x={points[firstRange]!.x + 5} y={(curve.ticks[curve.ticks.length - 1]?.y ?? 0) + 10}>ranges →</text>
+          </g>
+        ) : null}
         <motion.path className="curve-area" d={curve.area} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ ...EASE, duration: 0.6, delay: 0.25 }} />
         <motion.path className="curve-line" d={curve.line} initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.8, ease: [0.2, 0.8, 0.2, 1] }} />
         {points.map((point, index) => {
@@ -80,7 +88,7 @@ export function LevelViz({ levels, dropFlag, onOpen }: { levels: LevelOverview[]
             <g key={point.level}>
               {showDots || point.big || flagged ? <motion.circle className={`curve-dot${point.big ? ' big' : ''}${flagged ? ' flagged' : ''}`} cx={point.x} cy={point.y} r={point.big ? 4.5 : flagged ? 3.6 : 2.6} initial={{ opacity: 0, scale: 0 }} animate={{ opacity: 1, scale: 1 }} transition={{ ...EASE, delay: 0.5 + Math.min(index, 30) * 0.012 }} style={{ transformBox: 'fill-box', transformOrigin: 'center' }} /> : null}
               {point.flag ? <text className="curve-flag" x={(point.x + 7).toFixed(1)} y={(point.y - 7).toFixed(1)}>{point.flag}</text> : null}
-              {point.axis ? <text className="chart-axis" x={point.x} y={height - 7} textAnchor="middle">{point.level}</text> : null}
+              {point.axis ? <text className="chart-axis" x={point.x} y={height - 7} textAnchor={index === points.length - 1 ? 'end' : 'middle'}>{number(point.level)}</text> : null}
             </g>
           );
         })}

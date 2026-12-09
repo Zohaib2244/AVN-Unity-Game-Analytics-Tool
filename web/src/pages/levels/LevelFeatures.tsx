@@ -63,7 +63,7 @@ export function LevelFeatures({ game, filters, scope, excludeReturners, onOpen }
           {prefs.mode === 'drop' ? <div className="inline-field"><span>Count a player as gone when they</span><Choice<DropBasis> label="Gone means" value={prefs.basis} options={BASES} onChange={(basis) => change({ basis })} /></div> : null}
         </div>
         {body}
-        {data?.context.grouped ? <p className="help">Levels above {number(data.context.grouped.above)} are grouped in ranges of {number(data.context.grouped.width)}.</p> : null}
+        {data?.context.grouped ? <p className="help">Levels above {number(data.context.grouped.above)} are in ranges of up to {number(data.context.grouped.width)}.</p> : null}
         {data && values?.length ? (
           <p className="help">{prefs.mode === 'drop'
             ? `Only levels with at least ${MIN_SIDE} players on each side count towards the sentence at the top; smaller levels are greyed. This shows what happens together, not what caused it: ads and powerups often show up on the harder levels. ${excludeReturners ? 'All counts exclude players who came back by the end date. ' : ''}`
@@ -93,7 +93,7 @@ function Occurrence({ rows, kind, values, more, onOpen }: { rows: LevelFeatureRo
                 <td className="num">{number(row.started)}</td>
                 {values.map((value) => {
                   const cell = occurrence(row, kind, value);
-                  return <td key={value} className="num" title={cell.players ? `${number(cell.players)} players` : undefined}>{cell.players ? <>{pct(cell.share)} <small className="muted">{cell.perPlayer != null ? `×${(Math.round(cell.perPlayer * 10) / 10).toString()}` : ''}</small></> : <span className="muted">—</span>}</td>;
+                  return <td key={value} className="num" title={cell.players ? `${number(cell.players)} players${row.to == null ? '' : ' on any of these levels'}` : undefined}>{cell.players ? <>{pct(cell.share)} <small className="muted">{cell.perPlayer != null ? `×${(Math.round(cell.perPlayer * 10) / 10).toString()}` : ''}</small></> : <span className="muted">—</span>}</td>;
                 })}
               </tr>
             ))}

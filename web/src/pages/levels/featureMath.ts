@@ -101,7 +101,8 @@ export function dropLevels(rows: LevelFeatureRow[], kind: LevelFeatureKind, valu
     const thing = row.things[kind]?.[value];
     const met = thing?.players ?? 0;
     const side = dropSide(row, thing, basis);
-    const usable = basis === 'session' || row.drop_available;
+    // Leaving 100 levels is not leaving one: a range of grouped levels has no rates or gap to set beside a level's.
+    const usable = row.to == null && (basis === 'session' || row.drop_available);
     const reliable = usable && !row.low_sample && met >= MIN_SIDE && row.started - met >= MIN_SIDE && side.difference != null;
     return { level: row.level, ...(row.to == null ? {} : { to: row.to }), started: row.started, met, withRate: usable ? side.with : null, withoutRate: usable ? side.without : null, gap: usable ? side.difference : null, reliable, lowSample: row.low_sample || met < 10 };
   });

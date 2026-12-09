@@ -77,7 +77,7 @@ export function LevelSummary({ open, onClose, query, path, minimum, dropFlag, qu
           ))}
         </div>
         <LevelViz levels={levels} dropFlag={dropFlag} onOpen={(level) => { onClose(); onOpen(level); }} />
-        <p className="foot-note"><Ico name="flag" size={12} /> Amber dots are levels over your {dropFlag}% drop flag · click a card to find its row, a point to open the level.</p>
+        <p className="foot-note"><Ico name="flag" size={12} /> Amber dots are levels over your {dropFlag}% drop flag · click a card to find its row, {grouped ? `a level to open it. Cards name levels up to ${number(grouped.above)}.` : 'a point to open the level.'}</p>
       </div>
       )}
       </QueryRegion>

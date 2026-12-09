@@ -105,11 +105,14 @@ describe('ranges of grouped levels', () => {
     const without = fromColumns({ columns: { ...columns, to: undefined }, things: { ads }, kinds: { ads: ['Interstitial'] }, context: { minimum_players: 30 } });
     expect(without.levels.every((item) => !('to' in item))).toBe(true);
   });
-  it('shows a range in the drop table but leaves it out of the sentence about levels', () => {
+  it('shows a range in the drop table without rates, and leaves it out of the sentence about levels', () => {
     const rows = fromColumns({ columns: { ...columns, started: [100, 100] }, things: { ads }, kinds: { ads: ['Interstitial'] }, context: { minimum_players: 30 } }).levels;
     const levels = dropLevels(rows, 'ads', 'Interstitial', 'next');
     expect(levels.map((item) => item.to)).toEqual([undefined, 1099]);
-    expect(levels.every((item) => item.reliable)).toBe(true);
+    // a range has no rates or gap to set beside a level's, however many players it has
+    expect(levels.map((item) => item.reliable)).toEqual([true, false]);
+    expect([levels[1]!.withRate, levels[1]!.withoutRate, levels[1]!.gap]).toEqual([null, null, null]);
+    expect(levels[1]!.met).toBe(30);
     const summary = dropSummary(rows, 'ads', 'Interstitial', 'next');
     expect(summary.levels).toBe(1);
     expect(summary.met).toBe(50);

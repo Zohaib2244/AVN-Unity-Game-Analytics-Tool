@@ -159,7 +159,7 @@ export function levelCurve(levels: LevelOverview[]): LevelCurve | null {
   const summary = `Players remaining by level, from ${number(first.started)} at level ${levelLabel(first)} to ${number(last.started)} at level ${levelLabel(last)}${steepest.length ? `. Steepest drops after level ${steepest.join(' and ')}` : ''}.`;
   const points = rows.map((row, index) => {
     const big = steepest.includes(row.level);
-    return { level: row.level, ...(row.to == null ? {} : { to: row.to }), started: row.started, drop: levelDrop(row), x: Number(x(index).toFixed(1)), y: Number(y(row.started).toFixed(1)), big, flag: big ? `L${row.level} −${Math.round(levelDrop(row)!)}%` : null, axis: index % every === 0 || index === rows.length - 1 };
+    return { level: row.level, ...(row.to == null ? {} : { to: row.to }), started: row.started, drop: levelDrop(row), x: Number(x(index).toFixed(1)), y: Number(y(row.started).toFixed(1)), big, flag: big ? `L${row.level} −${Math.round(levelDrop(row)!)}%` : null, axis: index === rows.length - 1 || (index % every === 0 && rows.length - 1 - index >= every) };
   });
   const heat = rows.map((row) => {
     const drop = levelDrop(row);
