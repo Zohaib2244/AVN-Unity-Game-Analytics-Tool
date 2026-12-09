@@ -134,7 +134,7 @@ export function Shell({ children }: { children: ReactNode }): ReactElement {
     return () => document.removeEventListener('keydown', onKey);
   }, [nutbot, sheet]);
 
-  const title = game ? (GAME_SECTIONS.find(([key]) => key === section)?.[2] ?? 'Overview') : ({ '/': 'Games', '/games': 'Games', '/games/new': 'Register game', '/team': 'Team', '/agent-access': 'Agent access', '/workspaces': 'Workspaces', '/status': 'Server status', '/usage': 'Usage', '/settings': 'Settings' } as Record<string, string>)[pathname] || 'AVN Analytics';
+  const title = game ? (GAME_SECTIONS.find(([key]) => key === section)?.[2] ?? 'Overview') : ({ '/': 'Games', '/games': 'Games', '/games/new': 'Register game', '/team': 'Team', '/requests': 'Requests', '/agent-access': 'Agent access', '/workspaces': 'Workspaces', '/status': 'Server status', '/usage': 'Usage', '/settings': 'Settings' } as Record<string, string>)[pathname] || 'AVN Analytics';
   useEffect(() => { document.title = `${game ? `${title} · ${game.name}` : title} · AVN Analytics`; }, [title, game]);
 
   // One list of workspace pages, filtered by what this person may open: the sidebar lists them in its
@@ -174,7 +174,7 @@ export function Shell({ children }: { children: ReactNode }): ReactElement {
   const variants = game ? variantsOf(game) : [];
   const missing = game && canManageGames ? PLATFORM_ORDER.filter((platform) => !variants.some((item) => item.platform === platform)) : [];
   const mark = game ? withIcon(variants) : null;
-  const workspaceNav: NavGroup[] = [{ label: '', items: [{ id: '/', label: 'Games', icon: 'grid' }, ...pages.map(({ path, label, icon }) => ({ id: path as string, label, icon }))] }];
+  const workspaceNav: NavGroup[] = [{ label: '', items: [{ id: '/', label: 'Games', icon: 'grid' }, ...pages.map(({ path, label, icon }) => ({ id: path as string, label, icon, ...(path === '/requests' && me.pending_requests ? { count: me.pending_requests, countKind: 'info' as const } : {}) }))] }];
   const navActive = game ? section : ['/', '/games', '/games/new'].includes(pathname) ? '/' : pages.some((page) => page.path === pathname) ? pathname : null;
   const onNav = (id: string) => navigate({ to: game ? gamePath(game, id) : id });
   const navInNewTab = (event: ReactMouseEvent<HTMLDivElement>) => {

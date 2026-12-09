@@ -1,0 +1,64 @@
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ToastProvider } from '@avn/ui';
+import { workspacePagesFor } from '@/app/workspacePages';
+import type { ConnectRequest, ConnectState } from '@/lib/types';
+
+const session = vi.hoisted(() => ({ value: { me: { can_manage_team: false, workspaces: [{ id: 'w1', name: 'Default' }] }, workspaceName: 'Default', refresh: async () => {} } as Record<string, unknown> }));
+const state = vi.hoisted(() => ({ value: undefined as unknown, path: undefined as unknown }));
+vi.mock('@/app/session', () => ({ useSession: () => session.value }));
+vi.mock('@/api', () => ({
+  useRead: (path: string | null) => { state.path = path; return { data: path ? state.value : undefined, isError: false, isFetching: false, fetchStatus: 'idle', refetch: () => {} }; },
+  write: async () => ({}),
+}));
+vi.mock('./NotFound', () => ({ NotFoundPage: () => <p>Page not found</p> }));
+import { RequestsPage } from './Requests';
+
+afterEach(() => { cleanup(); state.value = undefined; state.path = undefined; });
+
+const request = (changes: Partial<ConnectRequest>): ConnectRequest => ({
+  id: 'r1', status: 'pending', created_at: '2026-12-01T10:00:00Z', decided_at: null, decided_by: '', decided_via: '', name: 'Puzzle Panda', company_name: 'Panda Games',
+  requester: { name: 'Dana Dev', email: '', machine: 'DANA-PC', from: '' }, versions: { app: '1.2.0', unity: '6000.0', plugin: '0.4.0', sdk: '2.1.0' },
+  workspace_id: 'w1', workspace: 'Default', events: 12, icon_version: null,
+  platforms: [{ platform: 'android', game_id: 'g1', bundle_id: 'com.panda.puzzle', name: 'Puzzle Panda', approval: 'pending', events: 12 }], ...changes,
+});
+const connect = (requests: ConnectRequest[]): ConnectState => ({ token: { active: true, prefix: 'avnp_ab12', created_at: '2026-12-01T09:00:00Z', created_by: 'boss', earlier: 0 }, endpoint: 'https://ingest.example/v1/connect', push: { ntfy: true, actions: true, open_link: true }, requests });
+
+describe('Requests', () => {
+  it('is in the sidebar only for the people who manage the team', () => {
+    expect(workspacePagesFor(false).map((page) => page.id)).not.toContain('requests');
+    expect(workspacePagesFor(true).map((page) => page.id)).toContain('requests');
+  });
+
+  it('shows anyone else a not-found page and asks the server for nothing', () => {
+    render(<ToastProvider><RequestsPage /></ToastProvider>);
+    expect(screen.getByText('Page not found')).toBeInTheDocument();
+    expect(state.path).toBeNull();
+  });
+
+  it('lists a pending request with its details and the three decisions', () => {
+    session.value = { ...session.value, me: { can_manage_team: true, workspaces: [{ id: 'w1', name: 'Default' }] } };
+    state.value = connect([request({}), request({ id: 'r2', status: 'denied', name: 'Old', decided_at: '2026-12-02T10:00:00Z', decided_by: 'boss@example.test', decided_via: 'ntfy' })]);
+    render(<ToastProvider><RequestsPage /></ToastProvider>);
+    const rows = screen.getAllByRole('row').slice(1);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent('Puzzle Panda');
+    expect(rows[0]).toHaveTextContent('com.panda.puzzle');
+    expect(rows[0]).toHaveTextContent('Dana Dev');
+    expect(rows[0]).toHaveTextContent('Unity 6000.0');
+    expect(rows[0]).toHaveTextContent('SDK 2.1.0');
+    expect(rows[0]).toHaveTextContent('Pending');
+    expect(rows[0]).toHaveTextContent('12 events received');
+    expect(Array.from(rows[0]!.querySelectorAll('button')).map((button) => button.textContent)).toEqual(['Approve', 'Edit', 'Deny']);
+    // A denied one can still be approved or edited, but not denied again.
+    expect(Array.from(rows[1]!.querySelectorAll('button')).map((button) => button.textContent)).toEqual(['Approve', 'Edit']);
+    expect(rows[1]).toHaveTextContent('phone');
+  });
+
+  it('says so when there are none', () => {
+    session.value = { ...session.value, me: { can_manage_team: true, workspaces: [] } };
+    state.value = connect([]);
+    render(<ToastProvider><RequestsPage /></ToastProvider>);
+    expect(screen.getByText('No requests yet')).toBeInTheDocument();
+  });
+});

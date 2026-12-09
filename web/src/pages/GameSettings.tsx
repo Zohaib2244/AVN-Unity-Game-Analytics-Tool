@@ -243,6 +243,7 @@ export function GameSettingsPage({ game }: { game: Game }): ReactElement {
             <div className="panel-header"><h2>Connect</h2></div>
             <dl className="settings-facts">
               <div><dt title="Send batches with an API key in the X-API-Key header.">Endpoint</dt><dd className="copy-row"><code>POST {overview.ingest_url}</code><CopyButton text={overview.ingest_url} label="Copy endpoint" done="Endpoint copied." /></dd></div>
+              {detail.sdk_version || detail.plugin_version ? <div><dt title={detail.sdk_seen_at ? `Last reported ${displayDate(detail.sdk_seen_at)}` : undefined}>SDK</dt><dd>{[detail.sdk_version, detail.plugin_version ? `plugin ${detail.plugin_version}` : ''].filter(Boolean).join(' · ')}</dd></div> : null}
               <div><dt>Game ID</dt><dd className="copy-row"><code>{detail.id}</code><CopyButton text={detail.id} label="Copy game ID" done="Game ID copied." /></dd></div>
               <div><dt>API keys</dt><dd className="settings-value"><span>{number(detail.keys_active)} active · {number(detail.keys_total)} created</span><Link className="button" to={gamePath(game, 'keys')}><Ico name="key" size={15} /> Manage API keys</Link></dd></div>
             </dl>
