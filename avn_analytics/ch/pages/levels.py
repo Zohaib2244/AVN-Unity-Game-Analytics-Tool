@@ -264,8 +264,12 @@ def _inputs(clickhouse, storage, game_id, scope, filters, exclude_returners):
 def tail_of(clickhouse, storage, game_id, start, end, filters, definitions, verbs):
     """The level_tail.Tail the website's grouped answers use for this read (None: every level
     keeps its row). One light pass over the selected events: the players who started each level.
-    The filters and the scope only choose the events; the plan needs no ordered history, so a
-    player counts for a level they started in the selection, as the answer's rows will."""
+    The date range, filters and segments choose the events; the plan needs no ordered history, so
+    a player counts for a level they started in the selection. `scope=first_session` and
+    `exclude_returners` are not applied here (they need each player's ordered history), so with
+    them the plan is made from a superset of the answer's players: the rows stay exact, but a
+    game can be grouped although the narrower answer has fewer than level_tail.ROWS_MAX levels,
+    and the cut is placed by the wider population."""
     b = Binder()
     chosen, _ = sql.scopes(b, game_id, start, end, filters)
     moment = event_levels.moment_sql(b, definitions, verbs)

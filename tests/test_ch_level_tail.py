@@ -97,8 +97,13 @@ def test_levels_past_the_first_thousand_are_ranges_even_when_all_are_well_reache
 
 def test_the_sql_forms_agree_with_the_python_ones(world):
     ch = world.clickhouse
-    for tail in (TAIL, Tail(cut=1000, width=100), Tail(cut=0, width=10)):
-        sample = [0, 1, 20, 21, 29, 30, 31, 99, 100, 101, 999, 1000, 1001, 1099, 1100, 29_999]
+    tails = (TAIL, Tail(cut=1000, width=100), Tail(cut=0, width=10))
+    # A negative cut (no level well reached, levels from below zero): ClickHouse's `%` truncates
+    # toward zero, so the SQL must floor like Python or negative levels fold into the 0 range.
+    tails += (Tail(cut=-4, width=10), Tail(cut=-30, width=10))
+    for tail in tails:
+        sample = [-35, -25, -11, -10, -9, -3, -1, 0, 1, 20, 21, 29, 30, 31, 99, 100, 101, 999]
+        sample += [1000, 1001, 1099, 1100, 29_999]
         got = ch.read(
             f"SELECT n, {tail.low_sql('n')}, {tail.high_sql(tail.low_sql('n'))}"
             f" FROM (SELECT arrayJoin({sample}) AS n) ORDER BY n"

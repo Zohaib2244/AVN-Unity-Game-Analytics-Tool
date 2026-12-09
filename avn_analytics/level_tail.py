@@ -59,16 +59,18 @@ class Tail:
         return low if low <= self.cut else low - low % self.width + self.width - 1
 
     def low_sql(self, expr):
-        """SQL: `low` of a (nullable) level expression."""
+        """SQL: `low` of a (nullable) level expression. positiveModulo floors like Python's `%`
+        (ClickHouse's `%` truncates toward zero), so negative levels land in the same range."""
         return (
             f"if(isNull({expr}), NULL, if({expr} <= {self.cut}, {expr},"
-            f" greatest({expr} - {expr} % {self.width}, {self.cut + 1})))"
+            f" greatest({expr} - positiveModulo({expr}, {self.width}), {self.cut + 1})))"
         )
 
     def high_sql(self, expr):
         """SQL: `high` of a range's first level (a non-null expression)."""
         return (
-            f"if({expr} <= {self.cut}, {expr}, {expr} - {expr} % {self.width} + {self.width - 1})"
+            f"if({expr} <= {self.cut}, {expr},"
+            f" {expr} - positiveModulo({expr}, {self.width}) + {self.width - 1})"
         )
 
     def describe(self):
