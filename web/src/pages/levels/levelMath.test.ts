@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { fetchSizeOf, levelPageOffsets } from './levelMath';
 import { duration, number, percent } from '@/lib/format';
-import type { LevelRow, LevelTransition } from '@/lib/types';
-import { afterReturning, DRILL_PAGE, cleanNavigation, clampPage, loadMoreLabel, shownRows, dropChange, dropChangeLabel, dropText, lastDidDetails, lastDidLabel, levelCurve, levelDrillGroup, levelDrop, levelHighlights, levelsNote, pageCount, pageSizeOf, pickReleases, releaseChoices, sortLevels, zoomedLevels, zoomWindow } from './levelMath';
+import type { LevelOverview, LevelRow, LevelTransition } from '@/lib/types';
+import { afterReturning, DRILL_PAGE, cleanNavigation, clampPage, loadMoreLabel, shownRows, dropChange, dropChangeLabel, dropText, lastDidDetails, lastDidLabel, levelCurve, levelDrillGroup, levelDrop, levelHighlights, levelLabel, levelsNote, pageCount, pageSizeOf, pickReleases, releaseChoices, sortLevels, zoomedLevels, zoomWindow } from './levelMath';
 
 const transition = (over: Partial<LevelTransition> = {}): LevelTransition => ({
   available: true, next_level: 2, drop_percent: 20, total_drop: 10, net_change: 0, left: 0, finished_stopped: 0, kept_going: 0, straight_on: 0, came_back_later: 0, unknown_progress: 0, failed: 0, failed_left: 0, failed_kept_playing: 0, fail_drop_percent: null, ...over,
@@ -262,5 +262,28 @@ describe('chart zoom', () => {
     expect(zoomWindow(rows, again.from, again.to, 'out')).toEqual(expect.objectContaining({ from: expect.any(Number) }));
     expect(zoomWindow(rows, 1, 30, 'out')).toBeNull();
     expect(zoomWindow(rows, 1, 6, 'in')).toEqual({ from: 2, to: 6 });
+  });
+});
+
+describe('ranges of grouped levels', () => {
+  const range = (level: number, to: number, over: Partial<LevelRow> = {}): LevelOverview => ({ ...row(level, over), to });
+  it('labels a level by its number and a range by both ends', () => {
+    expect(levelLabel({ level: 12 })).toBe('12');
+    expect(levelLabel({ level: 10000, to: 10999 })).toBe(`${number(10000)}–${number(10999)}`);
+  });
+  it('never names a range as the biggest drop, the hardest or the slowest level', () => {
+    const rows = [row(1, { started: 100, completion: 80, median_seconds: 30, transition: transition({ drop_percent: 10, fail_drop_percent: 5, failed_left: 1 }) }), range(1001, 1099, { started: 90, completion: 1, median_seconds: 900, transition: transition({ drop_percent: 99, fail_drop_percent: 99, failed_left: 50 }) })];
+    const { largestDrop, failQuit, hardest, slowest } = levelHighlights(rows);
+    expect([largestDrop?.level, failQuit?.level, hardest?.level, slowest?.level]).toEqual([1, 1, 1, 1]);
+    expect(levelDrop(rows[1]!)).toBeNull();
+  });
+  it('draws a range as a point with its players but no drop or steepest mark, and names it in the sentence', () => {
+    const curve = levelCurve([row(1, { started: 100, transition: transition({ drop_percent: 50 }) }), row(2, { started: 60, transition: transition({ drop_percent: 20 }) }), range(1000, 1099, { started: 40, transition: transition({ drop_percent: 95 }) })])!;
+    expect(curve.steepest).toEqual([1, 2]);
+    const last = curve.points[2]!;
+    expect([last.level, last.to, last.started, last.drop, last.big]).toEqual([1000, 1099, 40, null, false]);
+    expect(curve.points[0]!.to).toBeUndefined();
+    expect(curve.summary).toContain(`at level ${number(1000)}–${number(1099)}`);
+    expect(curve.heat[2]!.title).toBe(`Levels ${number(1000)}–${number(1099)} · ${number(40)} players · levels grouped`);
   });
 });

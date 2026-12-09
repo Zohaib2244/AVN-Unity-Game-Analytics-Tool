@@ -12,7 +12,7 @@ import {
   type AdSplit, type DropBasis, type FeatureMode, type FeaturePrefs, type FeatureSubject,
 } from './featureMath';
 import { featuresPath } from './levelPaths';
-import type { LevelScope } from './levelMath';
+import { levelLabel, type LevelScope } from './levelMath';
 
 const prefsKey = (game: Pick<Game, 'id'>): string => `avn-levels-features-${game.id}`;
 const MODES: Record<FeatureMode, string> = { occurrence: 'Occurrence', drop: 'Drop by' };
@@ -63,6 +63,7 @@ export function LevelFeatures({ game, filters, scope, excludeReturners, onOpen }
           {prefs.mode === 'drop' ? <div className="inline-field"><span>Count a player as gone when they</span><Choice<DropBasis> label="Gone means" value={prefs.basis} options={BASES} onChange={(basis) => change({ basis })} /></div> : null}
         </div>
         {body}
+        {data?.context.grouped ? <p className="help">Levels above {number(data.context.grouped.above)} are grouped in ranges of {number(data.context.grouped.width)}.</p> : null}
         {data && values?.length ? (
           <p className="help">{prefs.mode === 'drop'
             ? `Only levels with at least ${MIN_SIDE} players on each side count towards the sentence at the top; smaller levels are greyed. This shows what happens together, not what caused it: ads and powerups often show up on the harder levels. ${excludeReturners ? 'All counts exclude players who came back by the end date. ' : ''}`
@@ -73,7 +74,9 @@ export function LevelFeatures({ game, filters, scope, excludeReturners, onOpen }
   );
 }
 
+/** A level opens its page; a range of grouped levels has none, and says what it is. */
 function LevelCell({ row, onOpen }: { row: LevelFeatureRow; onOpen: (level: number) => void }): ReactElement {
+  if (row.to != null) return <td className="level-range" title={`Levels ${levelLabel(row)}, grouped: the players who started any of them`}>{levelLabel(row)}{row.low_sample ? <> <span className="level-sample-marker" title={`Small sample: ${number(row.started)} starters`}>small</span></> : null}</td>;
   return <td><button type="button" className="level-open level-jump-link" onClick={() => onOpen(row.level)}>{row.level}</button>{row.low_sample ? <> <span className="level-sample-marker" title={`Small sample: ${number(row.started)} starters`}>small</span></> : null}</td>;
 }
 
@@ -138,7 +141,7 @@ function Drop({ rows, kind, value, basis, subject, split, onOpen }: { rows: Leve
           <tbody>
             {shown.map((item) => (
               <tr key={item.level} className={item.reliable ? undefined : 'drop-faint'}>
-                <td><button type="button" className="level-open level-jump-link" onClick={() => onOpen(item.level)}>{item.level}</button></td>
+                <td className={item.to == null ? undefined : 'level-range'} title={item.to == null ? undefined : `Levels ${levelLabel(item)}, grouped: the players who started any of them`}>{item.to == null ? <button type="button" className="level-open level-jump-link" onClick={() => onOpen(item.level)}>{item.level}</button> : levelLabel(item)}</td>
                 <td className="num">{number(item.started)}</td>
                 <td className="num">{number(item.met)} <small className="muted">{item.started ? `${Math.round((100 * item.met) / item.started)}%` : ''}</small></td>
                 <td className="num">{pct(item.withRate)}</td>

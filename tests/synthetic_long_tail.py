@@ -3,9 +3,9 @@
 Shaped like a long-running puzzle game: most players stop within the first thousand levels, a few
 hundred reach the low thousands and a handful go on to level 30,000 (each plays only a slice of
 the way), so the levels past the first thousand are each reached by only a few players. Events
-are plain `level_start`, `level_fail` and `level_complete` rows with a `LEVEL_NUMBER` parameter,
-one session per 40 levels. Nothing here is real data; `tests/test_ch_level_tail.py` and
-`scripts/bench_level_tail.py` use it.
+are `level_start`, `level_fail` and `level_complete` rows with a `LEVEL_NUMBER` parameter (a
+fail also a `FAIL_REASON`), some ad and power-up events, one session per 40 levels. Nothing here
+is real data; `tests/test_ch_level_tail.py` and `scripts/bench_level_tail.py` use it.
 """
 
 import random
@@ -35,12 +35,21 @@ def players(heavy, mid, deep, *, deep_levels, span, seed=7):
 
 
 def events(
-    heavy=300, mid=40, deep=3, *, deep_levels=30_000, span=300, fail_rate=0.2, days=20, seed=7
+    heavy=300,
+    mid=40,
+    deep=3,
+    *,
+    deep_levels=30_000,
+    span=300,
+    fail_rate=0.2,
+    days=20,
+    seed=7,
+    until=ANCHOR,
 ):
     """Event dicts (the ingest shape) for `players(...)`: each player plays their levels in
-    order, failing some first (`fail_rate`) and completing most."""
+    order, failing some first (`fail_rate`) and completing most; the play ends before `until`."""
     rng = random.Random(seed + 1)
-    start = ANCHOR - timedelta(days=days)
+    start = until - timedelta(days=days)
     counter = 0
     for player, first, last in players(
         heavy, mid, deep, deep_levels=deep_levels, span=span, seed=seed
@@ -51,11 +60,23 @@ def events(
             names = ["level_start"]
             if rng.random() < fail_rate:
                 names += ["level_fail", "level_start"]
+            if rng.random() < 0.2:
+                names.append("AD_ANALYSIS")
+            if rng.random() < 0.1:
+                names.append("POWERUP_ANALYSIS")
             if rng.random() < 0.93:
                 names.append("level_complete")
             for name in names:
                 counter += 1
                 moment += timedelta(seconds=rng.randint(8, 70))
+                params = {"LEVEL_NUMBER": level}
+                if name == "level_fail":
+                    params["FAIL_REASON"] = rng.choice(("out_of_moves", "out_of_time"))
+                elif name == "AD_ANALYSIS":
+                    params = {"STATE": "Show", "FORMAT": rng.choice(("Interstitial", "Rewarded"))}
+                    params["PLACEMENT"] = "level_end"
+                elif name == "POWERUP_ANALYSIS":
+                    params = {"STATE": "Used", "POWERUP": rng.choice(("hammer", "bomb"))}
                 yield {
                     "event_id": f"00000000-0000-4000-8000-{counter:012d}",
                     "device_id": player,
@@ -65,7 +86,7 @@ def events(
                     "platform": "android",
                     "environment": "production",
                     "name": name,
-                    "params": {"LEVEL_NUMBER": level},
+                    "params": params,
                     "client_ts": _stamp(moment),
                 }
 

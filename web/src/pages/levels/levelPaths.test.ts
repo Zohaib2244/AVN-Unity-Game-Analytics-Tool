@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { ActiveFilters } from '@/lib/filters';
 import { storeSet } from '@/lib/store';
 import { DRILL_PAGE, navigationKey } from './levelMath';
-import { activeViewKey, drillPagePath, drillPath, drillQuery, featuresPath, isCompareView, levelChartPath, levelDetailPath, levelPositionPath, levelsPath, levelsPrefetchPath, levelsQuery, listPath, releaseFacetsPath, releasePath, releasesKey, savedViewsKey } from './levelPaths';
+import { activeViewKey, drillPagePath, drillPath, drillQuery, featuresPath, isCompareView, levelChartPath, levelRangesPath, levelDetailPath, levelPositionPath, levelsPath, levelsPrefetchPath, levelsQuery, listPath, releaseFacetsPath, releasePath, releasesKey, savedViewsKey } from './levelPaths';
 
 const game = { id: 'g1' };
 const state: ActiveFilters = {
@@ -61,6 +61,13 @@ describe('addresses the Levels page asks for', () => {
     expect(params(url).get('end')).toBe('2024-03-07');
     expect(params(url).get('tz_offset')).toBe('0');
     expect(params(url).getAll('not_env')).toEqual(['editor', 'development', 'test', 'debug']);
+  });
+  it('groups the rarely reached levels of the Level flow chart and the features tab, never a release comparison', () => {
+    const base = levelsPath(game, state, 'all');
+    expect(params(levelRangesPath(base)).get('group_tail')).toBe('true');
+    expect(params(levelRangesPath(base)).get('view')).toBe('summary');
+    expect(params(featuresPath(game, state, 'all')).get('group_tail')).toBe('true');
+    for (const path of [base, levelRowsPath(base, 'level', 100), levelChartPath(base), releasePath(game, state, '1.0')]) expect(params(path).has('group_tail')).toBe(false);
   });
   it('skips the level labels (top power-ups and other events) in every Levels read, and only there', () => {
     const base = levelsPath(game, state, 'all');

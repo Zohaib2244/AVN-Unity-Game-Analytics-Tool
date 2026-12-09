@@ -1666,3 +1666,6 @@ body:has(.col-edit-pop, .players-columns-pop) .toasts { max-height: var(--column
 .col-kinds button:hover, .col-kinds button:focus-visible { border-color: var(--line-strong); }
 .col-kinds button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
 @media (max-width: 600px) { .col-kinds button { min-height: 44px; } }
+
+/* A range of grouped levels ("10,000–10,999") stays on one line so its row is as tall as a level's. */
+.level-range { white-space: nowrap; }

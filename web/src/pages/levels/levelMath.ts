@@ -95,8 +95,12 @@ export function loadMoreLabel(page: number, pageSize: LevelPageSize, total: numb
   return left <= step ? `Load the last ${left.toLocaleString('en-US')}` : `Load ${step} more`;
 }
 
-/** The key numbers above the table: the largest drop, hardest and slowest level (small samples not ranked). */
-export function levelHighlights<T extends LevelOverview>(levels: T[]): { largestDrop: T | undefined; failQuit: T | undefined; hardest: T | undefined; slowest: T | undefined } {
+/** "12" for a level, "10,000–10,999" for a range of levels the server grouped. */
+export const levelLabel = (row: { level: number; to?: number }): string => (row.to == null ? String(row.level) : `${number(row.level)}–${number(row.to)}`);
+
+/** The key numbers above the table: the largest drop, hardest and slowest level (small samples not ranked; a range of levels is not a level, so it is never named). */
+export function levelHighlights<T extends LevelOverview>(all: T[]): { largestDrop: T | undefined; failQuit: T | undefined; hardest: T | undefined; slowest: T | undefined } {
+  const levels = all.filter((row) => row.to == null);
   const largestDrop = levels.filter((row) => !row.low_sample && row.transition?.available).sort((a, b) => (b.transition!.drop_percent ?? 0) - (a.transition!.drop_percent ?? 0))[0];
   const failQuit = levels.filter((row) => !row.low_sample && row.transition?.fail_drop_percent != null).sort((a, b) => b.transition!.fail_drop_percent! - a.transition!.fail_drop_percent! || b.transition!.failed_left - a.transition!.failed_left)[0];
   const hardest = levels.filter((row) => !row.low_sample).sort((a, b) => (a.completion ?? 100) - (b.completion ?? 100))[0];
@@ -105,15 +109,15 @@ export function levelHighlights<T extends LevelOverview>(levels: T[]): { largest
 }
 
 /* ─── Levels at a glance: players remaining by level and a heat strip ─── */
-export type CurvePoint = { level: number; started: number; drop: number | null; x: number; y: number; big: boolean; flag: string | null; axis: boolean };
+export type CurvePoint = { level: number; to?: number; started: number; drop: number | null; x: number; y: number; big: boolean; flag: string | null; axis: boolean };
 export type HeatCell = { level: number; bucket: number; title: string };
 export type LevelCurve = {
   width: number; height: number; left: number; right: number;
   line: string; area: string; ticks: Array<{ value: number; y: number }>; points: CurvePoint[];
   steepest: number[]; heat: HeatCell[]; summary: string;
 };
-/** The drop to the next level that counts for the picture: only levels with enough players and a next level. */
-export const levelDrop = (row: Pick<LevelOverview, 'transition' | 'low_sample'>): number | null => (row.transition?.available && !row.low_sample ? row.transition.drop_percent : null);
+/** The drop to the next level that counts for the picture: only levels with enough players and a next level (never a range: leaving 100 levels is not leaving one). */
+export const levelDrop = (row: Pick<LevelOverview, 'transition' | 'low_sample' | 'to'>): number | null => (row.transition?.available && !row.low_sample && row.to == null ? row.transition.drop_percent : null);
 
 /** The levels the chart zooms to: from and to level numbers, inclusive. */
 export type LevelWindow = { from: number; to: number };
@@ -152,14 +156,14 @@ export function levelCurve(levels: LevelOverview[]): LevelCurve | null {
   const ticks = [0, Math.round(peak / 2), peak].filter((value, index, list) => list.indexOf(value) === index).map((value) => ({ value, y: y(value) }));
   const maxDrop = Math.max(1, ...rows.map((row) => levelDrop(row) ?? 0));
   const first = rows[0]!; const last = rows[rows.length - 1]!;
-  const summary = `Players remaining by level, from ${number(first.started)} at level ${first.level} to ${number(last.started)} at level ${last.level}${steepest.length ? `. Steepest drops after level ${steepest.join(' and ')}` : ''}.`;
+  const summary = `Players remaining by level, from ${number(first.started)} at level ${levelLabel(first)} to ${number(last.started)} at level ${levelLabel(last)}${steepest.length ? `. Steepest drops after level ${steepest.join(' and ')}` : ''}.`;
   const points = rows.map((row, index) => {
     const big = steepest.includes(row.level);
-    return { level: row.level, started: row.started, drop: levelDrop(row), x: Number(x(index).toFixed(1)), y: Number(y(row.started).toFixed(1)), big, flag: big ? `L${row.level} −${Math.round(levelDrop(row)!)}%` : null, axis: index % every === 0 || index === rows.length - 1 };
+    return { level: row.level, ...(row.to == null ? {} : { to: row.to }), started: row.started, drop: levelDrop(row), x: Number(x(index).toFixed(1)), y: Number(y(row.started).toFixed(1)), big, flag: big ? `L${row.level} −${Math.round(levelDrop(row)!)}%` : null, axis: index % every === 0 || index === rows.length - 1 };
   });
   const heat = rows.map((row) => {
     const drop = levelDrop(row);
-    return { level: row.level, bucket: drop == null ? 0 : Math.max(1, Math.ceil((drop / maxDrop) * 6)), title: `Level ${row.level} · ${number(row.started)} ${row.started === 1 ? 'player' : 'players'} · ${drop == null ? 'no next level yet' : `${percent(drop)} did not start the next`}` };
+    return { level: row.level, bucket: drop == null ? 0 : Math.max(1, Math.ceil((drop / maxDrop) * 6)), title: `${row.to == null ? 'Level' : 'Levels'} ${levelLabel(row)} · ${number(row.started)} ${row.started === 1 ? 'player' : 'players'} · ${drop == null ? (row.to == null ? 'no next level yet' : 'levels grouped') : `${percent(drop)} did not start the next`}` };
   });
   return { width, height, left, right, line, area: `${line} L${x(rows.length - 1)} ${y(0)} L${x(0)} ${y(0)}Z`, ticks, points, steepest, heat, summary };
 }

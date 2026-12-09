@@ -16,7 +16,7 @@ import { POP } from '@/lib/motion';
 import { gamePath } from '@/lib/games';
 import type { Game, LevelChart, LevelDifficulty, LevelRow, LevelsResult } from '@/lib/types';
 import { clampPage, fetchSizeOf, levelDrillGroup, levelPageOffsets, loadMoreLabel, pageSizeOf, shownRows, type LevelNavigation, type LevelPageSize, type LevelScope, type LevelSort } from './levelMath';
-import { difficultyPath, drillPagePath, levelChartPath, levelPositionPath, levelRowsPath } from './levelPaths';
+import { difficultyPath, drillPagePath, levelPositionPath, levelRangesPath, levelRowsPath } from './levelPaths';
 import { HeatValue } from './LevelHeat';
 import { LevelDisplayMenu } from './LevelDisplayMenu';
 import { LevelAnswer, LevelSummary } from './LevelSummary';
@@ -97,7 +97,7 @@ export function LevelTable({ game, filters, scope, nav, onNav, query, path, base
   const [stored, setDisplay] = useStored<unknown>(displayKey(game), null);
   const display = useMemo(() => cleanDisplay(stored), [stored]);
   const [summary, setSummary] = useState(false);
-  const chartPath = levelChartPath(base);
+  const chartPath = levelRangesPath(base);
   const chart = useRead<LevelChart>(chartPath, { enabled: summary });
   const position = useRead<{ index: number | null }>(lookingFor == null ? null : levelPositionPath(base, lookingFor, nav.sort), { keepPrevious: false });
   const flagged = data?.drops?.reduce((count, [drop, levels]) => count + (heatOf(drop, display.dropFlag).over ? levels : 0), 0) ?? 0;

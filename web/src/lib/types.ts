@@ -218,11 +218,15 @@ export type LevelRow = {
   level: number; started: number; completed: number; completion: number | null; tries_per_player: number | null;
   fails: number; restarts: number; median_seconds: number | null; low_sample: boolean; transition: LevelTransition | null;
 };
+/** Set when a long game's rarely reached levels are grouped: levels above `above` come in ranges of `width`. */
+export type LevelGrouping = { above: number; width: number };
+/** `to` is set on a range of levels (`level` is its first): its numbers count the players who started any level in it. */
 export type LevelOverview = Pick<LevelRow, 'level' | 'started' | 'completed' | 'completion' | 'median_seconds' | 'low_sample'> & {
+  to?: number;
   transition: Pick<LevelTransition, 'available' | 'drop_percent' | 'total_drop' | 'fail_drop_percent' | 'failed_left'> | null;
 };
 export type LevelHighlights = Record<'largestDrop' | 'failQuit' | 'hardest' | 'slowest', LevelOverview | null | undefined>;
-export type LevelChart = { levels: LevelOverview[] };
+export type LevelChart = { levels: LevelOverview[]; grouped?: LevelGrouping };
 export type LevelsResult = {
   levels: LevelRow[];
   context: { anonymous_events: number; minimum_players: number; low_sample_levels: number; scope?: string };
@@ -236,13 +240,13 @@ export type LevelsResult = {
 export type LevelThing = { players: number; times: number; dropped: number; left_session: number; right_after: number };
 export type LevelFeatureKind = 'ads' | 'ad_placement' | 'powerups' | 'fails';
 export type LevelFeatureRow = {
-  level: number; started: number; dropped: number; left_session: number; drop_available: boolean; low_sample: boolean;
+  level: number; to?: number; started: number; dropped: number; left_session: number; drop_available: boolean; low_sample: boolean;
   things: Partial<Record<LevelFeatureKind, Record<string, LevelThing>>>;
 };
-export type LevelFeatures = { levels: LevelFeatureRow[]; kinds: Partial<Record<LevelFeatureKind, string[]>>; context: { minimum_players: number; scope?: string } };
+export type LevelFeatures = { levels: LevelFeatureRow[]; kinds: Partial<Record<LevelFeatureKind, string[]>>; context: { minimum_players: number; scope?: string; grouped?: LevelGrouping } };
 /** /insights/levels/features?shape=columns: the same numbers, level fields as columns and each value's counts as [level index, players, times, dropped, left_session, right_after]. */
 export type LevelFeatureColumns = {
-  columns: { level: number[]; started: number[]; dropped: number[]; left_session: number[]; drop_available: boolean[]; low_sample: boolean[] };
+  columns: { level: number[]; started: number[]; dropped: number[]; left_session: number[]; drop_available: boolean[]; low_sample: boolean[]; to?: Array<number | null> };
   things: Partial<Record<LevelFeatureKind, Record<string, Array<[number, number, number, number, number, number]>>>>;
   kinds: LevelFeatures['kinds']; context: LevelFeatures['context'];
 };

@@ -60,13 +60,14 @@ export function LevelSummary({ open, onClose, query, path, minimum, dropFlag, qu
     { key: 'slow', icon: 'clock', label: 'Slowest', row: slowest, value: slowest ? duration(slowest.median_seconds) : '', hot: false },
   ];
   const first = levels[0]; const last = levels[levels.length - 1];
+  const grouped = query.data?.grouped;
   const go = (level: number) => { onClose(); onJump(level); };
   return (
     <DialogShell open={open} onOpenChange={(next) => { if (!next) onClose(); }} title="Players remaining by level">
       <QueryRegion query={query} path={path} skeleton={<Skeleton kind="chart" />}>
       {() => (
       <div className="levels-summary">
-        <p className="summary-range">{first && last ? `${number(levels.length)} levels · ${first.level} to ${last.level}${firstSession ? ' · new players, first session' : ''}${excludeReturners ? ' · players with no return observed' : ''}` : 'No levels yet'}</p>
+        <p className="summary-range">{first && last ? `${grouped ? `Levels ${first.level} to ${number(last.to ?? last.level)} · ranges of ${number(grouped.width)} above level ${number(grouped.above)}` : `${number(levels.length)} levels · ${first.level} to ${last.level}`}${firstSession ? ' · new players, first session' : ''}${excludeReturners ? ' · players with no return observed' : ''}` : 'No levels yet'}</p>
         <div className="summary-spots">
           {spots.map((spot, index) => (
             <motion.button key={spot.key} type="button" className="summary-spot" disabled={!spot.row} onClick={() => spot.row && go(spot.row.level)} {...rise(index)} whileTap={{ scale: 0.97 }}>

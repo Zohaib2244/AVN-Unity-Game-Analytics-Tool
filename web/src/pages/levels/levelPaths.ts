@@ -25,11 +25,13 @@ export const levelRowsPath = (path: string, sort: LevelSort, limit: number, offs
 export const levelDetailPath = (path: string, level: number): string => `${path}&level=${level}`;
 export const levelPositionPath = (path: string, level: number, sort: LevelSort): string => `${levelDetailPath(path, level)}&view=position&sort=${sort}`;
 export const levelChartPath = (path: string): string => `${path}&view=summary`;
+/** The chart of Level flow: a very long game's rarely reached levels come grouped in ranges (`group_tail`). Compare releases keeps one row per level. */
+export const levelRangesPath = (path: string): string => `${levelChartPath(path)}&group_tail=true`;
 
 /** Levels far harder, or losing far more players, than the levels around them (level_difficulty.py); not split by scope. */
 export const difficultyPath = (game: GameRef, state: ActiveFilters): string => `${gameURL(game)}/insights/levels/difficulty?${filterQuery(state)}`;
 
-export const featuresPath = (game: GameRef, state: ActiveFilters, scope: LevelScope, excludeReturners = false): string => `${gameURL(game)}/insights/levels/features?${levelsQuery(state, scope, excludeReturners)}&shape=columns`;
+export const featuresPath = (game: GameRef, state: ActiveFilters, scope: LevelScope, excludeReturners = false): string => `${gameURL(game)}/insights/levels/features?${levelsQuery(state, scope, excludeReturners)}&shape=columns&group_tail=true`;
 
 /** Which players of a level are listed: the group, the order and, within a group, one last action, or one cause of ending (and how it ended). */
 export type DrillState = { group: LevelDrillGroup; sort: DrillSort; lastAction: string | null; cause?: string | null; ending?: string | null };

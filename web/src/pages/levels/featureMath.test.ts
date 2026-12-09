@@ -94,3 +94,25 @@ describe('dropping out, in plain numbers', () => {
     expect(dropLevels([row({ drop_available: false })], 'ads', 'Interstitial', 'session')[0]!.gap).toBe(20);
   });
 });
+
+describe('ranges of grouped levels', () => {
+  const columns = { level: [10, 1000], to: [null, 1099], started: [100, 40], dropped: [20, 30], left_session: [30, 35], drop_available: [true, true], low_sample: [false, false] };
+  const ads = { Interstitial: [[0, 50, 70, 15, 20, 10], [1, 30, 40, 28, 30, 2]] as Array<[number, number, number, number, number, number]> };
+  it('reads the last level of a range from the `to` column, and none for a level', () => {
+    const { levels } = fromColumns({ columns, things: { ads }, kinds: { ads: ['Interstitial'] }, context: { minimum_players: 30 } });
+    expect(levels.map((item) => item.to)).toEqual([undefined, 1099]);
+    expect('to' in levels[0]!).toBe(false);
+    const without = fromColumns({ columns: { ...columns, to: undefined }, things: { ads }, kinds: { ads: ['Interstitial'] }, context: { minimum_players: 30 } });
+    expect(without.levels.every((item) => !('to' in item))).toBe(true);
+  });
+  it('shows a range in the drop table but leaves it out of the sentence about levels', () => {
+    const rows = fromColumns({ columns: { ...columns, started: [100, 100] }, things: { ads }, kinds: { ads: ['Interstitial'] }, context: { minimum_players: 30 } }).levels;
+    const levels = dropLevels(rows, 'ads', 'Interstitial', 'next');
+    expect(levels.map((item) => item.to)).toEqual([undefined, 1099]);
+    expect(levels.every((item) => item.reliable)).toBe(true);
+    const summary = dropSummary(rows, 'ads', 'Interstitial', 'next');
+    expect(summary.levels).toBe(1);
+    expect(summary.met).toBe(50);
+    expect([...summary.higher, ...summary.lower].every((item) => item.to == null)).toBe(true);
+  });
+});

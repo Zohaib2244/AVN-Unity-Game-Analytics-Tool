@@ -10,12 +10,14 @@ import { number, percent } from '@/lib/format';
 import { EASE } from '@/lib/motion';
 import type { LevelOverview } from '@/lib/types';
 import { heatOf } from './levelDisplay';
-import { levelCurve, zoomedLevels, zoomWindow, type LevelWindow } from './levelMath';
+import { levelCurve, levelLabel, zoomedLevels, zoomWindow, type LevelWindow } from './levelMath';
 
 /** A dot on every level reads as noise once there are many levels; the line and the hovered level say enough. */
 const DOT_LIMIT = 40;
 
 export function LevelViz({ levels, dropFlag, onOpen }: { levels: LevelOverview[]; dropFlag: number; onOpen: (level: number) => void }): ReactElement | null {
+  // A range of levels has no page of its own: it can be pointed at, not opened.
+  const open = (point: { level: number; to?: number } | undefined) => { if (point && point.to == null) onOpen(point.level); };
   const [near, setNear] = useState<number | null>(null);
   const [window, setWindow] = useState<LevelWindow | null>(null);
   const [drag, setDrag] = useState<{ from: number; to: number; x: number } | null>(null);
@@ -48,21 +50,21 @@ export function LevelViz({ levels, dropFlag, onOpen }: { levels: LevelOverview[]
   const step = (event: KeyboardEvent<SVGSVGElement>) => {
     const move = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
     if (move) { event.preventDefault(); setNear((current) => Math.max(0, Math.min(points.length - 1, (current ?? 0) + move))); }
-    else if (event.key === 'Enter' && hovered) { event.preventDefault(); onOpen(hovered.level); }
+    else if (event.key === 'Enter' && hovered) { event.preventDefault(); open(hovered); }
     else if (event.key === 'Escape') setNear(null);
   };
 
   return (
     <div className="level-curve-wrap">
       <div className="curve-tools" role="group" aria-label="Zoom the chart">
-        <span className="small muted">{window ? `Levels ${points[0]!.level}–${points[points.length - 1]!.level}` : `All ${number(levels.length)} levels · drag across the chart to zoom`}</span>
+        <span className="small muted">{window ? `Levels ${points[0]!.level}–${points[points.length - 1]!.to ?? points[points.length - 1]!.level}` : levels.some((row) => row.to != null) ? `Levels ${levels[0]!.level}–${number(levels[levels.length - 1]!.to ?? levels[levels.length - 1]!.level)} · drag across the chart to zoom` : `All ${number(levels.length)} levels · drag across the chart to zoom`}</span>
         <button type="button" className="btn sm" aria-label="Zoom in" disabled={points.length < 6} onClick={() => zoomTo(zoomWindow(levels, points[0]!.level, points[points.length - 1]!.level, 'in'))}>+</button>
         <button type="button" className="btn sm" aria-label="Zoom out" disabled={!window} onClick={() => zoomTo(zoomWindow(levels, points[0]!.level, points[points.length - 1]!.level, 'out'))}>−</button>
         {window ? <button type="button" className="btn sm" onClick={() => zoomTo(null)}>Reset zoom</button> : null}
       </div>
       <svg className="level-curve" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={curve.summary} tabIndex={0}
         onPointerDown={begin} onPointerMove={move} onPointerUp={finish} onPointerLeave={() => { setNear(null); setDrag(null); }} onBlur={() => setNear(null)} onKeyDown={step}
-        onClick={(event) => { if (dragged.current) { dragged.current = false; return; } onOpen(points[nearest(event)]!.level); }}>
+        onClick={(event) => { if (dragged.current) { dragged.current = false; return; } open(points[nearest(event)]); }}>
         {drag && drag.from !== drag.to ? <rect className="curve-select" x={points[Math.min(drag.from, drag.to)]!.x} width={points[Math.max(drag.from, drag.to)]!.x - points[Math.min(drag.from, drag.to)]!.x} y={0} height={height} /> : null}
         {curve.ticks.map((tick) => (
           <g key={tick.value}>
@@ -91,10 +93,10 @@ export function LevelViz({ levels, dropFlag, onOpen }: { levels: LevelOverview[]
       </svg>
       {hovered ? (
         <div className={`curve-tip${hovered.x / width > 0.7 ? ' flip' : ''}`} role="status" style={{ left: `${(hovered.x / width) * 100}%`, top: `${(hovered.y / height) * 100}%` }}>
-          <strong>Level {hovered.level}</strong>
-          <span>{number(hovered.started)} {hovered.started === 1 ? 'player' : 'players'} started</span>
-          <span className="muted">{hovered.drop == null ? 'drop: not enough data' : `${percent(hovered.drop)} did not start the next`}</span>
-          <span className="muted">Click to open</span>
+          <strong>{hovered.to == null ? 'Level' : 'Levels'} {levelLabel(hovered)}</strong>
+          <span>{number(hovered.started)} {hovered.started === 1 ? 'player' : 'players'} started{hovered.to == null ? '' : ' any of them'}</span>
+          <span className="muted">{hovered.to != null ? 'Grouped: no level detail' : hovered.drop == null ? 'drop: not enough data' : `${percent(hovered.drop)} did not start the next`}</span>
+          {hovered.to == null ? <span className="muted">Click to open</span> : null}
         </div>
       ) : null}
     </div>

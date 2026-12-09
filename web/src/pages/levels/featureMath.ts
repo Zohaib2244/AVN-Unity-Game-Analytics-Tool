@@ -5,7 +5,7 @@ import type { LevelFeatureColumns, LevelFeatureKind, LevelFeatureRow, LevelFeatu
 export function fromColumns(data: LevelFeatureColumns): LevelFeatures {
   const { columns } = data;
   const levels: LevelFeatureRow[] = columns.level.map((level, index) => ({
-    level, started: columns.started[index]!, dropped: columns.dropped[index]!, left_session: columns.left_session[index]!,
+    level, ...(columns.to?.[index] == null ? {} : { to: columns.to[index]! }), started: columns.started[index]!, dropped: columns.dropped[index]!, left_session: columns.left_session[index]!,
     drop_available: columns.drop_available[index]!, low_sample: columns.low_sample[index]!, things: {},
   }));
   for (const [kind, values] of Object.entries(data.things) as Array<[LevelFeatureKind, Record<string, Array<[number, number, number, number, number, number]>>]>) {
@@ -94,7 +94,7 @@ export const chosenValue = (values: string[] | undefined, wanted: string): strin
 
 /** Levels with fewer players on either side than this are too few to read a gap from. */
 export const MIN_SIDE = 30;
-export type DropLevel = { level: number; started: number; met: number; withRate: number | null; withoutRate: number | null; gap: number | null; reliable: boolean; lowSample: boolean };
+export type DropLevel = { level: number; to?: number; started: number; met: number; withRate: number | null; withoutRate: number | null; gap: number | null; reliable: boolean; lowSample: boolean };
 /** One row per level for the table: who met it, how many of each side left, and whether the gap can be trusted. */
 export function dropLevels(rows: LevelFeatureRow[], kind: LevelFeatureKind, value: string, basis: DropBasis): DropLevel[] {
   return rows.map((row) => {
@@ -103,17 +103,17 @@ export function dropLevels(rows: LevelFeatureRow[], kind: LevelFeatureKind, valu
     const side = dropSide(row, thing, basis);
     const usable = basis === 'session' || row.drop_available;
     const reliable = usable && !row.low_sample && met >= MIN_SIDE && row.started - met >= MIN_SIDE && side.difference != null;
-    return { level: row.level, started: row.started, met, withRate: usable ? side.with : null, withoutRate: usable ? side.without : null, gap: usable ? side.difference : null, reliable, lowSample: row.low_sample || met < 10 };
+    return { level: row.level, ...(row.to == null ? {} : { to: row.to }), started: row.started, met, withRate: usable ? side.with : null, withoutRate: usable ? side.without : null, gap: usable ? side.difference : null, reliable, lowSample: row.low_sample || met < 10 };
   });
 }
 
 export type DropSummary = { levels: number; met: number; metLeft: number; notMet: number; notMetLeft: number; withRate: number | null; withoutRate: number | null; gap: number | null; higher: DropLevel[]; lower: DropLevel[] };
-/** Across the levels with enough players on both sides: how often each side left, and the levels where the gap is biggest either way. */
+/** Across the levels with enough players on both sides: how often each side left, and the levels where the gap is biggest either way. A range of grouped levels is not one level, so it is left out of the sentence. */
 export function dropSummary(rows: LevelFeatureRow[], kind: LevelFeatureKind, value: string, basis: DropBasis, top = 3): DropSummary {
-  const levels = dropLevels(rows, kind, value, basis).filter((item) => item.reliable);
+  const levels = dropLevels(rows, kind, value, basis).filter((item) => item.reliable && item.to == null);
   let met = 0; let metLeft = 0; let notMet = 0; let notMetLeft = 0;
   for (const level of levels) {
-    const row = rows.find((item) => item.level === level.level)!;
+    const row = rows.find((item) => item.level === level.level && item.to == null)!;
     const thing = row.things[kind]?.[value];
     const total = basis === 'next' ? row.dropped : row.left_session;
     const mine = !thing ? 0 : basis === 'next' ? thing.dropped : thing.left_session;
