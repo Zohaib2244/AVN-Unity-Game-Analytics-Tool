@@ -19,6 +19,11 @@ The rule (`plan`), from the number of distinct players who started each level:
   leaves at most `RANGES_MAX` of them. A range holds the levels nobody reached too, so its label
   names the whole range.
 
+The plan only decides where the ranges start: every number inside a range or a level's row is
+counted exactly whatever the plan is. So the plan is kept (`PlanCache`, `AVN_LEVEL_PLAN_SECONDS`,
+30 minutes by default) and shared by the chart and the features tab of a page, which ask for the
+same selection; a plan up to that old can be a few levels off the one fresh events would give.
+
 So an answer has at most `OWN_MAX + RANGES_MAX` rows whatever the game's length. A range counts
 as one level: its players are the distinct players who started any level in it, "continued"
 means the player then started the first level after the range, and so on (the same SQL as a
@@ -26,8 +31,11 @@ level's, over each player's rows grouped by range: `ch/pages/level_progress_sql.
 """
 
 from bisect import bisect_right
+from collections import OrderedDict
 from dataclasses import dataclass
 from itertools import count
+from threading import Event, Lock
+from time import monotonic
 
 OWN_MAX = 1000
 RANGES_MAX = 500
@@ -96,3 +104,61 @@ def plan(players_by_level, minimum):
         if len({max(level - level % width, cut + 1) for level in above}) <= RANGES_MAX:
             return Tail(cut, width)
     raise AssertionError("unreachable: widths() grows without bound")
+
+
+class PlanCache:
+    """Plans (a Tail or None) kept for a while, one computation per key at a time.
+
+    The caller's key must hold everything the plan depends on (`ch/pages/levels.py` uses the
+    plan query's text and bound values, which include the game, the dates, the filters and the
+    segments, and the minimum players), so nothing is shared across games or selections. Two
+    reads of the same page that ask at once wait for one computation; a failed computation is not
+    kept, and each waiter then tries for itself. `seconds` 0 keeps nothing but still shares
+    computations that run at the same time."""
+
+    def __init__(self, seconds, entries=512, clock=monotonic):
+        self.seconds = seconds
+        self.entries = entries
+        self._clock = clock
+        self._items = OrderedDict()  # key -> (expires, plan)
+        self._running = {}  # key -> Event set when its computation ends
+        self._lock = Lock()
+
+    def get(self, key, compute):
+        """The plan for `key`: the kept one, one another thread is computing, else compute()."""
+        while True:
+            with self._lock:
+                item = self._items.get(key)
+                if item is not None and item[0] > self._clock():
+                    self._items.move_to_end(key)
+                    return item[1]
+                self._items.pop(key, None)
+                flight = self._running.get(key)
+                if flight is None:
+                    flight = self._running[key] = _Flight()
+                    break
+            flight.done.wait()
+            if flight.finished:
+                return flight.plan
+        try:
+            flight.plan = plan = compute()
+            flight.finished = True
+            if self.seconds > 0:
+                with self._lock:
+                    self._items[key] = (self._clock() + self.seconds, plan)
+                    while len(self._items) > self.entries:
+                        self._items.popitem(last=False)
+            return plan
+        finally:
+            with self._lock:
+                del self._running[key]
+            flight.done.set()
+
+
+class _Flight:
+    """One computation in progress: waiters read `plan` once `done` is set and `finished`."""
+
+    def __init__(self):
+        self.done = Event()
+        self.finished = False
+        self.plan = None

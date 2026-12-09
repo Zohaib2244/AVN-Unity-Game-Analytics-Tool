@@ -39,6 +39,7 @@ Edit `.env`:
 | `AVN_HOST_DATA_DIR` | Where data lives. `./data` is fine; an absolute path also works if you create it first and the UID can write to it. |
 | `AVN_REQUESTS_PER_MINUTE` | Per-API-key rate limit. Default 120; raise it if many players share one key. |
 | `AVN_READ_CACHE_SECONDS` | How long the dashboard reuses a slow answer. Default 60; `0` turns it off. New events appear once it has passed. |
+| `AVN_LEVEL_PLAN_SECONDS` | How long the Levels chart reuses how it groups a very long game's rarely reached levels. Default 1800; `0` turns it off. Counts stay exact; only where the ranges start can lag behind new events. |
 | `AVN_READ_DEADLINE_SECONDS` | Time limit for dashboard reads and MCP/NutBot tool calls. Default 120 seconds. Set `0` to disable the per-read deadline. NutBot tools also stop when the answer ends. |
 | `AVN_WAL_CHECKPOINT_SECONDS` / `AVN_WAL_CHECKPOINT_MB` / `AVN_WORKER_REST_MS` | The worker attempts a checkpoint every 300 seconds or when a write-ahead log (`-wal`) exceeds 256 MiB. It rests 100 ms after each piece of work so readers have time to finish. |
 | `AVN_WORKER_SNAPSHOT_SECONDS` | Caps individual worker read snapshots. Default 30 seconds. |

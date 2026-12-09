@@ -26,6 +26,9 @@ class Settings:
     warn_disk_percent: int = 15
     read_cache_seconds: int = 60
     read_cache_bytes: int = 33_554_432
+    # How long the website's Levels views reuse the plan that groups a long game's rarely
+    # reached levels (level_tail.PlanCache). 0 keeps none.
+    level_plan_seconds: int = 1800
     public_ingest_url: str = ""
     # Campaign cost (costs.py): the endpoint asked for what each campaign spent per day. Empty
     # leaves cost, cost per install and return out of the Acquisition page.
@@ -90,6 +93,8 @@ class Settings:
             raise ValueError("AVN_READ_CACHE_SECONDS must be between 0 and 3600")
         if self.read_cache_bytes < 1:
             raise ValueError("AVN_READ_CACHE_BYTES must be positive")
+        if not 0 <= self.level_plan_seconds <= 86400:
+            raise ValueError("AVN_LEVEL_PLAN_SECONDS must be between 0 and 86400")
         if not 1 <= self.mcp_calls_per_minute <= 6000:
             raise ValueError("AVN_MCP_CALLS_PER_MINUTE must be between 1 and 6000")
         if self.mcp_concurrent_queries < 1:
@@ -124,6 +129,7 @@ class Settings:
             warn_disk_percent=int(_text("AVN_WARN_DISK_PERCENT", "15")),
             read_cache_seconds=int(_text("AVN_READ_CACHE_SECONDS", "60")),
             read_cache_bytes=int(_text("AVN_READ_CACHE_BYTES", "33554432")),
+            level_plan_seconds=int(_text("AVN_LEVEL_PLAN_SECONDS", "1800")),
             public_ingest_url=os.environ.get("AVN_PUBLIC_INGEST_URL", "").rstrip("/"),
             access_team_domain=os.environ.get("AVN_ACCESS_TEAM_DOMAIN", "")
             .strip()

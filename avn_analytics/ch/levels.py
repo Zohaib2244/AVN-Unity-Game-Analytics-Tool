@@ -110,6 +110,13 @@ def moment_sql(b, definitions, verbs_by_name):
     """SQL: (verb, number) of an event's level moment, verb '' and number NULL when it is none.
 
     `verbs_by_name` is name_verbs() of the game's event names."""
+    return moment_and_candidate_sql(b, definitions, verbs_by_name)[0]
+
+
+def moment_and_candidate_sql(b, definitions, verbs_by_name):
+    """(moment_sql, candidate_sql): `candidate_sql` is the cheap test (event name and version
+    only) that is false for every event whose moment is '' / NULL. A read that wants only level
+    moments can put it in WHERE and skip reading the other events' parameters."""
     level_names = sorted(verbs_by_name)
     levelish = f"has({b.texts(level_names)}, events.name)" if level_names else "0"
     name_verb = (
@@ -136,9 +143,13 @@ def moment_sql(b, definitions, verbs_by_name):
         f"if({levelish}, (if({name_verb} != '', {name_verb}, {value_verb}),"
         f" {key_number}), ('', NULL))"
     )
-    return f"""if({levelish} OR {may_map},
+    candidate = f"({levelish} OR {may_map})"
+    return (
+        f"""if({candidate},
         arrayFirst(x -> x.1 != '' AND isNotNull(x.2), [{mapped}, {by_key}, {by_name}]),
-        ('', NULL))"""
+        ('', NULL))""",
+        candidate,
+    )
 
 
 def _mapped_sql(b, definitions, key_number):

@@ -606,6 +606,7 @@ Environment variables (see `.env.example`):
 | `AVN_QUERY_MEMORY` | `1073741824` | Positive per-query memory limit for ClickHouse reads, in bytes |
 | `AVN_READ_CACHE_SECONDS` | `60` | How long the admin process reuses a dashboard answer, including Insights, Games and database health. Admin edits clear affected answers. New events appear after the TTL. `0` disables retention and still shares concurrent identical reads. `X-AVN-Cached-At` gives the UTC time the answer was computed |
 | `AVN_READ_CACHE_BYTES` | `33554432` | Byte budget for cached dashboard answers per admin process. Least recently used answers are evicted first |
+| `AVN_LEVEL_PLAN_SECONDS` | `1800` | How long the Levels chart and Occurrence & drop tab reuse the plan that groups a very long game's rarely reached levels into ranges. The chart and the features tab of a page share one plan. Counts stay exact whatever the plan; only where the ranges start can lag behind new events. `0` keeps none |
 | `AVN_REQUESTS_PER_MINUTE` | `120` | Per-key rate limit |
 | `AVN_USAGE_DAYS` | `45` | UTC days of detailed usage for admins. Older days keep daily totals only |
 | `AVN_WARN_DISK_PERCENT` | `15` | Show a server warning when disk space available on the data volume falls below this percentage |

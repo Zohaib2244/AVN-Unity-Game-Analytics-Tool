@@ -62,7 +62,7 @@ def local_server(root, *, query_memory=_QUERY_MEMORY):
         </clickhouse>""",
         encoding="utf-8",
     )
-    shutil.copytree(_CONFIG / "users.d", root / "users.d")
+    shutil.copytree(_CONFIG / "users.d", root / "users.d", dirs_exist_ok=True)
     # Tests ingest one small batch at a time: flush asynchronous inserts at once instead of
     # waiting the deployed 1.5 s for more batches to join them.
     (root / "users.d" / "90-test.xml").write_text(

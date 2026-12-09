@@ -11,6 +11,7 @@ from clickhouse_connect.driver.client import Client
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from ..config import Settings
+from ..level_tail import PlanCache
 from .migrations import migrate
 
 MAX_ROWS_TO_READ = 100_000_000
@@ -34,6 +35,7 @@ class ClickHouse:
         self.writer = writer
         self.reader = reader
         self._settings = settings
+        self.level_plans = PlanCache(settings.level_plan_seconds)
 
     def read(
         self,

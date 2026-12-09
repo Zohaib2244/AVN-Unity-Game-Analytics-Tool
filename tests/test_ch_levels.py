@@ -235,6 +235,27 @@ def test_level_moments_match_level_info(ch_games, games, game, dictionary):
     assert {key: actual[key] for key in expected} == expected
 
 
+@pytest.mark.parametrize("definitions", [{}, CRAFTED_DICTIONARY], ids=["no mapping", "mapped"])
+@pytest.mark.parametrize("game", ["parity", "sdk", "crafted"])
+def test_every_level_moment_is_a_candidate_event(ch_games, games, game, definitions):
+    """The plan pass reads only `candidate` events: no other event has a level moment."""
+    ch = ch_games.clickhouse
+    b = filters.Binder()
+    verbs = levels.name_verbs(levels.event_names(ch, games[game]))
+    moment, candidate = levels.moment_and_candidate_sql(b, definitions, verbs)
+    assert moment == levels.moment_sql(filters.Binder(), definitions, verbs)
+    where = f"game_id = {b.game(games[game])}"
+    missed, moments, pruned = ch.read(
+        f"""SELECT countIf(NOT {candidate} AND ({moment}).1 != ''),
+                   countIf(({moment}).1 != ''), countIf(NOT {candidate})
+            FROM events WHERE {where}""",
+        b.values,
+    ).result_rows[0]
+    assert moments > 0 and missed == 0
+    if game == "crafted":
+        assert pruned > 0  # the pass really skips events
+
+
 def test_crafted_moments_cover_every_way(ch_games, games):
     found = levels.moments(ch_games.clickhouse, games["crafted"], CRAFTED_DICTIONARY)
     moments = {moment for moment in found.values() if moment}

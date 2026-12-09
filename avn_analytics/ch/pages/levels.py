@@ -1,8 +1,11 @@
 """Levels table, features and player lists from ClickHouse."""
 
+import contextvars
+import hashlib
 import json
 from bisect import bisect_left
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from itertools import groupby
 from typing import Literal
 
@@ -269,20 +272,56 @@ def tail_of(clickhouse, storage, game_id, start, end, filters, definitions, verb
     `exclude_returners` are not applied here (they need each player's ordered history), so with
     them the plan is made from a superset of the answer's players: the rows stay exact, but a
     game can be grouped although the narrower answer has fewer than level_tail.ROWS_MAX levels,
-    and the cut is placed by the wider population."""
+    and the cut is placed by the wider population.
+
+    The pass reads only the events that can be level moments (their names and versions), and its
+    result is kept for `AVN_LEVEL_PLAN_SECONDS` under the pass's own query text and bound values
+    (game, dates, filters, segments, dictionary) plus the minimum players: the chart and the
+    features tab of a page share one pass, a repeat visit pays for none, and a plan is never
+    shared across games or selections. A kept plan can lag behind events that arrived since; the
+    numbers in the rows are counted fresh either way (level_tail)."""
     b = Binder()
     chosen, _ = sql.scopes(b, game_id, start, end, filters)
-    moment = event_levels.moment_sql(b, definitions, verbs)
-    found = loose(clickhouse).read(
-        f"""SELECT level, uniqExact(player) FROM (
+    moment, candidate = event_levels.moment_and_candidate_sql(b, definitions, verbs)
+    query = f"""SELECT level, uniqExact(player) FROM (
                 SELECT events.player AS player, ({moment}).1 AS verb, ({moment}).2 AS level
                 FROM {chosen.from_sql}
-                WHERE {chosen.where} AND {IDENTIFIED})
-            WHERE verb IN ('started', 'restarted') AND isNotNull(level) GROUP BY level""",
-        b.values,
-    )
+                WHERE {chosen.where} AND {IDENTIFIED} AND {candidate})
+            WHERE verb IN ('started', 'restarted') AND isNotNull(level) GROUP BY level"""
     minimum = storage.analytics_thresholds(game_id)["levels_min_players"]
-    return level_tail.plan(dict(found.result_rows), minimum)
+    reader = loose(clickhouse)
+    key = hashlib.sha256(repr((query, sorted(b.values.items()), minimum)).encode()).digest()
+
+    def compute():
+        found = reader.read(query, b.values)
+        return level_tail.plan(dict(found.result_rows), minimum)
+
+    return reader.level_plans.get(key, compute)
+
+
+def _tail_and_ranges(
+    clickhouse, storage, game_id, start, end, filters, definitions, verbs, grouped
+):
+    """(tail_of(...) when `grouped` else None, player_ranges(...)): when both are asked they run
+    at the same time, since neither needs the other."""
+    if not grouped:
+        return None, player_ranges(clickhouse, game_id, end)
+    context = contextvars.copy_context()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        plan = pool.submit(
+            context.run,
+            tail_of,
+            clickhouse,
+            storage,
+            game_id,
+            start,
+            end,
+            filters,
+            definitions,
+            verbs,
+        )
+        ranges = player_ranges(clickhouse, game_id, end)
+        return plan.result(), ranges
 
 
 def _counts(clickhouse, game_id, start, end, filters, scope, definitions, verbs, ranges, tail=None):
@@ -496,13 +535,10 @@ def level_progress(
     clickhouse, definitions, verbs, filters = _inputs(
         clickhouse, storage, game_id, scope, filters, exclude_returners
     )
-    tail = (
-        tail_of(clickhouse, storage, game_id, start, end, filters, definitions, verbs)
-        if group_tail
-        else None
-    )
     # Each run counts the game's whole history: the counts and the labels share one.
-    ranges = player_ranges(clickhouse, game_id, end)
+    tail, ranges = _tail_and_ranges(
+        clickhouse, storage, game_id, start, end, filters, definitions, verbs, group_tail
+    )
     counts = _counts(
         clickhouse, game_id, start, end, filters, scope, definitions, verbs, ranges, tail
     )
@@ -598,13 +634,11 @@ def level_features(
     clickhouse, definitions, verbs, filters = _inputs(
         clickhouse, storage, game_id, scope, filters, exclude_returners
     )
-    tail = (
-        tail_of(clickhouse, storage, game_id, start, end, filters, definitions, verbs)
-        if group_tail
-        else None
+    tail, ranges = _tail_and_ranges(
+        clickhouse, storage, game_id, start, end, filters, definitions, verbs, group_tail
     )
     merged = {}
-    for players in player_ranges(clickhouse, game_id, end):
+    for players in ranges:
         b = Binder()
         moment = event_levels.moment_sql(b, definitions, verbs)
         source = sql.classified(

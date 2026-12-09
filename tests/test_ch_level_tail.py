@@ -16,6 +16,8 @@ What is pinned:
 
 import json
 import random
+import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -30,7 +32,7 @@ from test_ch_pages_wave_a import MONTH
 from avn_analytics import level_tail
 from avn_analytics.api import create_app
 from avn_analytics.ch.pages import levels
-from avn_analytics.level_tail import Tail, plan
+from avn_analytics.level_tail import PlanCache, Tail, plan
 from avn_analytics.models import GameCreate, timestamp
 from avn_analytics.storage import Storage
 
@@ -416,6 +418,132 @@ def test_the_routes_ask_for_ranges_only_when_the_website_does(world, pair, tail)
         assert "to" in columns["columns"] and columns["context"]["grouped"]["width"] == 10
         rows = client.get(features, headers=AUTH, params=days).json()
         assert "grouped" not in rows["context"]
+
+
+# --- the plan is made once and shared -----------------------------------------------------------
+
+PLAN_PASS = "SELECT level, uniqExact(player) FROM ("
+
+
+@pytest.fixture
+def reads(world, monkeypatch):
+    """Every read the test's ClickHouse client makes (their SQL texts), with a fresh plan cache."""
+    clickhouse = world.clickhouse
+    monkeypatch.setattr(clickhouse, "level_plans", PlanCache(1800))
+    seen = []
+    original = type(clickhouse).read
+
+    def read(self, sql, *args, **options):
+        seen.append(sql)
+        return original(self, sql, *args, **options)
+
+    monkeypatch.setattr(type(clickhouse), "read", read)
+    return SimpleNamespace(
+        all=seen,
+        plans=lambda: sum(PLAN_PASS in sql for sql in seen),
+        scans=lambda: sum(bool(re.search(r"\bFROM\s+events\b", sql)) for sql in seen),
+    )
+
+
+def _chart(world, game, group, **read):
+    return levels.level_progress(
+        world.clickhouse, world.storage, game, *WINDOW, view="summary", group_tail=group, **read
+    )
+
+
+def _features(world, game, group, **read):
+    return levels.level_features(
+        world.clickhouse, world.storage, game, *WINDOW, group_tail=group, **read
+    )
+
+
+def test_a_grouped_read_scans_no_more_than_the_per_level_read_once_the_plan_is_made(
+    world, pair, reads
+):
+    game = pair.grouped
+    _chart(world, game, False)
+    per_level_scans, per_level_plans = reads.scans(), reads.plans()
+    assert per_level_scans >= 3  # the regex finds the reads that scan events
+    assert per_level_plans == 0  # NutBot's and the tools' reads never make a plan
+
+    del reads.all[:]
+    cold = _chart(world, game, True)
+    assert reads.plans() == 1
+    assert reads.scans() == per_level_scans + 1  # the plan's own pass, the first time only
+
+    del reads.all[:]
+    assert _chart(world, game, True) == cold
+    assert (reads.plans(), reads.scans()) == (0, per_level_scans)
+
+    # the features tab of the same page asks for the same plan: no second pass
+    del reads.all[:]
+    _features(world, game, True)
+    assert reads.plans() == 0
+    del reads.all[:]
+    _features(world, game, False)
+    assert reads.plans() == 0
+
+
+def test_the_chart_and_the_features_of_a_page_that_ask_together_make_one_plan(world, pair, reads):
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        chart = pool.submit(_chart, world, pair.grouped, True)
+        features = pool.submit(_features, world, pair.grouped, True)
+        chart.result(), features.result()
+    assert reads.plans() == 1
+
+
+def test_a_plan_is_never_shared_across_games_or_selections(world, pair, reads):
+    _chart(world, pair.grouped, True)
+    assert reads.plans() == 1
+    _chart(world, pair.squeezed, True)  # another game
+    assert reads.plans() == 2
+    _chart(world, pair.grouped, True, filters={"app_versions": ["1.0"]})  # a filter
+    assert reads.plans() == 3
+    _chart(world, pair.grouped, True, filters={"app_versions": ["2.0"]})  # another filter value
+    assert reads.plans() == 4
+    levels.level_progress(  # another date range
+        world.clickhouse,
+        world.storage,
+        pair.grouped,
+        timestamp(ANCHOR - timedelta(days=10)),
+        timestamp(ANCHOR),
+        view="summary",
+        group_tail=True,
+    )
+    assert reads.plans() == 5
+    _chart(world, pair.grouped, True)  # each of them again: all kept
+    _chart(world, pair.squeezed, True)
+    _chart(world, pair.grouped, True, filters={"app_versions": ["1.0"]})
+    assert reads.plans() == 5
+
+
+def test_a_kept_plan_never_makes_the_numbers_stale(world, reads):
+    """The plan only places the ranges: a player who arrives after it was made is counted."""
+    game = world.game()
+    insert_events(world.clickhouse, game, _crafted(lambda level: level))
+    before = {row["level"]: row for row in _chart(world, game, True)["levels"]}
+    counter = [900_000]
+    arrival = _event(counter, "late", "level_start", 5, {"LEVEL_NUMBER": 1}, session="late-s0")
+    insert_events(world.clickhouse, game, [arrival])
+    after = {row["level"]: row for row in _chart(world, game, True)["levels"]}
+    assert reads.plans() == 1  # the plan was not made again
+    assert after[1]["started"] == before[1]["started"] + 1
+
+
+def test_the_plan_of_the_long_game_is_the_plan_without_the_cache(world, long_game, reads):
+    s, ch = world.storage, world.clickhouse
+    from avn_analytics import journeys
+    from avn_analytics.ch import levels as event_levels
+
+    definitions = journeys._definitions(s, long_game)
+    verbs = event_levels.name_verbs(event_levels.event_names(ch, long_game))
+    first = levels.tail_of(ch, s, long_game, *WINDOW, {}, definitions, verbs)
+    again = levels.tail_of(ch, s, long_game, *WINDOW, {}, definitions, verbs)
+    assert reads.plans() == 1 and first == again and first is not None
+    ch.level_plans = PlanCache(0)  # nothing kept
+    assert levels.tail_of(ch, s, long_game, *WINDOW, {}, definitions, verbs) == first
+    assert levels.tail_of(ch, s, long_game, *WINDOW, {}, definitions, verbs) == first
+    assert reads.plans() == 3
 
 
 # --- a game of 30,000 levels ------------------------------------------------------------------
