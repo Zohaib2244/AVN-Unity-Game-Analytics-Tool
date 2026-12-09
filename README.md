@@ -477,10 +477,14 @@ whole contract is in [docs/connect.md](docs/connect.md).
 - **The token.** An admin makes, replaces and revokes it from **Requests → Connect token**; its text
   is shown once and only a hash is kept. It can do this one call: it reads no analytics and lists no
   games.
-- **Find or create.** Each store is its own game here. A game that exists (any workspace, pending
-  ones too) is returned with a key labelled `connect`, the same key every time. A game that doesn't
-  exist is made at once, **pending approval**, in `AVN_CONNECT_WORKSPACE` (the first workspace by
-  default), with a working key: its events are stored as normal while it waits.
+- **Find or create.** Each store is its own game here. A game that doesn't exist is made at once,
+  **pending approval**, in `AVN_CONNECT_WORKSPACE` (the first workspace by default), with a working
+  key: its events are stored as normal while it waits; the same game, found again, returns the same
+  `connect` key. A game an admin made by hand gets **no key** from the plugin: it makes a **key
+  request** (once per game, however often it asks) that you approve or deny like any other request,
+  and only after an approval does its next call return the game's `connect` key. Approving or
+  denying a key request never changes the game. The plugin's icon is only ever applied to games it
+  made.
 - **Requests.** Admins (only) see every request on the **Requests** page, waiting ones first, with who
   asked, from which machine, the bundle IDs, versions and icon. **Approve** makes a normal game in a
   workspace (the request's, or the one chosen in **Edit**). **Deny** switches the game's keys off (the

@@ -292,7 +292,7 @@ class AccountRecords:
                 )
             elif games or waiting:
                 self.storage.delete_games([*games, *waiting])
-                self._close_requests(waiting, actor)
+                self._close_requests([*games, *waiting], actor)
             for table in ("workspace_members", "workspace_nutbot"):
                 self.records.write(
                     table, self.records.rows(table, workspace_id=workspace_id), deleted=True

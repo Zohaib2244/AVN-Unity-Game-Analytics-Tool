@@ -17,7 +17,10 @@ import { NotFoundPage } from './NotFound';
 const PATH = '/v1/connect';
 const STATUS: Record<ConnectRequest['status'], [string, string]> = { pending: ['Pending', 'warn'], approved: ['Approved', ''], denied: ['Denied', 'bad'] };
 
+const KIND: Record<ConnectRequest['kind'], string> = { game: 'New game', key: 'Key for existing game' };
+
 const decided = (request: ConnectRequest): string => {
+  if (request.kind === 'key' && (request.status === 'pending' || !request.decided_at)) return 'Plugin has no key yet';
   if (request.status === 'pending' || !request.decided_at) return `${number(request.events)} ${request.events === 1 ? 'event' : 'events'} received`;
   const who = request.decided_via === 'ntfy' ? 'phone' : request.decided_by.split('@')[0];
   return `${displayDate(request.decided_at)} · ${who}`;
@@ -138,7 +141,7 @@ export function RequestsPage(): ReactElement {
     setBusy(request.id);
     try {
       const done = await write<ConnectRequest>(`${PATH}/requests/${request.id}/approve`, { method: 'POST', body: JSON.stringify({}) });
-      await reload(`Approved. ${done.name} is in ${done.workspace ?? workspaceName}.`);
+      await reload(request.kind === 'key' ? `Approved. The plugin gets a key for ${done.name} the next time it connects.` : `Approved. ${done.name} is in ${done.workspace ?? workspaceName}.`);
     } catch (error) { toastError(error); }
     finally { setBusy(''); }
   };
@@ -157,7 +160,7 @@ export function RequestsPage(): ReactElement {
                   const first = request.platforms[0];
                   return (
                     <tr key={request.id} data-request={request.id} ref={request.id === marked ? row : undefined} aria-current={request.id === marked || undefined} className={request.id === marked ? 'is-marked' : undefined}>
-                      <td data-label="Game"><div className="request-game"><RequestIcon request={request} /><div><strong>{request.name}</strong><p className="small muted">{request.company_name || request.workspace || '—'}</p></div></div></td>
+                      <td data-label="Game"><div className="request-game"><RequestIcon request={request} /><div><strong>{request.name}</strong><p className="small muted">{KIND[request.kind]} · {request.company_name || request.workspace || '—'}</p></div></div></td>
                       <td data-label="Stores">{request.platforms.map((item) => <p key={item.platform} className="small"><span className="muted">{platformLabel(item.platform)}</span> <code>{item.bundle_id}</code></p>)}</td>
                       <td data-label="From">{request.requester.name}<p className="small muted">{request.requester.machine || '—'}</p><p className="small muted request-when">{displayDate(request.created_at)}</p></td>
                       <td data-label="Versions" className="small">{[request.versions.app, request.versions.unity && `Unity ${request.versions.unity}`].filter(Boolean).join(' · ') || '—'}<p className="muted">{[request.versions.plugin && `Plugin ${request.versions.plugin}`, request.versions.sdk && `SDK ${request.versions.sdk}`].filter(Boolean).join(' · ') || '—'}</p></td>
@@ -166,7 +169,7 @@ export function RequestsPage(): ReactElement {
                         {request.status === 'approved' ? (first ? <Link className="button table-action" to={gamePath({ id: first.game_id })}>Open</Link> : null) : (
                           <>
                             <button type="button" className="button table-action" disabled={busy === request.id} aria-busy={busy === request.id || undefined} onClick={() => void approve(request)}>Approve</button>
-                            <button type="button" className="button table-action" onClick={() => setEditing(request)}>Edit</button>
+                            {request.kind === 'game' ? <button type="button" className="button table-action" onClick={() => setEditing(request)}>Edit</button> : null}
                             {request.status === 'pending' ? <button type="button" className="button danger table-action" onClick={() => setDenying(request)}>Deny</button> : null}
                           </>
                         )}
@@ -181,7 +184,7 @@ export function RequestsPage(): ReactElement {
         </>
       )}</QueryRegion>
       <EditDialog request={editing} onClose={() => setEditing(null)} onSaved={async () => { await reload('Saved.'); }} />
-      <ConfirmDialog open={!!denying} onClose={() => setDenying(null)} title={`Deny ${denying?.name ?? ''}?`} message="Its keys stop working and the game is hidden. Events already received are kept." label="Deny request" danger
+      <ConfirmDialog open={!!denying} onClose={() => setDenying(null)} title={`Deny ${denying?.name ?? ''}?`} message={denying?.kind === 'key' ? 'The plugin is told no. The game and its keys stay as they are.' : 'Its keys stop working and the game is hidden. Events already received are kept.'} label="Deny request" danger
         onConfirm={async () => { await write(`${PATH}/requests/${denying!.id}/deny`, { method: 'POST' }); await reload('Denied.'); }} />
     </>
   );

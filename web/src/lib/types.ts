@@ -526,6 +526,8 @@ export type ConnectPlatform = { platform: string; game_id: string; bundle_id: st
 export type ConnectRequest = {
   id: string;
   status: 'pending' | 'approved' | 'denied';
+  /** A new game the plugin made, or the plugin asking for a key to a game an admin made. */
+  kind: 'game' | 'key';
   created_at: string;
   decided_at: string | null;
   decided_by: string;

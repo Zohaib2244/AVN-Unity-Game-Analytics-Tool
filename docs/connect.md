@@ -4,6 +4,14 @@
 so a developer never has to ask the owner for one. It is on the **collection** app (the same host as
 `POST /v1/events`), not the admin site.
 
+Two cases, depending on who made the game:
+
+- **A game that doesn't exist yet, or one this API made earlier:** made at once, pending approval,
+  with a working key (events are stored while it waits).
+- **A game an admin made by hand:** the plugin gets **no key**. It makes a *key request* for the
+  owner, who approves or denies it (phone alert and the Requests page). The answer is
+  `awaiting_approval` until then; once approved, the next call returns the game's `connect` key.
+
 Contents: [Request](#request) · [Response](#response) · [Statuses](#statuses-and-errors) ·
 [Keys](#how-keys-are-handled) · [Icon](#icon) · [Rate limits](#rate-limits) · [Versions in batches](#sdk-and-plugin-versions-in-batches)
 
@@ -78,22 +86,30 @@ doesn't validate is `400 {"detail": "Invalid request", "errors": [{"loc": […],
 }
 ```
 
-- `status`: `approved`, `pending` or `denied` (also `archived`, see below).
-- `api_key`: send events with it as `X-API-Key` to `ingest_url`. `null` when there is no usable key.
-- `created`: `true` when this call made the game. `request_id` is set on those entries (and top level
-  when anything was made) and is `null` otherwise.
-- `icon` (only when an icon was sent): `stored`, `kept` (the game already has one) or `rejected`,
-  with `icon_error` saying why. A bad icon never stops the connect.
+- `status`: `approved`, `pending`, `awaiting_approval` or `denied` (also `archived`, see below).
+- `api_key`: send events with it as `X-API-Key` to `ingest_url`. `null` when there is no usable key
+  (`awaiting_approval`, `denied`, `archived`).
+- `created`: `true` when this call made the game.
+- `request_id` / `request_kind`: the owner's request this entry belongs to. `request_kind` is `game`
+  (a new game; set on the entries this call made) or `key` (a key request for a game an admin made,
+  also returned again while it is open or decided). Both are `null` when there is no request. The
+  top-level `request_id` is the first request this call made, else `null`.
+- `icon` (only when an icon was sent): `stored`, `kept` (nothing was changed) or `rejected`, with
+  `icon_error` saying why. A bad icon never stops the connect.
 - Each platform is its own game here, so `android` and `ios` have different `game_id`s and keys.
 
 ## Statuses and errors
 
 | Case | Answer |
 | --- | --- |
-| Game exists and is approved | `status: "approved"`, a key. No request is made |
-| Game exists and is waiting | `status: "pending"`, a key; no second request |
+| Game made through connect, approved | `status: "approved"`, its `connect` key. No request is made |
+| Game made through connect, waiting | `status: "pending"`, a key; no second request |
+| Game an admin made, no key request yet | one **key request** is made for that game (one phone alert), `status: "awaiting_approval"`, `api_key: null`, `request_kind: "key"` |
+| Game an admin made, key request open | the same request again: `status: "awaiting_approval"`, no key, no second request or alert, whoever asks |
+| Game an admin made, key request approved | `status: "approved"` and the game's `connect` key (made, labelled `connect`, if it has none; the same key every time). The game's own keys and settings are untouched |
+| Game an admin made, key request denied | `status: "denied"`, `api_key: null`, no new request. The owner can still approve it later |
 | Game doesn't exist | created in the configured workspace, `status: "pending"`, a key, a request for the owner (and a phone alert) |
-| Game was denied by the owner | `status: "denied"`, `api_key: null`, `message` says why. If **every** asked store is denied or archived the HTTP status is `403` (body as above plus `detail`); if only some are, `200` |
+| Game was denied by the owner | `status: "denied"`, `api_key: null`, `message` says why. If **every** asked store is denied or archived the HTTP status is `403` (body as above plus `detail`); if only some are, `200`. Waiting for the owner (`awaiting_approval`) is not an error: it is a `200` |
 | Game is archived | `status: "archived"`, `api_key: null` (its keys would be refused) |
 | Wrong or missing token | `401 {"detail": "Invalid provisioning token"}` |
 | Too many calls | `429` with `Retry-After` (seconds); see Rate limits |
@@ -124,9 +140,10 @@ URL-safe characters.
 
 `icon` is the app icon as a **PNG, base64** (no `data:` prefix). Up to 512 KB once decoded, 16–1024
 pixels on each side, a whole file (every chunk's CRC checked, nothing after the end). The server
-doesn't re-encode or resize it; send it square at 256–512 pixels. It is stored for the games this
-call creates (and for existing games that have none yet), and shown on the owner's Requests page.
-It never overwrites an icon that exists.
+doesn't re-encode or resize it; send it square at 256–512 pixels. It is stored only for games made
+through connect (the ones this call creates, and games it made earlier that have none yet), and
+shown on the owner's Requests page. It never overwrites an icon that exists, and **it is never
+applied to a game an admin made**, whether or not its key request was approved.
 
 ## Rate limits
 
@@ -156,8 +173,10 @@ a short string is dropped, never a `400`.
 
 ## The owner's side
 
-Admins see requests on the **Requests** page (waiting ones first, history kept), and can **Approve**,
-**Edit** (name, bundle IDs, workspace, icon) or **Deny**. With `AVN_CONNECT_NTFY_URL` set, each
+Admins see requests on the **Requests** page (waiting ones first, history kept; each is marked *New
+game* or *Key for existing game*), and can **Approve**, **Edit** (name, bundle IDs, workspace, icon;
+new games only) or **Deny**. A key request has no Edit, and deciding it never touches the game or
+its keys. With `AVN_CONNECT_NTFY_URL` set, each
 new request also pushes to ntfy with **Open**, **Approve** and **Deny** buttons; the last two POST
 to signed, single-request, single-action links on the collection address that work for
 `AVN_CONNECT_ACTION_DAYS` (7) days:
