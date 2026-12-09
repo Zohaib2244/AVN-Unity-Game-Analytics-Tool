@@ -49,7 +49,7 @@ from . import (
     segments,
     usage,
 )
-from .auth import AccessVerifier, Accounts, Principal
+from .auth import AccessVerifier, Accounts, Principal, client_ip
 from .ch.pages import acquisition as ch_acquisition
 from .ch.pages import ads as ch_ads
 from .ch.pages import catalog as ch_catalog
@@ -76,6 +76,7 @@ from .ch.pages import story as ch_story
 from .ch.pages import summary as ch_summary
 from .ch.pages import versions as ch_versions
 from .config import Settings
+from .connect import Connect
 from .exports import build_export, period_bounds
 from .mcp_keys import McpKeys
 from .mcp_server import McpServer
@@ -84,6 +85,9 @@ from .models import (
     AnalyticsThresholdOverrides,
     AnalyticsThresholds,
     Batch,
+    ConnectBody,
+    ConnectDecision,
+    ConnectEdit,
     CostSettingsUpdate,
     DeleteVersions,
     EnvironmentFix,
@@ -229,6 +233,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         settings, storage, accounts, invalidate_reads=read_cache.invalidate if admin else None
     )
     mcp_keys = McpKeys(storage, accounts)
+    connect = Connect(storage, accounts, settings)
     mcp_server = McpServer(settings, accounts, nutbot, mcp_keys)
     export_slot = BoundedSemaphore(1)
 
@@ -320,6 +325,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     app.state.storage = storage
     app.state.accounts = accounts
     app.state.nutbot = nutbot
+    app.state.connect = connect
     if admin:
         app.state.read_cache = read_cache
         app.add_middleware(usage.UsageMiddleware, usage=storage.usage)
@@ -405,11 +411,38 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             cf_ipcountry: Annotated[str | None, Header()] = None,
             x_avn_delivery: Annotated[str | None, Header()] = None,
         ):
-            return storage.ingest(
+            result = storage.ingest(
                 game_id,
                 batch,
                 country=normalize_country(cf_ipcountry),
                 delivery=delivery_path(x_avn_delivery),
+            )
+            storage.note_sdk(game_id, batch.context)
+            return result
+
+        # The editor plugin's one call (docs/connect.md): the provisioning token is its only login.
+        @app.post("/v1/connect")
+        def connect_game(
+            body: ConnectBody,
+            request: Request,
+            x_avn_provision_token: Annotated[str | None, Header()] = None,
+        ):
+            status, answer = connect.connect(
+                body,
+                ip=client_ip(request),
+                token=(x_avn_provision_token or "").strip(),
+                base_url=str(request.base_url),
+            )
+            return JSONResponse(answer, status, headers={"Cache-Control": "no-store"})
+
+        # Approve / Deny buttons of the push notification: signed, short-lived, one request.
+        @app.post("/v1/connect/actions/{request_id}/{action}/{expires}/{signature}")
+        def connect_action(
+            request: Request, request_id: str, action: str, expires: str, signature: str
+        ):
+            return JSONResponse(
+                connect.run_action(request_id, action, expires, signature, ip=client_ip(request)),
+                headers={"Cache-Control": "no-store"},
             )
 
         return app
@@ -541,6 +574,65 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     @admin_api.delete("/v1/mcp-keys/{key_id}", status_code=204)
     def delete_mcp_key(key_id: UUID, principal: TeamAdmin):
         mcp_keys.delete(principal, str(key_id))
+
+    # ---- Connect to AVN Analytics: the provisioning token and the requests (admins only)
+
+    def connect_overview(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        base = settings.public_ingest_url or None
+        return {
+            "token": connect.token_view(),
+            "endpoint": f"{base}/v1/connect" if base else None,
+            "push": {
+                "ntfy": connect.push_on,
+                "actions": connect.push_on and bool(settings.public_ingest_url),
+                "open_link": connect.push_on and bool(settings.connect_admin_url),
+            },
+            "requests": connect.list_requests(),
+        }
+
+    @admin_api.get("/v1/connect")
+    def connect_state(response: Response, principal: TeamAdmin):
+        usage.mark("registry")
+        return connect_overview(response)
+
+    @admin_api.post("/v1/connect/token", status_code=201)
+    def connect_token_make(response: Response, principal: TeamAdmin):
+        """Make the token, or replace it: the old one stops working. The text is shown once."""
+        response.headers["Cache-Control"] = "no-store"
+        return connect.issue_token(principal)
+
+    @admin_api.delete("/v1/connect/token")
+    def connect_token_revoke(response: Response, principal: TeamAdmin):
+        response.headers["Cache-Control"] = "no-store"
+        return connect.revoke_token(principal)
+
+    @admin_api.post("/v1/connect/requests/{request_id}/approve")
+    def connect_approve(
+        request_id: UUID, principal: TeamAdmin, body: ConnectDecision | None = None
+    ):
+        workspace = body.workspace_id if body else None
+        return connect.decide(str(request_id), "approve", principal, workspace_id=workspace)
+
+    @admin_api.post("/v1/connect/requests/{request_id}/deny")
+    def connect_deny(request_id: UUID, principal: TeamAdmin):
+        return connect.decide(str(request_id), "deny", principal)
+
+    @admin_api.patch("/v1/connect/requests/{request_id}")
+    def connect_edit(request_id: UUID, body: ConnectEdit, principal: TeamAdmin):
+        return connect.edit(str(request_id), body.model_dump(exclude_none=True), principal)
+
+    @admin_api.put("/v1/connect/requests/{request_id}/icon")
+    async def connect_icon_set(request_id: UUID, request: Request, principal: TeamAdmin):
+        return connect.set_icon(str(request_id), await request.body(), principal)
+
+    @admin_api.get("/v1/connect/requests/{request_id}/icon")
+    def connect_icon(request_id: UUID, principal: TeamAdmin):
+        return FileResponse(
+            connect.icon_path(str(request_id)),
+            media_type="image/png",
+            headers={"Cache-Control": "private, max-age=86400"},
+        )
 
     @admin_api.get("/v1/nutbot")
     async def nutbot_status(principal: Current):
@@ -714,7 +806,9 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     @admin_api.get("/v1/me")
     def me(principal: Current):
         usage.mark("registry")
+        waiting = {"pending_requests": connect.pending_count()} if principal.is_admin else {}
         return {
+            **waiting,
             "email": principal.email,
             "name": principal.name,
             "is_admin": principal.is_admin,

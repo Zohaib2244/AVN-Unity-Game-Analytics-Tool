@@ -68,6 +68,19 @@ class Settings:
     nutbot_opencode_model: str = ""  # e.g. anthropic/claude-sonnet-5-5
     nutbot_opencode_cheap_model: str = ""
 
+    # Connect to AVN Analytics (connect.py, docs/connect.md): the editor plugin asks for a game's
+    # keys with the one provisioning token. New games land in `connect_workspace` (a name or ID;
+    # empty = the first workspace) and wait for approval. A push to `connect_ntfy_url` (a full
+    # ntfy topic URL) announces each request; its Approve/Deny buttons call the public ingest
+    # URL. Both off when unset. The admin website's address is for the push's "Open" button.
+    connect_workspace: str = ""
+    connect_ntfy_url: str = ""
+    connect_ntfy_token_file: str = ""
+    connect_admin_url: str = ""
+    connect_rate_per_minute: int = 30  # per token
+    connect_ip_rate_per_minute: int = 20  # per address, answered or not
+    connect_action_days: int = 7  # how long a push's Approve/Deny link works
+
     clickhouse_url: str = ""
     clickhouse_user: str = "avn_app"
     clickhouse_password: str = field(default="", repr=False)
@@ -94,6 +107,10 @@ class Settings:
             raise ValueError("AVN_MCP_CALLS_PER_MINUTE must be between 1 and 6000")
         if self.mcp_concurrent_queries < 1:
             raise ValueError("AVN_MCP_CONCURRENT_QUERIES must be at least 1")
+        if self.connect_rate_per_minute < 1 or self.connect_ip_rate_per_minute < 1:
+            raise ValueError("AVN_CONNECT_RATE_PER_MINUTE and AVN_CONNECT_IP_RATE_PER_MINUTE: 1+")
+        if not 1 <= self.connect_action_days <= 30:
+            raise ValueError("AVN_CONNECT_ACTION_DAYS must be between 1 and 30")
         if self.nutbot_keep_days < 0 or not 1 <= self.nutbot_limit_warn <= 100:
             raise ValueError("AVN_NUTBOT_KEEP_DAYS must be 0 or more; AVN_NUTBOT_LIMIT_WARN 1-100")
 
@@ -165,6 +182,13 @@ class Settings:
             nutbot_opencode_bin=_text("AVN_NUTBOT_OPENCODE_BIN"),
             nutbot_opencode_model=_text("AVN_NUTBOT_OPENCODE_MODEL"),
             nutbot_opencode_cheap_model=_text("AVN_NUTBOT_OPENCODE_CHEAP_MODEL"),
+            connect_workspace=_text("AVN_CONNECT_WORKSPACE"),
+            connect_ntfy_url=_text("AVN_CONNECT_NTFY_URL"),
+            connect_ntfy_token_file=_text("AVN_CONNECT_NTFY_TOKEN_FILE"),
+            connect_admin_url=_text("AVN_CONNECT_ADMIN_URL").rstrip("/"),
+            connect_rate_per_minute=int(_text("AVN_CONNECT_RATE_PER_MINUTE", "30")),
+            connect_ip_rate_per_minute=int(_text("AVN_CONNECT_IP_RATE_PER_MINUTE", "20")),
+            connect_action_days=int(_text("AVN_CONNECT_ACTION_DAYS", "7")),
             clickhouse_url=_text("AVN_CLICKHOUSE_URL"),
             clickhouse_user=_text("AVN_CLICKHOUSE_USER", "avn_app"),
             clickhouse_password=os.environ.get("AVN_CLICKHOUSE_PASSWORD", ""),

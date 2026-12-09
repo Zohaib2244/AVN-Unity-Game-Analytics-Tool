@@ -273,6 +273,29 @@ happen, which the audit's own `after` value makes recognisable.
 | `experiment_ai.py:874` `weekly_review` (worker) | goals stamped, then tasks queued | `experiment_goals` rows with `reviewed_at` → tasks. Writer per open question 1 |
 | `experiment_ai.py:922` `next_task`, `:960` `finish_task` (admin planner loop) | skip tasks of games with AI off; per-game daily cap; claim the oldest | admin (one planner loop) → task rows: `skipped`, then the claimed one `running` |
 
+### 4.8 Connect to AVN Analytics (connect.py, migration 120) *new*
+
+The editor plugin's `POST /v1/connect` is public and lives on the **ingest** app, so connect is an
+**exception to "one writer per table"**: both apps write `games`, `api_keys` and `connect_requests`.
+It is kept safe by who writes what:
+
+| Where | What it guarantees | Writes |
+|---|---|---|
+| `Connect.connect` (ingest) | one game per `(bundle_id, platform)` (check + create under the in-process lock); a new game and its first key are never visible half-made | `api_keys` row → `games` row (`approval = 'pending'`) → **last** the `connect_requests` row. Crash before the request row: a pending game nobody is asked about; the next connect finds it and returns it |
+| `Connect.decide` (admin website, or ingest for the signed ntfy links) | one decision per request; the request is re-read under the lock and must be pending (approve may also reopen a denied one) | game rows (`approval`, `workspace_id`) and key rows (`revoked_at`) → **last** the `connect_requests` row. Crash in between: the games show the new state while the request still says pending; deciding again repeats the same writes |
+| `Connect.edit`, `set_icon`, token make/revoke (admin) | name / bundle ID / workspace changes are checked together before any is written | `games` rows; `connect_tokens` rows (a new token and the old ones' `revoked_at` in one insert) |
+| `Storage.note_sdk` (ingest) | latest SDK and plugin versions per game; at most one write per game per minute | `game_sdk` (own table, never a row the admin writes) |
+
+The one real cross-process hazard is both apps deciding the *same* request in the same few
+milliseconds (a tap on the phone and a click in the website). Both would write the same end state
+(a second approve writes the same rows again; approve and deny at once is the owner's own double
+decision), so the check-then-write window is accepted, not locked across processes.
+`games.approval` is `approved` for every game that existed before and for every game made in the
+website; `pending` and `denied` games are left out of `list_games` and of `workspace_of_game`, so no
+page, MCP key or NutBot tool reaches them. A denied game's keys are refused both because they are
+revoked (`revoked_at`, listed in `connect_requests.revoked_keys` so an approval can restore them) and
+because `authorize_ingest` refuses a denied game.
+
 ### 4.7 Transactions that go away with their modules (§2.6)
 
 No ClickHouse mapping needed; listed so the inventory is complete.

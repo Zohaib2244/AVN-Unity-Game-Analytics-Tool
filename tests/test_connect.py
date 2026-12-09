@@ -1,0 +1,960 @@
+"""Connect to AVN Analytics: the provisioning token, find-or-create by bundle ID, pending games,
+approve / deny / edit, the push notification and its signed links, and the SDK versions."""
+
+import base64
+import struct
+import time
+import zlib
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from avn_analytics import connect as connect_module
+from avn_analytics.api import create_app
+from avn_analytics.config import Settings
+
+TOKEN = "test-admin-token-" + "x" * 40
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+TEAM_DOMAIN = "example.cloudflareaccess.com"
+AUDIENCE = "test-audience-tag"
+BOSS = "boss@example.com"
+PUBLIC = "https://ingest.example.test"
+ADMIN_SITE = "https://admin.example.test"
+NTFY = "https://ntfy.example.test/avn-requests"
+
+
+def png(width=64, height=64, damage=False):
+    def chunk(kind, data):
+        body = kind + data
+        crc = zlib.crc32(body) ^ (1 if damage else 0)
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", crc)
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    pixels = zlib.compress(b"".join(b"\x00" + b"\xff\x00\x00" * width for _ in range(height)))
+    return (
+        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixels) + chunk(b"IEND", b"")
+    )
+
+
+def b64(data):
+    return base64.b64encode(data).decode()
+
+
+def body(**changes):
+    return {
+        "requested_by": {"name": "Dana Dev", "email": "dana@example.com", "machine": "DANA-PC"},
+        "product_name": "Puzzle Panda",
+        "company_name": "Panda Games",
+        "android_bundle_id": "com.panda.puzzle",
+        "ios_bundle_id": "com.panda.puzzle",
+        "app_version": "1.2.0",
+        "unity_version": "6000.0.1f1",
+        "plugin_version": "0.4.0",
+        "sdk_version": "2.1.0",
+        **changes,
+    }
+
+
+def event(**overrides):
+    return {
+        "event_id": str(uuid4()),
+        "name": "level_complete",
+        "params": {"level": 1},
+        "device_id": "install-1",
+        "session_id": "s1",
+        "app_version": "1.2.0",
+        "build": "1",
+        "platform": "android",
+        "client_ts": "2026-10-04T09:00:00Z",
+        **overrides,
+    }
+
+
+class Stack:
+    def __init__(self, admin, ingest, settings, as_user, pushes):
+        self.admin, self.ingest, self.settings = admin, ingest, settings
+        self.as_user, self.pushes = as_user, pushes
+        self.connect = ingest.app.state.connect
+        self.storage = admin.app.state.storage
+
+    def new_token(self):
+        response = self.admin.post("/v1/connect/token", headers=AUTH)
+        assert response.status_code == 201, response.text
+        return response.json()["token"]
+
+    def call(self, token, payload=None, **headers):
+        return self.ingest.post(
+            "/v1/connect",
+            json=payload if payload is not None else body(),
+            headers={"X-AVN-Provision-Token": token, **headers},
+        )
+
+    def requests(self):
+        response = self.admin.get("/v1/connect", headers=AUTH)
+        assert response.status_code == 200, response.text
+        return response.json()["requests"]
+
+    def send(self, key, events):
+        return self.ingest.post("/v1/events", headers={"X-API-Key": key}, json={"events": events})
+
+    def events_in(self, game_id):
+        rows = self.storage.records.query(
+            "SELECT count() AS n FROM events WHERE game_id = %s", [game_id]
+        )
+        return rows[0]["n"]
+
+    def games(self):
+        return self.admin.get("/v1/games", headers=AUTH).json()
+
+    def audit(self):
+        return self.admin.get("/v1/audit", headers=AUTH).json()
+
+
+def make_stack(tmp_path, monkeypatch, **options):
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ntfy_token = tmp_path / "ntfy-token"
+    ntfy_token.write_text("tk_secret\n")
+    fields = {
+        "data_dir": tmp_path,
+        "admin_token": TOKEN,
+        "access_team_domain": TEAM_DOMAIN,
+        "access_audience": AUDIENCE,
+        "admin_email": BOSS,
+        "public_ingest_url": PUBLIC,
+        "connect_ntfy_url": NTFY,
+        "connect_ntfy_token_file": str(ntfy_token),
+        "connect_admin_url": ADMIN_SITE,
+        **options,
+    }
+    settings = Settings(**fields)
+    pushes = []
+    monkeypatch.setattr(
+        connect_module,
+        "post_json",
+        lambda url, payload, token="": pushes.append((url, payload, token)) or 200,
+    )
+
+    def as_user(email):
+        import jwt
+
+        now = int(time.time())
+        claims = {
+            "email": email,
+            "aud": [AUDIENCE],
+            "iss": f"https://{TEAM_DOMAIN}",
+            "iat": now,
+            "exp": now + 3600,
+        }
+        token = jwt.encode(claims, private, algorithm="RS256", headers={"kid": "k1"})
+        return {"Cf-Access-Jwt-Assertion": token, "Cf-Ray": "abc-LHR"}
+
+    admin_app = create_app(settings, admin=True, access_keys={"k1": private.public_key()})
+    with TestClient(admin_app, client=("203.0.113.9", 5000)) as admin:
+        with TestClient(create_app(settings), client=("198.51.100.7", 6000)) as ingest:
+            yield Stack(admin, ingest, settings, as_user, pushes)
+
+
+@pytest.fixture
+def stack(tmp_path, monkeypatch):
+    yield from make_stack(tmp_path, monkeypatch)
+
+
+# ---- the token
+
+
+def test_token_auth(stack):
+    assert stack.call("avnp_nope").status_code == 401  # no token made yet
+    token = stack.new_token()
+    assert token.startswith("avnp_")
+    assert stack.ingest.post("/v1/connect", json=body()).status_code == 401  # header missing
+    assert stack.call("").status_code == 401
+    assert stack.call(token[:-1] + "x").status_code == 401  # wrong
+    assert stack.call(token).status_code == 200
+    # Rotated: the old text stops working, the new one works.
+    fresh = stack.new_token()
+    assert fresh != token
+    assert stack.call(token).status_code == 401
+    assert stack.call(fresh).status_code == 200
+    # Revoked: nothing works.
+    assert stack.admin.delete("/v1/connect/token", headers=AUTH).status_code == 200
+    assert stack.call(fresh).status_code == 401
+    assert stack.admin.delete("/v1/connect/token", headers=AUTH).status_code == 404
+    names = [item["action"] for item in stack.audit()]
+    assert {"connect.token_create", "connect.token_rotate", "connect.token_revoke"} <= set(names)
+
+
+def test_token_is_shown_once_and_kept_hashed(stack):
+    token = stack.new_token()
+    shown = stack.admin.get("/v1/connect", headers=AUTH).json()["token"]
+    assert shown["active"] and shown["prefix"] == token[:9]
+    assert token not in stack.admin.get("/v1/connect", headers=AUTH).text
+    rows = stack.storage.records.rows("connect_tokens")
+    assert len(rows) == 1 and token not in repr(rows) and len(rows[0]["token_hash"]) == 64
+
+
+def test_token_only_connects(stack):
+    token = stack.new_token()
+    for path in ("/v1/games", "/v1/overview", "/v1/connect"):
+        assert (
+            stack.admin.get(path, headers={"Authorization": f"Bearer {token}"}).status_code == 401
+        )
+    assert stack.ingest.post("/v1/events", headers={"X-API-Key": token}, json={}).status_code == 401
+
+
+def test_only_global_admins_see_requests(stack):
+    token = stack.new_token()
+    stack.call(token)
+    lead = stack.as_user("lead@example.com")
+    workspace = stack.admin.get("/v1/workspaces", headers=AUTH).json()[0]["id"]
+    add = stack.admin.post(
+        "/v1/team",
+        headers=AUTH,
+        json={"email": "lead@example.com", "role": "lead", "workspace_id": workspace},
+    )
+    assert add.status_code == 201, add.text
+    request_id = stack.requests()[0]["id"]
+    for method, path in (
+        ("get", "/v1/connect"),
+        ("post", "/v1/connect/token"),
+        ("delete", "/v1/connect/token"),
+        ("post", f"/v1/connect/requests/{request_id}/approve"),
+        ("post", f"/v1/connect/requests/{request_id}/deny"),
+        ("patch", f"/v1/connect/requests/{request_id}"),
+        ("put", f"/v1/connect/requests/{request_id}/icon"),
+        ("get", f"/v1/connect/requests/{request_id}/icon"),
+    ):
+        response = getattr(stack.admin, method)(path, headers=lead)
+        assert response.status_code == 403, (method, path, response.status_code)
+    assert "pending_requests" not in stack.admin.get("/v1/me", headers=lead).json()
+    mine = stack.admin.get("/v1/me", headers=stack.as_user(BOSS)).json()
+    assert mine["pending_requests"] == 1
+    assert stack.admin.get("/v1/connect", headers=stack.as_user(BOSS)).status_code == 200
+    # The pending games are on nobody's list, the lead's included.
+    assert stack.admin.get("/v1/games", headers=lead).json() == []
+
+
+# ---- find or create
+
+
+def test_creates_pending_games_with_keys(stack):
+    token = stack.new_token()
+    response = stack.call(token)
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert set(answer["platforms"]) == {"android", "ios"}
+    assert answer["ingest_url"] == f"{PUBLIC}/v1/events"
+    assert answer["api_key_header"] == "X-API-Key"
+    android, ios = answer["platforms"]["android"], answer["platforms"]["ios"]
+    for item, bundle in ((android, "com.panda.puzzle"), (ios, "com.panda.puzzle")):
+        assert item["status"] == "pending" and item["created"] is True
+        assert item["bundle_id"] == bundle and item["name"] == "Puzzle Panda"
+        assert item["api_key"].startswith("avn_") and len(item["api_key"]) == 4 + 43
+        assert item["request_id"] == answer["request_id"]
+    assert android["game_id"] != ios["game_id"] and android["api_key"] != ios["api_key"]
+    (request,) = stack.requests()
+    assert request["status"] == "pending" and request["name"] == "Puzzle Panda"
+    assert {item["platform"] for item in request["platforms"]} == {"android", "ios"}
+    assert request["requester"] == {
+        "name": "Dana Dev",
+        "email": "dana@example.com",
+        "machine": "DANA-PC",
+        "from": "198.51.100.7",
+    }
+    assert request["versions"] == {
+        "app": "1.2.0",
+        "unity": "6000.0.1f1",
+        "plugin": "0.4.0",
+        "sdk": "2.1.0",
+    }
+    assert stack.games() == []  # nobody's list until approved
+    assert stack.admin.get(f"/v1/games/{android['game_id']}", headers=AUTH).status_code == 404
+
+
+def test_second_call_finds_the_same_games_and_keys(stack):
+    token = stack.new_token()
+    first = stack.call(token).json()
+    second = stack.call(token, body(requested_by={"name": "Someone Else"})).json()
+    for platform in ("android", "ios"):
+        assert second["platforms"][platform]["game_id"] == first["platforms"][platform]["game_id"]
+        assert second["platforms"][platform]["api_key"] == first["platforms"][platform]["api_key"]
+        assert second["platforms"][platform]["created"] is False
+        assert second["platforms"][platform]["status"] == "pending"
+    assert second["request_id"] is None
+    assert len(stack.requests()) == 1  # no second request for games that already wait
+    keys = stack.storage.list_keys(first["platforms"]["android"]["game_id"])
+    assert [key["label"] for key in keys] == ["connect"]
+
+
+def test_one_platform_only(stack):
+    token = stack.new_token()
+    answer = stack.call(token, body(ios_bundle_id=None)).json()
+    assert set(answer["platforms"]) == {"android"}
+    (request,) = stack.requests()
+    assert [item["platform"] for item in request["platforms"]] == ["android"]
+    # The other store later is its own request.
+    later = stack.call(token, body(android_bundle_id=None)).json()
+    assert set(later["platforms"]) == {"ios"} and later["request_id"]
+    assert len(stack.requests()) == 2
+
+
+def test_per_platform_product_names(stack):
+    token = stack.new_token()
+    stack.call(token, body(product_names={"ios": "Puzzle Panda HD"}))
+    names = {item["platform"]: item["name"] for item in stack.requests()[0]["platforms"]}
+    assert names == {"android": "Puzzle Panda", "ios": "Puzzle Panda HD"}
+
+
+def test_existing_game_is_found_and_gets_a_connect_key(stack):
+    token = stack.new_token()
+    registered = stack.admin.post(
+        "/v1/games",
+        headers=AUTH,
+        json={"name": "Old Game", "bundle_id": "com.old.game", "platform": "android"},
+    ).json()
+    payload = body(ios_bundle_id=None, android_bundle_id="com.old.game")
+    first = stack.call(token, payload).json()["platforms"]["android"]
+    assert first["game_id"] == registered["id"] and first["status"] == "approved"
+    assert first["created"] is False and first["api_key"] != registered["key"]["api_key"]
+    again = stack.call(token, payload).json()["platforms"]["android"]
+    assert again["api_key"] == first["api_key"]  # the same key, not a new one each time
+    labels = sorted(key["label"] for key in stack.storage.list_keys(registered["id"]))
+    assert labels == ["connect", "initial"]
+    assert stack.requests() == []  # an existing game needs no approval
+    assert stack.send(first["api_key"], [event()]).status_code == 200
+    assert stack.pushes == []
+
+
+def test_new_games_go_to_the_configured_workspace(tmp_path, monkeypatch):
+    for stack in make_stack(tmp_path, monkeypatch, connect_workspace="Studio B"):
+        made = stack.admin.post("/v1/workspaces", headers=AUTH, json={"name": "Studio B"}).json()
+        stack.call(stack.new_token())
+        assert stack.requests()[0]["workspace_id"] == made["id"]
+        assert stack.requests()[0]["workspace"] == "Studio B"
+
+
+def test_default_workspace_is_the_first(stack):
+    stack.call(stack.new_token())
+    first = stack.admin.get("/v1/workspaces", headers=AUTH).json()[0]
+    assert stack.requests()[0]["workspace_id"] == first["id"]
+
+
+# ---- validation
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"android_bundle_id": None, "ios_bundle_id": None},
+        {"android_bundle_id": "1com.panda"},  # Android segments start with a letter
+        {"android_bundle_id": "com.panda-games.puzzle"},  # no hyphens on Android
+        {"android_bundle_id": "single"},
+        {"ios_bundle_id": "com.panda_games.puzzle"},  # no underscores on iOS
+        {"ios_bundle_id": "-com.panda"},
+        {"ios_bundle_id": "com..panda"},
+        {"product_name": ""},
+        {"requested_by": {"email": "dana@example.com"}},
+        {"requested_by": {"name": "Dana", "email": "not an email"}},
+    ],
+)
+def test_validation_errors(stack, changes):
+    token = stack.new_token()
+    response = stack.call(token, body(**changes))
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "Invalid request"
+    assert stack.requests() == []
+
+
+def test_valid_store_bundle_ids_and_unknown_fields(stack):
+    token = stack.new_token()
+    answer = stack.call(
+        token,
+        body(
+            android_bundle_id="com.Panda_Games.puzzle2",
+            ios_bundle_id="com.panda-games.Puzzle2",
+            something_new={"from": "a newer plugin"},
+        ),
+    )
+    assert answer.status_code == 200, answer.text
+
+
+# ---- pending games work
+
+
+def test_pending_keys_take_events(stack):
+    token = stack.new_token()
+    item = stack.call(token).json()["platforms"]["android"]
+    accepted = stack.send(item["api_key"], [event(), event()])
+    assert accepted.status_code == 200 and accepted.json()["accepted"] == 2
+    assert stack.events_in(item["game_id"]) == 2
+
+
+# ---- decisions
+
+
+def test_approve_makes_a_normal_game(stack):
+    token = stack.new_token()
+    answer = stack.call(token).json()
+    request_id = answer["request_id"]
+    key = answer["platforms"]["android"]["api_key"]
+    stack.send(key, [event()])
+    done = stack.admin.post(f"/v1/connect/requests/{request_id}/approve", headers=AUTH)
+    assert done.status_code == 200, done.text
+    view = done.json()
+    assert view["status"] == "approved" and view["decided_via"] == "website"
+    assert {item["approval"] for item in view["platforms"]} == {"approved"}
+    names = sorted((game["platform"], game["name"]) for game in stack.games())
+    assert names == [("android", "Puzzle Panda"), ("ios", "Puzzle Panda")]
+    game_id = answer["platforms"]["android"]["game_id"]
+    assert stack.admin.get(f"/v1/games/{game_id}", headers=AUTH).status_code == 200
+    assert stack.events_in(game_id) == 1  # what came in while waiting is there
+    assert stack.send(key, [event()]).status_code == 200  # the same key keeps working
+    assert stack.call(token).json()["platforms"]["android"]["status"] == "approved"
+    # Approving twice is refused, not repeated.
+    assert (
+        stack.admin.post(f"/v1/connect/requests/{request_id}/approve", headers=AUTH).status_code
+        == 409
+    )
+    assert (
+        stack.admin.post(f"/v1/connect/requests/{request_id}/deny", headers=AUTH).status_code == 409
+    )
+    assert any(item["action"] == "connect.approve" for item in stack.audit())
+
+
+def test_approve_into_another_workspace(stack):
+    token = stack.new_token()
+    request_id = stack.call(token).json()["request_id"]
+    other = stack.admin.post("/v1/workspaces", headers=AUTH, json={"name": "Elsewhere"}).json()
+    done = stack.admin.post(
+        f"/v1/connect/requests/{request_id}/approve",
+        headers=AUTH,
+        json={"workspace_id": other["id"]},
+    )
+    assert done.status_code == 200 and done.json()["workspace"] == "Elsewhere"
+    listed = stack.admin.get("/v1/games", headers=AUTH, params={"workspace": other["id"]}).json()
+    assert len(listed) == 2
+    missing = stack.admin.post(f"/v1/connect/requests/{uuid4()}/approve", headers=AUTH, json={})
+    assert missing.status_code == 404
+
+
+def test_approve_refuses_a_name_the_workspace_already_has(stack):
+    token = stack.new_token()
+    stack.admin.post(
+        "/v1/games",
+        headers=AUTH,
+        json={"name": "puzzle panda", "bundle_id": "com.other.panda", "platform": "android"},
+    )
+    request_id = stack.call(token).json()["request_id"]
+    clash = stack.admin.post(f"/v1/connect/requests/{request_id}/approve", headers=AUTH)
+    assert clash.status_code == 409 and "Edit this request" in clash.json()["detail"]
+    assert stack.requests()[0]["status"] == "pending"
+    edited = stack.admin.patch(
+        f"/v1/connect/requests/{request_id}", headers=AUTH, json={"name": "Puzzle Panda 2"}
+    )
+    assert edited.status_code == 200
+    assert (
+        stack.admin.post(f"/v1/connect/requests/{request_id}/approve", headers=AUTH).status_code
+        == 200
+    )
+
+
+def test_deny_switches_keys_off_and_keeps_events(stack):
+    token = stack.new_token()
+    answer = stack.call(token).json()
+    request_id = answer["request_id"]
+    key = answer["platforms"]["android"]["api_key"]
+    game_id = answer["platforms"]["android"]["game_id"]
+    stack.send(key, [event(), event()])
+    denied = stack.admin.post(f"/v1/connect/requests/{request_id}/deny", headers=AUTH)
+    assert denied.status_code == 200 and denied.json()["status"] == "denied"
+    # The normal bad-key answer, so the SDK holds its events.
+    rejected = stack.send(key, [event()])
+    assert rejected.status_code == 401 and rejected.json()["detail"] == "Invalid API key"
+    assert stack.events_in(game_id) == 2  # nothing was deleted
+    assert stack.games() == []
+    assert stack.admin.get(f"/v1/games/{game_id}", headers=AUTH).status_code == 404
+    assert all(key["revoked_at"] for key in stack.storage.list_keys(game_id))
+    # Connecting again says so, with no key.
+    again = stack.call(token)
+    assert again.status_code == 403
+    both = again.json()["platforms"]
+    assert both["android"]["status"] == "denied" and both["android"]["api_key"] is None
+    assert both["android"]["message"] and again.json()["detail"]
+    # It stays in the list as history; it can't be denied twice.
+    (listed,) = stack.requests()
+    assert listed["status"] == "denied" and listed["decided_by"] == "token"
+    assert (
+        stack.admin.post(f"/v1/connect/requests/{request_id}/deny", headers=AUTH).status_code == 409
+    )
+    # Changing their mind: approving switches the keys back on.
+    assert (
+        stack.admin.post(f"/v1/connect/requests/{request_id}/approve", headers=AUTH).status_code
+        == 200
+    )
+    assert stack.send(key, [event()]).status_code == 200
+    assert stack.events_in(game_id) == 3
+
+
+def test_mixed_platform_answer(stack):
+    token = stack.new_token()
+    answer = stack.call(token).json()
+    # Deny only makes sense for the whole request, so make the iOS game denied by hand.
+    stack.storage.game_records.modify_game(answer["platforms"]["ios"]["game_id"], approval="denied")
+    mixed = stack.call(token)
+    assert mixed.status_code == 200
+    assert mixed.json()["platforms"]["ios"]["status"] == "denied"
+    assert mixed.json()["platforms"]["ios"]["api_key"] is None
+    assert mixed.json()["platforms"]["android"]["api_key"]
+
+
+def test_changing_a_pending_game_keeps_it_pending(stack):
+    """A game record written back from the public readers must not turn into an approved one."""
+    token = stack.new_token()
+    answer = stack.call(token, body(ios_bundle_id=None)).json()
+    game_id = answer["platforms"]["android"]["game_id"]
+    records = stack.storage.game_records
+    records.modify_game(game_id, name="Renamed")
+    assert records.get_game(game_id)["approval"] == "pending"
+    assert game_id not in [game["id"] for game in stack.storage.list_games()]
+    # Written back whole from what the readers returned, as a workspace move does.
+    row = records.get_game(game_id)
+    stack.storage.game_records.records.write("games", [{**row, "name": "Again"}])
+    assert records.find_game(game_id)["approval"] == "pending"
+    assert stack.send(answer["platforms"]["android"]["api_key"], [event()]).status_code == 200
+
+
+def test_pending_listed_first_and_history_kept(stack):
+    token = stack.new_token()
+    first = stack.call(
+        token, body(product_name="First", android_bundle_id="com.a.first", ios_bundle_id=None)
+    ).json()
+    stack.admin.post(f"/v1/connect/requests/{first['request_id']}/deny", headers=AUTH)
+    second = stack.call(
+        token, body(product_name="Second", android_bundle_id="com.a.second", ios_bundle_id=None)
+    ).json()
+    third = stack.call(
+        token, body(product_name="Third", android_bundle_id="com.a.third", ios_bundle_id=None)
+    ).json()
+    stack.admin.post(f"/v1/connect/requests/{second['request_id']}/approve", headers=AUTH)
+    order = [(item["name"], item["status"]) for item in stack.requests()]
+    assert order == [("Third", "pending"), ("Second", "approved"), ("First", "denied")]
+    assert third["request_id"] == stack.requests()[0]["id"]
+
+
+def test_pending_request_shows_events_received(stack):
+    token = stack.new_token()
+    answer = stack.call(token).json()
+    stack.send(answer["platforms"]["android"]["api_key"], [event()])
+    (request,) = stack.requests()
+    counts = {item["platform"]: item["events"] for item in request["platforms"]}
+    assert counts == {"android": 1, "ios": 0} and request["events"] == 1
+
+
+# ---- edit
+
+
+def test_edit_name_bundle_ids_and_workspace(stack):
+    token = stack.new_token()
+    request_id = stack.call(token).json()["request_id"]
+    other = stack.admin.post("/v1/workspaces", headers=AUTH, json={"name": "Elsewhere"}).json()
+    edited = stack.admin.patch(
+        f"/v1/connect/requests/{request_id}",
+        headers=AUTH,
+        json={
+            "name": "Panda Puzzle",
+            "android_bundle_id": "com.panda.puzzle2",
+            "ios_bundle_id": "com.panda.puzzle3",
+            "workspace_id": other["id"],
+        },
+    )
+    assert edited.status_code == 200, edited.text
+    view = edited.json()
+    assert view["name"] == "Panda Puzzle" and view["workspace"] == "Elsewhere"
+    assert {item["platform"]: item["bundle_id"] for item in view["platforms"]} == {
+        "android": "com.panda.puzzle2",
+        "ios": "com.panda.puzzle3",
+    }
+    # A later connect with the old bundle ID is a different game, as it should be.
+    again = stack.call(token).json()
+    assert again["request_id"] and again["request_id"] != request_id
+    assert any(item["action"] == "connect.edit" for item in stack.audit())
+
+
+def test_edit_refusals(stack):
+    token = stack.new_token()
+    stack.admin.post(
+        "/v1/games",
+        headers=AUTH,
+        json={"name": "Taken", "bundle_id": "com.taken.game", "platform": "android"},
+    )
+    request_id = stack.call(token, body(ios_bundle_id=None)).json()["request_id"]
+    url = f"/v1/connect/requests/{request_id}"
+    assert (
+        stack.admin.patch(
+            url, headers=AUTH, json={"android_bundle_id": "com.taken.game"}
+        ).status_code
+        == 409
+    )
+    assert (
+        stack.admin.patch(url, headers=AUTH, json={"ios_bundle_id": "com.x.y"}).status_code == 400
+    )
+    assert (
+        stack.admin.patch(url, headers=AUTH, json={"android_bundle_id": "not valid"}).status_code
+        == 400
+    )
+    assert (
+        stack.admin.patch(url, headers=AUTH, json={"workspace_id": str(uuid4())}).status_code == 404
+    )
+    assert stack.admin.patch(url, headers=AUTH, json={"platform": "ios"}).status_code == 400
+    stack.admin.post(f"{url}/approve", headers=AUTH)
+    assert stack.admin.patch(url, headers=AUTH, json={"name": "Late"}).status_code == 409
+
+
+def test_edit_icon(stack):
+    token = stack.new_token()
+    request_id = stack.call(token).json()["request_id"]
+    url = f"/v1/connect/requests/{request_id}/icon"
+    assert stack.admin.get(url, headers=AUTH).status_code == 404
+    image = png()
+    saved = stack.admin.put(url, headers=AUTH, content=image)
+    assert saved.status_code == 200 and saved.json()["icon_version"]
+    got = stack.admin.get(url, headers=AUTH)
+    assert got.status_code == 200 and got.content == image
+    assert stack.admin.put(url, headers=AUTH, content=b"GIF89a").status_code == 415
+    assert stack.admin.put(url, headers=AUTH, content=png(damage=True)).status_code == 415
+    assert stack.admin.put(url, headers=AUTH, content=png(8, 8)).status_code == 400
+    assert stack.admin.put(url, headers=AUTH, content=image + b"0" * 600_000).status_code in (
+        400,
+        413,
+    )
+
+
+# ---- the icon in the connect call
+
+
+def test_icon_is_stored_for_new_games(stack):
+    token = stack.new_token()
+    answer = stack.call(token, body(icon=b64(png()))).json()
+    assert answer["icon"] == "stored"
+    for platform in ("android", "ios"):
+        game_id = answer["platforms"][platform]["game_id"]
+        assert (stack.settings.data_dir / "icons" / f"{game_id}.png").read_bytes() == png()
+    assert stack.requests()[0]["icon_version"]
+
+
+@pytest.mark.parametrize(
+    "icon",
+    [
+        "not base64 !!",
+        b64(b"GIF89a not a png"),
+        b64(png(damage=True)),
+        b64(png()[:-8]),
+        b64(png(8, 8)),
+        b64(png()) + "AAAA",
+        b64(png(1000, 1000) + b"0" * 600_000),
+    ],
+)
+def test_bad_icons_never_block_the_connect(stack, icon):
+    token = stack.new_token()
+    response = stack.call(token, body(icon=icon))
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer["icon"] == "rejected" and answer["icon_error"]
+    assert answer["platforms"]["android"]["api_key"]
+    assert not list((stack.settings.data_dir / "icons").glob("*.png"))
+
+
+def test_existing_icon_is_kept(stack):
+    token = stack.new_token()
+    first = stack.call(token, body(icon=b64(png(32, 32)))).json()
+    second = stack.call(token, body(icon=b64(png(64, 64)))).json()
+    assert second["icon"] == "kept"
+    game_id = first["platforms"]["android"]["game_id"]
+    assert (stack.settings.data_dir / "icons" / f"{game_id}.png").read_bytes() == png(32, 32)
+
+
+# ---- rate limits
+
+
+def test_rate_limit_per_token(tmp_path, monkeypatch):
+    for stack in make_stack(tmp_path, monkeypatch, connect_rate_per_minute=3):
+        token = stack.new_token()
+        codes = [stack.call(token).status_code for _ in range(5)]
+        assert codes == [200, 200, 200, 429, 429] or codes[-1] == 429
+        limited = stack.call(token)
+        assert limited.status_code == 429 and int(limited.headers["Retry-After"]) >= 1
+
+
+def test_rate_limit_per_address_counts_wrong_tokens(tmp_path, monkeypatch):
+    for stack in make_stack(tmp_path, monkeypatch, connect_ip_rate_per_minute=4):
+        token = stack.new_token()
+        codes = [stack.call("avnp_guess" + str(index)).status_code for index in range(5)]
+        assert codes[:4] == [401, 401, 401, 401] and codes[4] == 429
+        assert stack.call(token).status_code == 429  # even the right token, from that address
+
+
+# ---- the push
+
+
+def test_push_has_view_and_signed_buttons(stack):
+    token = stack.new_token()
+    request_id = stack.call(token).json()["request_id"]
+    stack.connect.wait_for_pushes()
+    ((url, payload, bearer),) = stack.pushes
+    assert url == "https://ntfy.example.test/" and bearer == "tk_secret"
+    assert payload["topic"] == "avn-requests"
+    assert "Puzzle Panda" in payload["message"] and "Dana Dev" in payload["message"]
+    assert "com.panda.puzzle" in payload["message"]
+    view, approve, deny = payload["actions"]
+    assert view == {
+        "action": "view",
+        "label": "Open",
+        "url": f"{ADMIN_SITE}/requests?request={request_id}",
+    }
+    for item, name in ((approve, "approve"), (deny, "deny")):
+        assert item["action"] == "http" and item["method"] == "POST" and item["clear"] is True
+        assert item["url"].startswith(f"{PUBLIC}/v1/connect/actions/{request_id}/{name}/")
+    assert len(payload["actions"]) == 3  # nothing else can be done from the phone
+    assert payload["click"] == view["url"]
+
+
+def test_one_push_per_request_not_per_call(stack):
+    token = stack.new_token()
+    stack.call(token)
+    stack.call(token)
+    stack.connect.wait_for_pushes()
+    assert len(stack.pushes) == 1
+
+
+def test_push_off_without_a_topic(tmp_path, monkeypatch):
+    for stack in make_stack(tmp_path, monkeypatch, connect_ntfy_url=""):
+        assert stack.call(stack.new_token()).status_code == 200
+        stack.connect.wait_for_pushes()
+        assert stack.pushes == []
+        assert stack.admin.get("/v1/connect", headers=AUTH).json()["push"]["ntfy"] is False
+
+
+def test_push_without_public_url_has_no_buttons_to_press(tmp_path, monkeypatch):
+    for stack in make_stack(tmp_path, monkeypatch, public_ingest_url=""):
+        stack.call(stack.new_token())
+        stack.connect.wait_for_pushes()
+        actions = stack.pushes[0][1]["actions"]
+        assert [item["action"] for item in actions] == ["view"]
+
+
+def test_a_failing_push_never_breaks_the_connect(stack, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("ntfy is down")
+
+    monkeypatch.setattr(connect_module, "post_json", broken)
+    response = stack.call(stack.new_token())
+    stack.connect.wait_for_pushes()
+    assert response.status_code == 200 and response.json()["platforms"]["android"]["api_key"]
+
+
+def test_ntfy_topic_in_a_sub_path(tmp_path, monkeypatch):
+    for stack in make_stack(
+        tmp_path, monkeypatch, connect_ntfy_url="https://host.example/ntfy/alerts/"
+    ):
+        stack.call(stack.new_token())
+        stack.connect.wait_for_pushes()
+        assert stack.pushes[0][0] == "https://host.example/ntfy"
+        assert stack.pushes[0][1]["topic"] == "alerts"
+
+
+# ---- the signed links
+
+
+def action(stack, request_id, name, **parts):
+    link = stack.connect.action_url(request_id, name, now=parts.pop("now", None))
+    path = link.removeprefix(PUBLIC)
+    pieces = path.split("/")
+    for index, value in parts.items():
+        pieces[int(index)] = value
+    return stack.ingest.post("/".join(pieces))
+
+
+def test_signed_approve(stack):
+    request_id = stack.call(stack.new_token()).json()["request_id"]
+    response = action(stack, request_id, "approve")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"result": "done", "status": "approved", "request_id": request_id}
+    (view,) = stack.requests()
+    assert view["status"] == "approved" and view["decided_via"] == "ntfy"
+    assert len(stack.games()) == 2
+    entry = next(item for item in stack.audit() if item["action"] == "connect.approve")
+    assert entry["actor"] == "ntfy" and "via ntfy" in entry["detail"]
+
+
+def test_signed_deny(stack):
+    answer = stack.call(stack.new_token()).json()
+    assert action(stack, answer["request_id"], "deny").json()["status"] == "denied"
+    key = answer["platforms"]["android"]["api_key"]
+    assert stack.send(key, [event()]).status_code == 401
+    assert stack.requests()[0]["decided_via"] == "ntfy"
+
+
+def test_signed_link_is_single_use_and_idempotent(stack):
+    request_id = stack.call(stack.new_token()).json()["request_id"]
+    link = stack.connect.action_url(request_id, "approve").removeprefix(PUBLIC)
+    assert stack.ingest.post(link).json()["result"] == "done"
+    again = stack.ingest.post(link)  # a retry or a double tap
+    assert again.status_code == 200 and again.json()["result"] == "already_done"
+    assert len([item for item in stack.audit() if item["action"] == "connect.approve"]) == 1
+    # The other button, or anything after a decision made elsewhere, changes nothing.
+    other = stack.connect.action_url(request_id, "deny").removeprefix(PUBLIC)
+    assert stack.ingest.post(other).status_code == 409
+    assert stack.requests()[0]["status"] == "approved"
+
+
+def test_signed_link_after_a_decision_in_the_website(stack):
+    request_id = stack.call(stack.new_token()).json()["request_id"]
+    stack.admin.post(f"/v1/connect/requests/{request_id}/deny", headers=AUTH)
+    assert action(stack, request_id, "approve").status_code == 409
+    assert stack.requests()[0]["status"] == "denied"
+    assert action(stack, request_id, "deny").json()["result"] == "already_done"
+
+
+def test_signed_link_expires(stack):
+    request_id = stack.call(stack.new_token()).json()["request_id"]
+    old = datetime.now(UTC) - timedelta(days=stack.settings.connect_action_days, seconds=30)
+    expired = action(stack, request_id, "approve", now=old)
+    assert expired.status_code == 410
+    assert stack.requests()[0]["status"] == "pending"
+    fresh = stack.connect.action_url(request_id, "approve")
+    last = int(fresh.rsplit("/", 2)[-2])
+    week = datetime.now(UTC) + timedelta(days=stack.settings.connect_action_days)
+    assert abs(last - week.timestamp()) < 5  # seven days by default
+
+
+def test_signed_link_tampering(stack):
+    token = stack.new_token()
+    one = stack.call(token).json()["request_id"]
+    two = stack.call(
+        token, body(product_name="Other", android_bundle_id="com.o.other", ios_bundle_id=None)
+    ).json()["request_id"]
+    link = stack.connect.action_url(one, "approve").removeprefix(PUBLIC).split("/")
+    # parts: "", "v1", "connect", "actions", id, action, expires, signature
+    bad_signature = [*link[:-1], link[-1][:-1] + ("0" if link[-1][-1] != "0" else "1")]
+    assert stack.ingest.post("/".join(bad_signature)).status_code == 403
+    assert stack.ingest.post("/".join([*link[:-1], "0" * 64])).status_code == 403
+    assert stack.ingest.post("/".join([*link[:-1], link[-1][:10]])).status_code == 403
+    other_request = [*link[:4], two, *link[5:]]  # one's signature on another request
+    assert stack.ingest.post("/".join(other_request)).status_code == 403
+    other_action = [*link[:5], "deny", *link[6:]]  # approve's signature on deny
+    assert stack.ingest.post("/".join(other_action)).status_code == 403
+    longer = [*link[:6], str(int(link[6]) + 86400), link[7]]  # a longer life
+    assert stack.ingest.post("/".join(longer)).status_code == 403
+    assert stack.ingest.post("/".join([*link[:5], "delete", *link[6:]])).status_code == 403
+    assert {item["status"] for item in stack.requests()} == {"pending"}
+
+
+def test_signed_link_for_a_missing_request(stack):
+    stack.new_token()
+    ghost = str(uuid4())
+    assert action(stack, ghost, "approve").status_code == 404
+    link = stack.connect.action_url("not-a-uuid", "approve").removeprefix(PUBLIC)
+    assert stack.ingest.post(link).status_code == 404
+
+
+def test_signed_link_is_post_only_and_public_only(stack):
+    request_id = stack.call(stack.new_token()).json()["request_id"]
+    link = stack.connect.action_url(request_id, "approve").removeprefix(PUBLIC)
+    assert stack.ingest.get(link).status_code == 405  # a link scanner opening it does nothing
+    assert stack.requests()[0]["status"] == "pending"
+    assert stack.admin.post(link).status_code in (404, 405)  # not an admin-site route
+
+
+def test_signed_link_rate_limit(tmp_path, monkeypatch):
+    for stack in make_stack(tmp_path, monkeypatch, connect_ip_rate_per_minute=3):
+        link = stack.connect.action_url(str(uuid4()), "approve").removeprefix(PUBLIC)
+        codes = [stack.ingest.post(link).status_code for _ in range(4)]
+        assert codes == [404, 404, 404, 429]
+
+
+def test_the_signing_key_is_made_once_and_shared(stack):
+    first = stack.connect.action_url(str(uuid4()), "approve")
+    admin_side = stack.admin.app.state.connect
+    assert admin_side._secret() == stack.connect._secret()
+    assert len(stack.storage.records.rows("connect_state")) == 1
+    assert first
+
+
+# ---- the SDK and plugin versions
+
+
+def versions(stack, game_id):
+    return stack.admin.get(f"/v1/games/{game_id}", headers=AUTH).json()
+
+
+def test_sdk_versions_are_kept_per_game(stack):
+    game = stack.admin.post(
+        "/v1/games",
+        headers=AUTH,
+        json={"name": "G", "bundle_id": "com.g.game", "platform": "android"},
+    ).json()
+    key = game["key"]["api_key"]
+    assert versions(stack, game["id"])["sdk_version"] is None
+    context = {"platform": "android", "sdk_version": "2.1.0", "plugin_version": "0.4.0"}
+    sent = stack.ingest.post(
+        "/v1/events", headers={"X-API-Key": key}, json={"context": context, "events": [event()]}
+    )
+    assert sent.status_code == 200, sent.text
+    details = versions(stack, game["id"])
+    assert details["sdk_version"] == "2.1.0" and details["plugin_version"] == "0.4.0"
+    assert details["sdk_seen_at"]
+    # Not on the events themselves.
+    row = stack.storage.records.query("SELECT raw FROM events WHERE game_id = %s", [game["id"]])
+    assert "sdk_version" not in row[0]["raw"] and "plugin_version" not in row[0]["raw"]
+
+
+def test_sdk_versions_bad_values_never_reject_a_batch(stack):
+    game = stack.admin.post(
+        "/v1/games",
+        headers=AUTH,
+        json={"name": "G", "bundle_id": "com.g.game", "platform": "android"},
+    ).json()
+    context = {"platform": "android", "sdk_version": 12, "plugin_version": "x" * 200, "other": 1}
+    sent = stack.ingest.post(
+        "/v1/events",
+        headers={"X-API-Key": game["key"]["api_key"]},
+        json={"context": context, "events": [event()]},
+    )
+    assert sent.status_code == 200, sent.text
+    assert versions(stack, game["id"])["sdk_version"] is None
+
+
+def test_sdk_versions_written_at_most_once_a_minute(stack, monkeypatch):
+    game = stack.admin.post(
+        "/v1/games",
+        headers=AUTH,
+        json={"name": "G", "bundle_id": "com.g.game", "platform": "android"},
+    ).json()
+    key = game["key"]["api_key"]
+    writes = []
+    real = stack.storage.records.write
+
+    def counting(table, rows, **options):
+        if table == "game_sdk":
+            writes.append(rows[0]["sdk_version"])
+        return real(table, rows, **options)
+
+    monkeypatch.setattr(stack.ingest.app.state.storage.records, "write", counting)
+
+    def batch(sdk):
+        context = {"platform": "android", "sdk_version": sdk}
+        return stack.ingest.post(
+            "/v1/events", headers={"X-API-Key": key}, json={"context": context, "events": [event()]}
+        )
+
+    for sdk in ("1.0", "1.0", "1.1", "1.1"):
+        assert batch(sdk).status_code == 200
+    assert writes == ["1.0"]  # the change within the minute waits for a later batch
+    seen = stack.ingest.app.state.storage._sdk_seen
+    seen[game["id"]] = (*seen[game["id"]][:2], time.monotonic() - 61)
+    assert batch("1.1").status_code == 200
+    assert writes == ["1.0", "1.1"]
+    assert versions(stack, game["id"])["sdk_version"] == "1.1"

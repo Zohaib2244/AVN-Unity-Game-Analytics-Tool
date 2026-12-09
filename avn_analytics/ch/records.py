@@ -38,6 +38,10 @@ TOMBSTONES = frozenset(
 )
 VERSIONED = TOMBSTONES | {
     "dictionary_imports",
+    "connect_requests",
+    "connect_tokens",
+    "connect_state",
+    "game_sdk",
     "player_group_library",
     "standard_setup",
     "usage_daily",

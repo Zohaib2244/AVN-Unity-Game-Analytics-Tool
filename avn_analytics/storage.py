@@ -9,6 +9,9 @@ game icons are files, in the data directory.
 import json
 import logging
 import struct
+import threading
+import time
+import zlib
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 
@@ -25,6 +28,7 @@ from .usage import UsageLog
 logger = logging.getLogger(__name__)
 
 MAX_ICON_BYTES = 512 * 1024
+SDK_WRITE_SECONDS = 60
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _TALLY_COLUMNS = (
@@ -47,6 +51,30 @@ _TALLY_TYPES = (
     "UInt64",
     "UInt64",
 )
+
+
+def png_problem(data: bytes):
+    """Why these bytes are not a whole, uncorrupted PNG (every chunk's CRC, IHDR first, IEND
+    last, nothing after it), or None. Nothing is decoded."""
+    if data[:8] != PNG_SIGNATURE:
+        return "Icon must be a PNG image"
+    position, first = 8, True
+    while position + 12 <= len(data):
+        (length,) = struct.unpack(">I", data[position : position + 4])
+        kind = data[position + 4 : position + 8]
+        end = position + 12 + length
+        if end > len(data):
+            return "The PNG is cut off"
+        (crc,) = struct.unpack(">I", data[end - 4 : end])
+        if zlib.crc32(data[position + 4 : end - 4]) != crc:
+            return "The PNG is damaged"
+        if first and (kind != b"IHDR" or length != 13):
+            return "Icon must be a PNG image"
+        first = False
+        if kind == b"IEND":
+            return None if end == len(data) else "The PNG has extra bytes after its end"
+        position = end
+    return "The PNG is cut off"
 
 
 def received_event(event, server_ts, country, delivery):
@@ -82,6 +110,8 @@ class Storage:
         self.game_records = None
         self.usage = UsageLog(self)  # who read what (usage.py)
         self._levels_mapped = set()  # games whose standard level mappings were already looked at
+        self._sdk_seen = {}  # game ID -> (sdk, plugin, when written) for note_sdk
+        self._sdk_lock = threading.Lock()
         if clickhouse is not None:
             self.bind(clickhouse)
 
@@ -100,11 +130,11 @@ class Storage:
 
     # ---- games
 
-    def register_game(self, game: GameCreate, workspace_id=None):
-        return self.game_records.register_game(game, workspace_id)
+    def register_game(self, game: GameCreate, workspace_id=None, **options):
+        return self.game_records.register_game(game, workspace_id, **options)
 
-    def list_games(self, workspace_id=None):
-        return self.game_records.list_games(workspace_id)
+    def list_games(self, workspace_id=None, **options):
+        return self.game_records.list_games(workspace_id, **options)
 
     def get_game(self, game_id):
         return self.game_records.get_game(game_id)
@@ -143,6 +173,39 @@ class Storage:
         self.icon_path(game_id).unlink(missing_ok=True)
         self.game_records.modify_game(game_id, icon_updated_at=None)
 
+    def note_sdk(self, game_id, context):
+        """Keep the SDK and plugin versions a batch reports (the latest per game). At most one
+        write per game per minute, and only when they changed or an hour has passed; a failure
+        here never fails the batch."""
+        sdk = getattr(context, "sdk_version", None) or ""
+        plugin = getattr(context, "plugin_version", None) or ""
+        if not (sdk or plugin):
+            return
+        now = time.monotonic()
+        with self._sdk_lock:
+            seen = self._sdk_seen.get(game_id)
+            if seen:
+                changed = (sdk, plugin) != seen[:2]
+                if now - seen[2] < SDK_WRITE_SECONDS or not (changed or now - seen[2] > 3600):
+                    return
+            self._sdk_seen[game_id] = (sdk, plugin, now)
+            if len(self._sdk_seen) > 10_000:
+                self._sdk_seen.clear()
+        try:
+            self.records.write(
+                "game_sdk",
+                [
+                    {
+                        "game_id": game_id,
+                        "sdk_version": sdk,
+                        "plugin_version": plugin,
+                        "seen_at": timestamp(),
+                    }
+                ],
+            )
+        except Exception as error:
+            logger.warning("Could not keep a game's SDK version (%s)", type(error).__name__)
+
     def events_bytes(self, game_id):
         """Estimate the game's share of the active events parts by its row count."""
         count = self.records.query(
@@ -165,9 +228,13 @@ class Storage:
         size = self.events_bytes(game_id)
         definitions = len(self.records.rows("dictionary", game_id=game_id))
         rows = self.list_keys(game_id)
+        sdk = self.records.one("game_sdk", game_id=game_id) or {}
         return {
             **game,
             **stats,
+            "sdk_version": sdk.get("sdk_version") or None,
+            "plugin_version": sdk.get("plugin_version") or None,
+            "sdk_seen_at": sdk.get("seen_at"),
             "definitions": definitions,
             "keys_total": len(rows),
             "keys_active": sum(row["revoked_at"] is None for row in rows),

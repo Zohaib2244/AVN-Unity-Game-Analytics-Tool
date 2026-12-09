@@ -1,0 +1,692 @@
+"""Connect to AVN Analytics: the Unity editor plugin finds or creates a game by bundle ID and
+gets its ingest keys, so a developer never has to ask the owner for one (docs/connect.md).
+
+- One global provisioning token (`avnp_…`), made, rotated and revoked by an admin, kept as a
+  hash. It does this one call and nothing else.
+- A game that does not exist yet is made at once, with a working key, but waits for the owner:
+  its events are stored as normal while it is pending. Approving makes it a normal game in a
+  workspace; denying switches its keys off (events stay) and hides it.
+- Every new request pushes a notification (ntfy) with Open, Approve and Deny buttons. Approve and
+  Deny are signed, short-lived links to the public ingest app, valid for that one request.
+
+The ingest app creates requests, games and keys and answers the signed links; the admin app
+decides in the website and manages the token (docs/clickhouse/RECORDS.md, 4.8).
+"""
+
+import base64
+import binascii
+import hashlib
+import hmac
+import json
+import logging
+import secrets
+import threading
+import time
+import urllib.parse
+import urllib.request
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+from fastapi import HTTPException
+
+from .ch.records import registry_lock
+from .models import GameCreate, timestamp
+from .storage import MAX_ICON_BYTES, png_problem
+
+logger = logging.getLogger(__name__)
+
+PLATFORMS = ("android", "ios")
+TOKEN_PREFIX = "avnp_"
+ACTIONS = {"approve": "approved", "deny": "denied"}
+NTFY_TIMEOUT_SECONDS = 5
+
+
+class Window:
+    """Requests per minute for any key; the count restarts every minute."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._minute = -1
+        self._counts = {}
+
+    def hit(self, key, limit):
+        """0 when allowed (and counted), else the seconds until the minute turns."""
+        now = time.time()
+        with self._lock:
+            minute = int(now // 60)
+            if minute != self._minute:
+                self._minute, self._counts = minute, {}
+            count = self._counts.get(key, 0)
+            if count >= limit:
+                return max(1, 60 - int(now % 60))
+            self._counts[key] = count + 1
+            return 0
+
+
+def post_json(url, payload, token=""):
+    """One JSON POST (ntfy). Kept apart so tests can stand in for the network."""
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(  # noqa: S310 (the URL is the owner's own setting)
+        url, data=json.dumps(payload).encode(), headers=headers, method="POST"
+    )
+    with urllib.request.urlopen(request, timeout=NTFY_TIMEOUT_SECONDS) as response:  # noqa: S310
+        return response.status
+
+
+def _digest(raw):
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def decode_icon(text):
+    """(PNG bytes, None) for a good icon, else (None, why). A bad icon never stops a connect."""
+    try:
+        data = base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError):
+        return None, "The icon is not valid base64"
+    if len(data) > MAX_ICON_BYTES:
+        return None, "Icon too large; use a PNG under 512 KB"
+    if problem := png_problem(data):
+        return None, problem
+    return data, None
+
+
+class Connect:
+    def __init__(self, storage, accounts, settings):
+        self.storage = storage
+        self.accounts = accounts
+        self.settings = settings
+        self._by_ip = Window()
+        self._by_token = Window()
+        self._pushes = []
+
+    @property
+    def records(self):
+        return self.storage.records
+
+    # ---- the provisioning token (admin app)
+
+    def _tokens(self):
+        return sorted(self.records.rows("connect_tokens"), key=lambda row: row["created_at"])
+
+    def token_view(self):
+        rows = self._tokens()
+        active = next((row for row in reversed(rows) if row["revoked_at"] is None), None)
+        return {
+            "active": active is not None,
+            "prefix": active["prefix"] if active else None,
+            "created_at": active["created_at"] if active else None,
+            "created_by": active["created_by"] if active else None,
+            "earlier": len(rows) - (1 if active else 0),
+        }
+
+    def issue_token(self, actor):
+        """Make the token (the one before it, if any, stops working) and return its text,
+        which is shown this once: only a hash is kept."""
+        raw = TOKEN_PREFIX + secrets.token_urlsafe(32)
+        with registry_lock:
+            now = timestamp()
+            old = [row for row in self._tokens() if row["revoked_at"] is None]
+            rotated = bool(old)
+            self.records.write(
+                "connect_tokens",
+                [
+                    {
+                        "id": str(uuid4()),
+                        "token_hash": _digest(raw),
+                        "prefix": raw[: len(TOKEN_PREFIX) + 4],
+                        "created_at": now,
+                        "created_by": getattr(actor, "email", str(actor)),
+                        "revoked_at": None,
+                        "revoked_by": "",
+                    },
+                    *[
+                        {**row, "revoked_at": now, "revoked_by": getattr(actor, "email", "")}
+                        for row in old
+                    ],
+                ],
+            )
+        self.accounts.audit(actor, "connect.token_rotate" if rotated else "connect.token_create")
+        return {"token": raw, **self.token_view()}
+
+    def revoke_token(self, actor):
+        with registry_lock:
+            old = [row for row in self._tokens() if row["revoked_at"] is None]
+            if not old:
+                raise HTTPException(404, "There is no active token")
+            self.records.write(
+                "connect_tokens",
+                [
+                    {**row, "revoked_at": timestamp(), "revoked_by": getattr(actor, "email", "")}
+                    for row in old
+                ],
+            )
+        self.accounts.audit(actor, "connect.token_revoke")
+        return self.token_view()
+
+    def _check_token(self, raw):
+        row = self.records.one("connect_tokens", token_hash=_digest(raw)) if raw else None
+        if row is None or row["revoked_at"] is not None:
+            raise HTTPException(401, "Invalid provisioning token")
+        return row
+
+    # ---- the connect call (ingest app)
+
+    def _workspace(self):
+        """Where new games go: AVN_CONNECT_WORKSPACE (a name or an ID), else the first one."""
+        rows = sorted(
+            self.records.rows("workspaces"), key=lambda row: (row["created_at"], row["id"])
+        )
+        if not rows:
+            raise HTTPException(503, "No workspace to put the game in yet")
+        wanted = self.settings.connect_workspace.strip().lower()
+        for row in rows:
+            if wanted and wanted in (row["id"].lower(), row["name"].lower()):
+                return row["id"]
+        if wanted:
+            logger.warning("AVN_CONNECT_WORKSPACE matches no workspace; using the first one")
+        return rows[0]["id"]
+
+    def _find(self, platform, bundle_id):
+        for row in self.records.rows("games", platform=platform):
+            if row["bundle_id"] == bundle_id:
+                return row
+        return None
+
+    def connect(self, body, *, ip, token, base_url):
+        """The whole call; (HTTP status, JSON answer)."""
+        if wait := self._by_ip.hit(ip, self.settings.connect_ip_rate_per_minute):
+            raise HTTPException(429, "Too many requests", headers={"Retry-After": str(wait)})
+        row = self._check_token(token)
+        if wait := self._by_token.hit(row["id"], self.settings.connect_rate_per_minute):
+            raise HTTPException(429, "Too many requests", headers={"Retry-After": str(wait)})
+        who = body.requested_by
+        by = f"{who.name}" + (f" on {who.machine}" if who.machine else "")
+        icon, icon_error = decode_icon(body.icon) if body.icon else (None, None)
+        results, created, icon_state = {}, [], ("rejected" if icon_error else None)
+        with registry_lock:
+            workspace_id = None
+            for platform in PLATFORMS:
+                bundle_id = getattr(body, f"{platform}_bundle_id")
+                if not bundle_id:
+                    continue
+                game = self._find(platform, bundle_id)
+                if game is None:
+                    workspace_id = workspace_id or self._workspace()
+                    name = body.product_names.get(platform) or body.product_name
+                    game = self.storage.register_game(
+                        GameCreate(name=name, bundle_id=bundle_id, platform=platform),
+                        workspace_id,
+                        approval="pending",
+                        key_label="connect",
+                    )
+                    key = {"api_key": game["key"]["api_key"], "created": True}
+                    created.append(game)
+                    action = "connect.request"
+                else:
+                    key = None
+                    action = "connect.key"
+                state = game["approval"]
+                if game["archived_at"] is not None and state == "approved":
+                    state = "archived"
+                if state in ("approved", "pending"):
+                    key = key or self.storage.game_records.connect_key(game["id"])
+                results[platform] = self._result(game, state, key, action == "connect.request")
+                self.accounts.audit(
+                    f"connect:{who.name}"[:120],
+                    action,
+                    game["id"],
+                    f"{game['name']} ({platform}) {bundle_id} · {state} · {by}",
+                )
+                if icon and state in ("approved", "pending") and not game.get("icon_updated_at"):
+                    try:
+                        self.storage.set_icon(game["id"], icon)
+                        icon_state = "stored"
+                    except HTTPException as error:
+                        icon_state, icon_error = "rejected", str(error.detail)
+                elif icon and icon_state is None:
+                    icon_state = "kept"
+            request_id = None
+            if created:
+                request_id = self._write_request(body, created, ip)
+        for result in results.values():
+            result["request_id"] = request_id if result["created"] else None
+        answer = {
+            "platforms": results,
+            "ingest_url": (self.settings.public_ingest_url or base_url.rstrip("/")) + "/v1/events",
+            "api_key_header": "X-API-Key",
+            "request_id": request_id,
+        }
+        if icon_state:
+            answer["icon"] = icon_state
+        if icon_error:
+            answer["icon_error"] = icon_error
+        if request_id:
+            self._push(request_id)
+        if not any(item["api_key"] for item in results.values()):
+            blocked = next(iter(results.values()))
+            answer["detail"] = blocked["message"]
+            return 403, answer
+        return 200, answer
+
+    @staticmethod
+    def _result(game, state, key, is_new):
+        messages = {
+            "approved": "Connected. Send events with this key.",
+            "pending": "Waiting for the owner's approval. This key works now: your events are "
+            "stored while you wait.",
+            "denied": "The owner turned this game down. Ask them before connecting it again.",
+            "archived": "This game is archived. Ask the owner to bring it back.",
+        }
+        return {
+            "game_id": game["id"],
+            "name": game["name"],
+            "bundle_id": game["bundle_id"],
+            "status": state,
+            "api_key": key["api_key"] if key else None,
+            "created": is_new,
+            "message": messages[state],
+        }
+
+    def _write_request(self, body, created, ip):
+        by_platform = {game["platform"]: game["id"] for game in created}
+        request_id = str(uuid4())
+        self.records.write(
+            "connect_requests",
+            [
+                {
+                    "id": request_id,
+                    "created_at": timestamp(),
+                    "status": "pending",
+                    "requester_name": body.requested_by.name,
+                    "requester_email": body.requested_by.email or "",
+                    "machine": body.requested_by.machine,
+                    "requested_from": ip[:64],
+                    "product_name": body.product_name,
+                    "company_name": body.company_name,
+                    "android_game_id": by_platform.get("android"),
+                    "ios_game_id": by_platform.get("ios"),
+                    "app_version": body.app_version,
+                    "unity_version": body.unity_version,
+                    "plugin_version": body.plugin_version,
+                    "sdk_version": body.sdk_version,
+                    "decided_at": None,
+                    "decided_by": "",
+                    "decided_via": "",
+                    "revoked_keys": "[]",
+                }
+            ],
+        )
+        return request_id
+
+    # ---- the requests (admin website, signed links)
+
+    def _get(self, request_id):
+        try:
+            key = UUID(str(request_id))
+        except ValueError:
+            raise HTTPException(404, "Request not found") from None
+        row = self.records.one("connect_requests", id=key)
+        if row is None:
+            raise HTTPException(404, "Request not found")
+        return row
+
+    def _games(self, request):
+        found = {}
+        for platform in PLATFORMS:
+            game_id = request[f"{platform}_game_id"]
+            if game_id and (game := self.storage.game_records.find_game(game_id)):
+                found[platform] = game
+        return found
+
+    def pending_count(self):
+        return len(self.records.rows("connect_requests", status="pending"))
+
+    def list_requests(self, limit=200):
+        # Waiting requests first, then the rest; newest first in each.
+        rows = sorted(
+            self.records.rows("connect_requests"),
+            key=lambda row: (row["status"] == "pending", row["created_at"]),
+            reverse=True,
+        )[:limit]
+        games = {row["id"]: row for row in self.records.rows("games")}
+        workspaces = {row["id"]: row["name"] for row in self.records.rows("workspaces")}
+        pending_games = [
+            request[f"{platform}_game_id"]
+            for request in rows
+            if request["status"] == "pending"
+            for platform in PLATFORMS
+            if request[f"{platform}_game_id"] in games
+        ]
+        events = {}
+        if pending_games:
+            listed = ",".join(f"'{UUID(str(game_id))}'" for game_id in pending_games)
+            events = {
+                row["game_id"]: row["n"]
+                for row in self.records.query(
+                    f"SELECT game_id, count() AS n FROM events WHERE game_id IN ({listed}) "
+                    "GROUP BY game_id"
+                )
+            }
+        return [self._view(row, games, workspaces, events) for row in rows]
+
+    def _view(self, request, games, workspaces, events):
+        platforms = []
+        for platform in PLATFORMS:
+            game = games.get(request[f"{platform}_game_id"])
+            if game:
+                platforms.append(
+                    {
+                        "platform": platform,
+                        "game_id": game["id"],
+                        "bundle_id": game["bundle_id"],
+                        "name": game["name"],
+                        "approval": game["approval"],
+                        "events": events.get(game["id"], 0),
+                    }
+                )
+        first = games.get(request["android_game_id"]) or games.get(request["ios_game_id"])
+        icon = next(
+            (
+                games[item["game_id"]]
+                for item in platforms
+                if games[item["game_id"]]["icon_updated_at"]
+            ),
+            None,
+        )
+        workspace_id = first["workspace_id"] if first else None
+        return {
+            "id": request["id"],
+            "status": request["status"],
+            "created_at": request["created_at"],
+            "decided_at": request["decided_at"],
+            "decided_by": request["decided_by"],
+            "decided_via": request["decided_via"],
+            "name": first["name"] if first else request["product_name"],
+            "company_name": request["company_name"],
+            "requester": {
+                "name": request["requester_name"],
+                "email": request["requester_email"],
+                "machine": request["machine"],
+                "from": request["requested_from"],
+            },
+            "versions": {
+                "app": request["app_version"],
+                "unity": request["unity_version"],
+                "plugin": request["plugin_version"],
+                "sdk": request["sdk_version"],
+            },
+            "workspace_id": workspace_id,
+            "workspace": workspaces.get(workspace_id),
+            "platforms": platforms,
+            "events": sum(item["events"] for item in platforms),
+            "icon_version": icon["icon_updated_at"] if icon else None,
+        }
+
+    def view(self, request_id):
+        request = self._get(request_id)
+        games = {row["id"]: row for row in self.records.rows("games")}
+        workspaces = {row["id"]: row["name"] for row in self.records.rows("workspaces")}
+        return self._view(request, games, workspaces, {})
+
+    def _conflict(self, game, workspace_id):
+        rows = self.records.query(
+            """SELECT id FROM games FINAL WHERE workspace_id = %s AND approval = 'approved'
+               AND lower(name) = lower(%s) AND platform = %s""",
+            [workspace_id, game["name"], game["platform"]],
+        )
+        if any(row["id"] != game["id"] for row in rows):
+            raise HTTPException(
+                409,
+                f"The workspace already has a {game['platform']} game named “{game['name']}”. "
+                "Edit this request's name first.",
+            )
+
+    def decide(self, request_id, decision, actor, *, via="website", workspace_id=None):
+        """Approve or deny. Approve works on a pending or denied request (it switches a denied
+        game's keys back on); deny only on a pending one."""
+        status = ACTIONS[decision]
+        with registry_lock:
+            request = self._get(request_id)
+            if request["status"] == status:
+                raise HTTPException(409, f"This request is already {status}")
+            if status == "denied" and request["status"] != "pending":
+                raise HTTPException(409, "Only a request waiting for a decision can be denied")
+            games = self._games(request)
+            records = self.storage.game_records
+            now = timestamp()
+            revoked = json.loads(request["revoked_keys"] or "[]")
+            if status == "approved":
+                target = str(workspace_id) if workspace_id else None
+                if target and not self.records.one("workspaces", id=target):
+                    raise HTTPException(404, "Workspace not found")
+                chosen = {}
+                for platform, game in games.items():
+                    home = game["workspace_id"]
+                    chosen[platform] = target or (
+                        home
+                        if home and self.records.one("workspaces", id=home)
+                        else self._workspace()
+                    )
+                    self._conflict(game, chosen[platform])
+                for platform, game in games.items():
+                    records.modify_game(
+                        game["id"], approval="approved", workspace_id=chosen[platform]
+                    )
+                    records.restore_keys(game["id"], revoked)
+                revoked = []
+            else:
+                for game in games.values():
+                    revoked += records.revoke_keys(game["id"])
+                    records.modify_game(game["id"], approval="denied")
+            self.records.write(
+                "connect_requests",
+                [
+                    {
+                        **request,
+                        "status": status,
+                        "decided_at": now,
+                        "decided_by": getattr(actor, "email", str(actor)),
+                        "decided_via": via,
+                        "revoked_keys": json.dumps(revoked),
+                    }
+                ],
+            )
+        first = next(iter(games.values()), None)
+        names = ", ".join(f"{game['bundle_id']} ({platform})" for platform, game in games.items())
+        self.accounts.audit(
+            actor,
+            f"connect.{decision}",
+            first["id"] if first else None,
+            f"{first['name'] if first else request['product_name']} · {names} · via {via}",
+        )
+        return self.view(request_id)
+
+    def edit(self, request_id, changes, actor):
+        """Name, bundle IDs and workspace of a game that is still waiting (or was denied)."""
+        with registry_lock:
+            request = self._get(request_id)
+            if request["status"] == "approved":
+                raise HTTPException(409, "It is approved: change it in the game's settings")
+            games = self._games(request)
+            if not games:
+                raise HTTPException(404, "This request's games are gone")
+            workspace = changes.get("workspace_id")
+            if workspace and not self.records.one("workspaces", id=str(workspace)):
+                raise HTTPException(404, "Workspace not found")
+            plan = {platform: {} for platform in games}
+            for platform in games:
+                if changes.get("name"):
+                    plan[platform]["name"] = changes["name"]
+                if workspace:
+                    plan[platform]["workspace_id"] = str(workspace)
+            for platform in PLATFORMS:
+                bundle_id = changes.get(f"{platform}_bundle_id")
+                if bundle_id is None:
+                    continue
+                if platform not in games:
+                    raise HTTPException(400, f"This request has no {platform} game")
+                plan[platform]["bundle_id"] = bundle_id
+            records = self.storage.game_records
+            for platform, update in plan.items():
+                if "bundle_id" in update:
+                    records._check_identity({**games[platform], **update}, games[platform]["id"])
+            for platform, update in plan.items():
+                if update:
+                    records.modify_game(games[platform]["id"], **update)
+        first = next(iter(games.values()))
+        self.accounts.audit(
+            actor, "connect.edit", first["id"], ", ".join(sorted(changes)) or "nothing"
+        )
+        return self.view(request_id)
+
+    def set_icon(self, request_id, data, actor):
+        if len(data) > MAX_ICON_BYTES:
+            raise HTTPException(413, "Icon too large; use an image under 512 KB")
+        if problem := png_problem(data):
+            raise HTTPException(415, problem)
+        request = self._get(request_id)
+        games = self._games(request)
+        if not games:
+            raise HTTPException(404, "This request's games are gone")
+        for game in games.values():
+            self.storage.set_icon(game["id"], data)
+        self.accounts.audit(actor, "icon.set", next(iter(games.values()))["id"])
+        return self.view(request_id)
+
+    def icon_path(self, request_id):
+        for game in self._games(self._get(request_id)).values():
+            path = self.storage.icon_path(game["id"])
+            if path.exists():
+                return path
+        raise HTTPException(404, "No icon")
+
+    # ---- the push (ntfy) and its signed links
+
+    @property
+    def push_on(self):
+        return bool(self.settings.connect_ntfy_url)
+
+    def _secret(self):
+        with registry_lock:
+            row = self.records.one("connect_state", name="action_secret")
+            if row is None:
+                self.records.write(
+                    "connect_state", [{"name": "action_secret", "value": secrets.token_hex(32)}]
+                )
+                row = self.records.one("connect_state", name="action_secret")
+        return row["value"].encode()
+
+    def _signature(self, request_id, action, expires):
+        message = f"{request_id}:{action}:{expires}".encode()
+        return hmac.new(self._secret(), message, hashlib.sha256).hexdigest()
+
+    def action_url(self, request_id, action, now=None):
+        """The signed address of one Approve or Deny button (POST)."""
+        base = self.settings.public_ingest_url
+        expires = int(
+            (
+                (now or datetime.now(UTC)) + timedelta(days=self.settings.connect_action_days)
+            ).timestamp()
+        )
+        signature = self._signature(request_id, action, expires)
+        return f"{base}/v1/connect/actions/{request_id}/{action}/{expires}/{signature}"
+
+    def run_action(self, request_id, action, expires, signature, *, ip, now=None):
+        """What a tapped Approve or Deny does. Only that request, only that action, only before
+        the link expires; tapping again changes nothing."""
+        if wait := self._by_ip.hit(("action", ip), self.settings.connect_ip_rate_per_minute):
+            raise HTTPException(429, "Too many requests", headers={"Retry-After": str(wait)})
+        if action not in ACTIONS or not expires.isdigit() or len(signature) != 64:
+            raise HTTPException(403, "This link is not valid")
+        expected = self._signature(request_id, action, expires)
+        if not hmac.compare_digest(expected, signature.lower()):
+            raise HTTPException(403, "This link is not valid")
+        if int(expires) < int((now or datetime.now(UTC)).timestamp()):
+            raise HTTPException(410, "This link has expired. Decide in the website instead.")
+        status = ACTIONS[action]
+        with registry_lock:
+            request = self._get(request_id)
+            if request["status"] == status:
+                return {"result": "already_done", "status": status, "request_id": request_id}
+            if request["status"] != "pending":
+                raise HTTPException(409, f"Already {request['status']}: nothing was changed")
+            self.decide(request_id, action, "ntfy", via="ntfy")
+        return {"result": "done", "status": status, "request_id": request_id}
+
+    def _push(self, request_id):
+        """Tell the owner about a new request without making the plugin wait for it."""
+        if not self.push_on:
+            return
+        thread = threading.Thread(target=self._send_push, args=(request_id,), daemon=True)
+        self._pushes = [item for item in self._pushes if item.is_alive()] + [thread]
+        thread.start()
+
+    def wait_for_pushes(self, timeout=10):
+        for thread in list(self._pushes):
+            thread.join(timeout)
+
+    def push_payload(self, request_id):
+        view = self.view(request_id)
+        who = view["requester"]
+        lines = [
+            f"{view['name']}" + (f" · {view['company_name']}" if view["company_name"] else ""),
+            *[f"{item['platform'].title()}: {item['bundle_id']}" for item in view["platforms"]],
+            f"From {who['name']}" + (f" on {who['machine']}" if who["machine"] else ""),
+            "Its keys work already; nothing is lost while it waits.",
+        ]
+        actions = []
+        if self.settings.connect_admin_url:
+            actions.append(
+                {
+                    "action": "view",
+                    "label": "Open",
+                    "url": f"{self.settings.connect_admin_url}/requests?request={request_id}",
+                }
+            )
+        if self.settings.public_ingest_url:
+            for action, label in (("approve", "Approve"), ("deny", "Deny")):
+                actions.append(
+                    {
+                        "action": "http",
+                        "label": label,
+                        "url": self.action_url(request_id, action),
+                        "method": "POST",
+                        "clear": True,
+                    }
+                )
+        payload = {
+            "title": "New game wants to connect",
+            "message": "\n".join(lines),
+            "priority": 4,
+            "tags": ["video_game"],
+            "actions": actions,
+        }
+        if actions and actions[0]["action"] == "view":
+            payload["click"] = actions[0]["url"]
+        return payload
+
+    def _send_push(self, request_id):
+        try:
+            parts = urllib.parse.urlsplit(self.settings.connect_ntfy_url)
+            path = parts.path.rstrip("/")
+            base, _, topic = path.rpartition("/")
+            if not topic:
+                raise ValueError("AVN_CONNECT_NTFY_URL needs a topic in its path")
+            server = urllib.parse.urlunsplit((parts.scheme, parts.netloc, base or "/", "", ""))
+            payload = {"topic": topic, **self.push_payload(request_id)}
+            post_json(server, payload, self._ntfy_token())
+        except Exception as error:  # a broken alert must never break a connect
+            logger.warning("Could not send the connect push (%s)", type(error).__name__)
+
+    def _ntfy_token(self):
+        path = self.settings.connect_ntfy_token_file
+        if not path:
+            return ""
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return handle.read().strip()
+        except OSError:
+            logger.warning("Could not read AVN_CONNECT_NTFY_TOKEN_FILE")
+            return ""

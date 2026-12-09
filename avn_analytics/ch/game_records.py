@@ -20,6 +20,15 @@ AUTH_CACHE_SIZE = 10_000
 THRESHOLDS = {"retention_min_users": 100, "levels_min_players": 30, "funnels_min_players": 30}
 
 
+def _public(row):
+    """The game as pages and exports see it. `approval` is shown only while it is not the normal
+    'approved': ordinary games keep their old shape, and a row written back from here still
+    carries a pending or denied state (a missing column is written as 'approved')."""
+    if row.get("approval") == "approved":
+        return {key: value for key, value in row.items() if key != "approval"}
+    return row
+
+
 class GameRecords:
     def __init__(self, storage, records):
         self.storage = storage
@@ -28,9 +37,14 @@ class GameRecords:
         self._requests = {}
         self._authorized = {}  # key digest -> (expires, records generation, key id, game id)
 
-    def list_games(self, workspace_id=None):
+    def list_games(self, workspace_id=None, *, hidden=False):
+        """The games people work with. Games still waiting for approval (or denied) are left out
+        unless `hidden` asks for them: connect.py does."""
         filters = {"workspace_id": workspace_id} if workspace_id else {}
-        return sorted(self.records.rows("games", **filters), key=lambda row: row["created_at"])
+        rows = self.records.rows("games", **filters)
+        if not hidden:
+            rows = [row for row in rows if row["approval"] == "approved"]
+        return sorted((_public(row) for row in rows), key=lambda row: row["created_at"])
 
     def find_game(self, game_id):
         try:
@@ -43,32 +57,36 @@ class GameRecords:
         game = self.find_game(game_id)
         if game is None:
             raise HTTPException(404, "Game not found")
-        return game
+        return _public(game)
 
     def _check_identity(self, game, game_id=None):
         rows = self.records.rows("games", platform=game["platform"])
         if any(row["bundle_id"] == game["bundle_id"] and row["id"] != game_id for row in rows):
             raise HTTPException(409, "Bundle ID and platform already registered")
 
-    def register_game(self, game, workspace_id):
+    def register_game(self, game, workspace_id, *, approval="approved", key_label="initial"):
         row = {
             "id": str(uuid4()),
             **game.model_dump(mode="json", exclude={"workspace_id"}),
             "workspace_id": workspace_id,
             "created_at": timestamp(),
             "archived_at": None,
+            "approval": approval,
         }
         with registry_lock:
             if workspace_id and not self.records.one("workspaces", id=workspace_id):
                 raise HTTPException(404, "Workspace not found")
             self._check_identity(row)
-            key = self._new_key(row["id"], "initial")
+            key = self._new_key(row["id"], key_label)
             self.records.write("games", [row])
         return {**row, "key": key}
 
     def modify_game(self, game_id, **changes):
         with registry_lock:
-            row = self.get_game(game_id)
+            # The whole record, approval included: a write without it would approve the game.
+            row = self.find_game(game_id)
+            if row is None:
+                raise HTTPException(404, "Game not found")
             if "archived" in changes:
                 archived = changes.pop("archived")
                 changes["archived_at"] = (row["archived_at"] or timestamp()) if archived else None
@@ -158,6 +176,39 @@ class GameRecords:
             )
         ]
 
+    def connect_key(self, game_id):
+        """The game's working key labelled "connect" (made by the editor plugin's connect call),
+        or a new one. Keys keep their full text, so the same key is handed out again."""
+        with registry_lock:
+            self.get_game(game_id)
+            for row in sorted(
+                self.records.rows("api_keys", game_id=game_id), key=lambda row: row["created_at"]
+            ):
+                if row["label"] == "connect" and row["revoked_at"] is None and row["api_key"]:
+                    return {"id": row["id"], "api_key": row["api_key"], "created": False}
+            key = self._new_key(game_id, "connect")
+            return {"id": key["id"], "api_key": key["api_key"], "created": True}
+
+    def revoke_keys(self, game_id):
+        """Switch off every working key of a game; the IDs that were on."""
+        with registry_lock:
+            rows = [
+                row
+                for row in self.records.rows("api_keys", game_id=game_id)
+                if row["revoked_at"] is None
+            ]
+            self.records.write("api_keys", [{**row, "revoked_at": timestamp()} for row in rows])
+            return [row["id"] for row in rows]
+
+    def restore_keys(self, game_id, key_ids):
+        with registry_lock:
+            rows = [
+                row
+                for row in self.records.rows("api_keys", game_id=game_id)
+                if row["id"] in key_ids and row["revoked_at"] is not None
+            ]
+            self.records.write("api_keys", [{**row, "revoked_at": None} for row in rows])
+
     def delete_key(self, game_id, key_id):
         with registry_lock:
             row = self.records.one("api_keys", game_id=game_id, id=key_id)
@@ -199,6 +250,8 @@ class GameRecords:
             raise HTTPException(401, "Invalid API key")
         game = self.records.one("games", id=key["game_id"])
         if game is None:
+            raise HTTPException(401, "Invalid API key")
+        if game["approval"] == "denied":
             raise HTTPException(401, "Invalid API key")
         if game["archived_at"] is not None:
             raise HTTPException(403, "Game is archived; collection is paused")

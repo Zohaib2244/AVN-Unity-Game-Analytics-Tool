@@ -101,7 +101,8 @@ class AccountRecords:
 
     def workspace_of_game(self, game_id):
         game = self.storage.game_records.find_game(game_id)
-        return game["workspace_id"] if game else None
+        # A game waiting for approval (or denied) is nobody's yet: no page opens it.
+        return game["workspace_id"] if game and game["approval"] == "approved" else None
 
     def workspaces_for(self, principal, counts=False):
         rows = sorted(
