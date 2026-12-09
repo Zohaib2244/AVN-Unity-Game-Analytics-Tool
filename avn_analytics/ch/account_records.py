@@ -194,6 +194,24 @@ class AccountRecords:
                     f"“{game['name']}”. Rename one of them first.",
                 )
 
+    def _close_requests(self, games, actor):
+        """Connect requests whose games were deleted can't be decided any more: close the ones
+        still waiting (history stays)."""
+        ids = {str(game["id"]) for game in games}
+        now = timestamp()
+        rows = [
+            {
+                **row,
+                "status": "denied",
+                "decided_at": now,
+                "decided_by": getattr(actor, "email", str(actor)),
+                "decided_via": "workspace deleted",
+            }
+            for row in self.records.rows("connect_requests", status="pending")
+            if ids & {str(row["android_game_id"]), str(row["ios_game_id"])}
+        ]
+        self.records.write("connect_requests", rows)
+
     def _drop_grants(self, ids):
         grants = [row for key in ids for row in self.records.rows("game_access", game_id=key)]
         self.records.write("game_access", grants, deleted=True)
@@ -238,29 +256,52 @@ class AccountRecords:
             if len(self.records.rows("workspaces")) <= 1:
                 raise HTTPException(400, "There must always be at least one workspace")
             games = self.storage.list_games(workspace_id)
+            # Games still waiting for approval (or denied) are not listed but are in the
+            # workspace all the same: they follow the choice made for the others, and when there
+            # is no choice to make (nothing is listed) they move to the first other workspace.
+            waiting = [
+                row
+                for row in self.storage.list_games(workspace_id, hidden=True)
+                if row["id"] not in {game["id"] for game in games}
+            ]
             if games and not move_to and not delete_games:
                 raise HTTPException(
                     409,
                     f"This workspace has {len(games)} game(s). Choose a workspace to move them "
                     "to, or choose to delete them.",
                 )
-            if games and move_to:
+            if waiting and not games and not move_to and not delete_games:
+                move_to = next(
+                    row["id"]
+                    for row in sorted(
+                        self.records.rows("workspaces"),
+                        key=lambda row: (row["created_at"], row["id"]),
+                    )
+                    if row["id"] != workspace_id
+                )
+            if (games or waiting) and move_to:
                 if move_to == workspace_id:
                     raise HTTPException(400, "Choose a different workspace to move the games to")
                 self.workspace(move_to)
                 self._conflicts(games, move_to)
                 # Drop first: a retry after the move can no longer select these games by
                 # their original workspace, and old grants must never leak into the new one.
-                self._drop_grants([row["id"] for row in games])
-                self.records.write("games", [{**row, "workspace_id": move_to} for row in games])
-            elif games:
-                self.storage.delete_games(games)
+                self._drop_grants([row["id"] for row in [*games, *waiting]])
+                self.records.write(
+                    "games", [{**row, "workspace_id": move_to} for row in [*games, *waiting]]
+                )
+            elif games or waiting:
+                self.storage.delete_games([*games, *waiting])
+                self._close_requests(waiting, actor)
             for table in ("workspace_members", "workspace_nutbot"):
                 self.records.write(
                     table, self.records.rows(table, workspace_id=workspace_id), deleted=True
                 )
             self.records.write("workspaces", [workspace], deleted=True)
-        outcome = f"{len(games)} game(s) {'moved' if move_to else 'deleted'}" if games else "empty"
+        total = len(games) + len(waiting)
+        outcome = f"{total} game(s) {'moved' if move_to else 'deleted'}" if total else "empty"
+        if waiting:
+            outcome += f", {len(waiting)} of them waiting or denied connect requests"
         self.accounts.audit(actor, "workspace.delete", None, f"{workspace['name']} ({outcome})")
         return {"status": "deleted", "games": len(games), "moved": bool(move_to)}
 

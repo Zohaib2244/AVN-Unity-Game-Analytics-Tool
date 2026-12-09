@@ -9,10 +9,12 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from avn_analytics import connect as connect_module
 from avn_analytics.api import create_app
+from avn_analytics.ch import game_records
 from avn_analytics.config import Settings
 
 TOKEN = "test-admin-token-" + "x" * 40
@@ -112,7 +114,7 @@ class Stack:
         return self.admin.get("/v1/audit", headers=AUTH).json()
 
 
-def make_stack(tmp_path, monkeypatch, **options):
+def make_stack(tmp_path, monkeypatch, ingest_peer="198.51.100.7", **options):
     from cryptography.hazmat.primitives.asymmetric import rsa
 
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -154,7 +156,7 @@ def make_stack(tmp_path, monkeypatch, **options):
 
     admin_app = create_app(settings, admin=True, access_keys={"k1": private.public_key()})
     with TestClient(admin_app, client=("203.0.113.9", 5000)) as admin:
-        with TestClient(create_app(settings), client=("198.51.100.7", 6000)) as ingest:
+        with TestClient(create_app(settings), client=(ingest_peer, 6000)) as ingest:
             yield Stack(admin, ingest, settings, as_user, pushes)
 
 
@@ -693,7 +695,8 @@ def test_rate_limit_per_address_counts_wrong_tokens(tmp_path, monkeypatch):
         token = stack.new_token()
         codes = [stack.call("avnp_guess" + str(index)).status_code for index in range(5)]
         assert codes[:4] == [401, 401, 401, 401] and codes[4] == 429
-        assert stack.call(token).status_code == 429  # even the right token, from that address
+        # Only wrong tokens count: the right token still works from that address.
+        assert stack.call(token).status_code == 200
 
 
 # ---- the push
@@ -868,11 +871,17 @@ def test_signed_link_is_post_only_and_public_only(stack):
     assert stack.admin.post(link).status_code in (404, 405)  # not an admin-site route
 
 
-def test_signed_link_rate_limit(tmp_path, monkeypatch):
-    for stack in make_stack(tmp_path, monkeypatch, connect_ip_rate_per_minute=3):
-        link = stack.connect.action_url(str(uuid4()), "approve").removeprefix(PUBLIC)
-        codes = [stack.ingest.post(link).status_code for _ in range(4)]
-        assert codes == [404, 404, 404, 429]
+def test_signed_link_rate_limit_counts_only_wrong_links(tmp_path, monkeypatch):
+    monkeypatch.setattr(connect_module, "ACTION_FAILURES_PER_MINUTE", 3)
+    for stack in make_stack(tmp_path, monkeypatch):
+        request_id = stack.call(stack.new_token()).json()["request_id"]
+        good = stack.connect.action_url(request_id, "approve").removeprefix(PUBLIC)
+        wrong = good[:-1] + ("0" if good[-1] != "0" else "1")
+        assert [stack.ingest.post(wrong).status_code for _ in range(4)] == [403, 403, 403, 429]
+        # A right link is never refused for what that address did before.
+        assert stack.ingest.post(good).json()["result"] == "done"
+        for _ in range(5):  # and right links never count
+            assert stack.ingest.post(good).status_code == 200
 
 
 def test_the_signing_key_is_made_once_and_shared(stack):
@@ -958,3 +967,404 @@ def test_sdk_versions_written_at_most_once_a_minute(stack, monkeypatch):
     assert batch("1.1").status_code == 200
     assert writes == ["1.0", "1.1"]
     assert versions(stack, game["id"])["sdk_version"] == "1.1"
+
+
+# ---- review fixes: a denied key stops at once, the address behind the proxy, races, limits
+
+
+def test_deny_in_the_admin_process_stops_a_hot_key_in_ingest_within_a_second(stack):
+    """The ingest process keeps a key's answer for AUTH_CACHE_SECONDS. A deny made in the other
+    (admin) process must not wait for it: the shared approval generation says it changed."""
+    answer = stack.call(stack.new_token()).json()
+    key = answer["platforms"]["android"]["api_key"]
+    assert stack.send(key, [event()]).status_code == 200  # the key is now cached in ingest
+    assert stack.send(key, [event()]).status_code == 200
+    denied = stack.admin.post(f"/v1/connect/requests/{answer['request_id']}/deny", headers=AUTH)
+    assert denied.status_code == 200
+    time.sleep(game_records.APPROVAL_CHECK_SECONDS + 0.2)
+    rejected = stack.send(key, [event()])
+    assert rejected.status_code == 401 and rejected.json()["detail"] == "Invalid API key"
+    # Approving again switches it back on in the same way.
+    stack.admin.post(f"/v1/connect/requests/{answer['request_id']}/approve", headers=AUTH)
+    time.sleep(game_records.APPROVAL_CHECK_SECONDS + 0.2)
+    assert stack.send(key, [event()]).status_code == 200
+
+
+def test_a_key_switched_off_by_hand_also_stops_in_ingest_quickly(stack):
+    answer = stack.call(stack.new_token()).json()
+    key = answer["platforms"]["android"]["api_key"]
+    game_id = answer["platforms"]["android"]["game_id"]
+    for _ in range(2):  # the first batch's own writes move the generation: the second is cached
+        assert stack.send(key, [event()]).status_code == 200
+    stack.storage.game_records.delete_key(game_id, stack.storage.list_keys(game_id)[0]["id"])
+    time.sleep(game_records.APPROVAL_CHECK_SECONDS + 0.2)
+    assert stack.send(key, [event()]).status_code == 401
+
+
+def test_the_shared_generation_is_read_at_most_once_a_second(stack):
+    answer = stack.call(stack.new_token()).json()
+    key = answer["platforms"]["android"]["api_key"]
+    records = stack.ingest.app.state.storage.records
+    for _ in range(3):  # the first answers fill the cache (and the first batch's own writes)
+        stack.send(key, [event()])
+    reads = []
+    original = records.one
+    records.one = lambda table, **where: reads.append(table) or original(table, **where)
+    try:
+        for _ in range(10):
+            assert stack.send(key, [event()]).status_code == 200
+    finally:
+        records.one = original
+    assert reads.count("connect_state") <= 1 and "api_keys" not in reads
+
+
+def request_with(headers, peer="10.0.0.5"):
+    from starlette.requests import Request
+
+    scope = {
+        "type": "http",
+        "headers": [(name.lower().encode(), value.encode()) for name, value in headers.items()],
+        "client": (peer, 1234),
+    }
+    return Request(scope)
+
+
+@pytest.mark.parametrize(
+    ("headers", "peer", "expected"),
+    [
+        # Behind Cloudflare and the proxy: the visitor is named by Cloudflare.
+        (
+            {"CF-Connecting-IP": "203.0.113.7", "X-Forwarded-For": "172.18.0.2"},
+            "172.18.0.3",
+            "203.0.113.7",
+        ),
+        ({"CF-Connecting-IP": "2001:db8::1"}, "127.0.0.1", "2001:db8::1"),
+        # No Cloudflare header: the proxy's own forwarded address, as before.
+        ({"X-Forwarded-For": "198.51.100.9, 192.168.1.20"}, "172.18.0.3", "192.168.1.20"),
+        ({}, "172.18.0.3", "172.18.0.3"),
+        # Not a proxy (a public peer): neither header is believed.
+        (
+            {"CF-Connecting-IP": "203.0.113.7", "X-Forwarded-For": "1.2.3.4"},
+            "198.51.100.7",
+            "198.51.100.7",
+        ),
+        # A header that is not an address falls back.
+        (
+            {"CF-Connecting-IP": "not-an-ip", "X-Forwarded-For": "192.0.2.4"},
+            "10.1.1.1",
+            "192.0.2.4",
+        ),
+    ],
+)
+def test_client_ip_prefers_the_cloudflare_header_behind_the_proxy(headers, peer, expected):
+    from avn_analytics.auth import client_ip
+
+    assert client_ip(request_with(headers, peer)) == expected
+
+
+def test_failed_tokens_are_counted_per_visitor_behind_the_proxy(tmp_path, monkeypatch):
+    # Every call arrives from the proxy's (private) address; the visitor is in CF-Connecting-IP.
+    for stack in make_stack(
+        tmp_path, monkeypatch, ingest_peer="172.18.0.3", connect_ip_rate_per_minute=3
+    ):
+        proxy = {"X-Forwarded-For": "172.18.0.1"}
+        attacker = {"CF-Connecting-IP": "203.0.113.50", **proxy}
+        codes = [stack.call("avnp_wrong" + str(i), **attacker).status_code for i in range(4)]
+        assert codes == [401, 401, 401, 429]
+        # Another visitor through the same proxy is not locked out, and nor is a right token.
+        token = stack.new_token()
+        other = {"CF-Connecting-IP": "203.0.113.51", **proxy}
+        assert stack.call("avnp_wrong", **other).status_code == 401
+        assert stack.call(token, **other).status_code == 200
+        assert stack.call(token, **attacker).status_code == 200
+
+
+def test_the_token_is_checked_before_the_body(stack):
+    token = stack.new_token()
+    junk = {"product_name": ""}  # would be a 400 on its own
+    assert stack.call("avnp_wrong", junk).status_code == 401
+    assert stack.call(token, junk).status_code == 400
+    assert stack.call("", junk).status_code == 401
+
+
+def test_a_valid_token_is_not_stopped_by_wrong_tokens_from_its_address(tmp_path, monkeypatch):
+    for stack in make_stack(tmp_path, monkeypatch, connect_ip_rate_per_minute=2):
+        token = stack.new_token()
+        for _ in range(4):
+            stack.call("avnp_guess")
+        assert stack.call(token).status_code == 200
+
+
+def test_signed_link_with_a_non_ascii_signature_is_a_403_not_a_500(stack):
+    request_id = stack.call(stack.new_token()).json()["request_id"]
+    link = stack.connect.action_url(request_id, "approve").removeprefix(PUBLIC).split("/")
+    for odd in ("é" * 64, "٣" * 64, "ａ" * 64):
+        response = stack.ingest.post("/".join([*link[:-1], odd]))
+        assert response.status_code == 403, odd
+    # Unicode digits in the expiry are refused too ("²".isdigit() is true).
+    assert stack.ingest.post("/".join([*link[:6], "²" * 10, link[7]])).status_code == 403
+    assert stack.requests()[0]["status"] == "pending"
+
+
+def test_decide_gives_up_when_the_request_changed_since_it_was_read(stack, monkeypatch):
+    """The tapped link (ingest) and a click (admin) are different processes: the one that read an
+    old state of the request must not decide on top of the other's decision."""
+    answer = stack.call(stack.new_token()).json()
+    request_id = answer["request_id"]
+    stale = stack.connect._get(request_id)
+    assert stale["status"] == "pending"
+    # Meanwhile the owner denies in the website...
+    assert (
+        stack.admin.post(f"/v1/connect/requests/{request_id}/deny", headers=AUTH).status_code == 200
+    )
+    # ...and the tapped Approve link reads the request as it was before.
+    monkeypatch.setattr(stack.connect, "_get", lambda _id: stale)
+    result = action(stack, request_id, "approve")
+    assert result.status_code == 409
+    monkeypatch.undo()
+    (view,) = stack.requests()
+    assert view["status"] == "denied" and view["decided_via"] == "website"
+    key = answer["platforms"]["android"]["api_key"]
+    assert stack.send(key, [event()]).status_code == 401  # still switched off
+
+
+def test_a_failed_decision_is_not_left_recorded(stack, monkeypatch):
+    answer = stack.call(stack.new_token()).json()
+    request_id = answer["request_id"]
+    records = stack.storage.game_records
+
+    def broken(game_id, **changes):
+        raise RuntimeError("storage went away")
+
+    monkeypatch.setattr(records, "modify_game", broken)
+    with pytest.raises(RuntimeError):
+        stack.admin.app.state.connect.decide(request_id, "approve", "tester")
+    monkeypatch.undo()
+    (view,) = stack.requests()
+    assert view["status"] == "pending" and view["decided_by"] == ""
+
+
+def test_the_icon_write_never_undoes_a_decision_made_meanwhile(stack, monkeypatch):
+    token = stack.new_token()
+    records = stack.ingest.app.state.storage.game_records
+    real = records.modify_game
+    # The first call creates the game; the second brings an icon and finds it (it has none yet).
+    first = stack.call(token, body(ios_bundle_id=None)).json()
+    game_id = first["platforms"]["android"]["game_id"]
+
+    def denied_meanwhile(game_id, **changes):
+        # The owner denies (in the other process) after the connect call read the game and
+        # before its icon is saved. Written straight to the records: the two test apps share the
+        # in-process lock a real pair of processes does not.
+        if "icon_updated_at" in changes:
+            row = records.find_game(game_id)
+            stack.storage.records.write("games", [{**row, "approval": "denied"}])
+        return real(game_id, **changes)
+
+    monkeypatch.setattr(records, "modify_game", denied_meanwhile)
+    answer = stack.call(token, body(ios_bundle_id=None, icon=b64(png(32, 32)))).json()
+    monkeypatch.undo()
+    assert answer["icon"] == "rejected" and "same time" in answer["icon_error"]
+    assert records.find_game(game_id)["approval"] == "denied"  # the decision stands
+    assert records.find_game(game_id)["icon_updated_at"] is None
+
+
+def test_modify_game_expect_refuses_a_stale_state(stack):
+    answer = stack.call(stack.new_token()).json()
+    game_id = answer["platforms"]["android"]["game_id"]
+    records = stack.storage.game_records
+    records.modify_game(game_id, expect={"approval": "pending"}, name="Fine")
+    records.modify_game(game_id, approval="denied")
+    with pytest.raises(HTTPException) as refused:
+        records.modify_game(game_id, expect={"approval": "pending"}, name="Too late")
+    assert refused.value.status_code == 409
+    assert records.find_game(game_id)["name"] == "Fine"
+
+
+def test_rotating_the_action_secret_ends_every_link(stack):
+    request_id = stack.call(stack.new_token()).json()["request_id"]
+    old = stack.connect.action_url(request_id, "approve").removeprefix(PUBLIC)
+    assert stack.admin.post("/v1/connect/secret/rotate", headers=AUTH).status_code == 200
+    assert stack.ingest.post(old).status_code == 403
+    assert stack.requests()[0]["status"] == "pending"
+    fresh = stack.connect.action_url(request_id, "approve").removeprefix(PUBLIC)
+    assert fresh != old and stack.ingest.post(fresh).json()["result"] == "done"
+    entry = next(item for item in stack.audit() if item["action"] == "connect.secret_rotate")
+    assert entry["actor"]
+
+
+def test_only_admins_rotate_the_secret(stack):
+    stack.new_token()
+    workspace = stack.admin.get("/v1/workspaces", headers=AUTH).json()[0]["id"]
+    stack.admin.post(
+        "/v1/team",
+        headers=AUTH,
+        json={"email": "lead@example.com", "role": "lead", "workspace_id": workspace},
+    )
+    lead = stack.as_user("lead@example.com")
+    assert stack.admin.post("/v1/connect/secret/rotate", headers=lead).status_code == 403
+    assert stack.ingest.post("/v1/connect/secret/rotate").status_code in (404, 405)
+
+
+def test_too_many_waiting_requests_refuse_a_new_game(tmp_path, monkeypatch):
+    for stack in make_stack(tmp_path, monkeypatch, connect_max_pending=2):
+        token = stack.new_token()
+
+        def one(name, stack=stack, token=token):
+            return stack.call(
+                token,
+                body(product_name=name, android_bundle_id=f"com.cap.{name}", ios_bundle_id=None),
+            )
+
+        assert one("a").status_code == 200 and one("b").status_code == 200
+        stack.connect.wait_for_pushes()
+        sent = len(stack.pushes)
+        games = len(stack.storage.list_games(hidden=True))
+        keys = len(stack.storage.records.rows("api_keys"))
+        refused = one("c")
+        assert refused.status_code == 429 and "waiting" in refused.json()["detail"]
+        stack.connect.wait_for_pushes()
+        assert len(stack.pushes) == sent  # no alert
+        assert len(stack.storage.list_games(hidden=True)) == games  # no game
+        assert len(stack.storage.records.rows("api_keys")) == keys  # no key
+        # A game that exists already still gets its key: nothing new is made.
+        assert one("a").status_code == 200
+        # Deciding one makes room.
+        first = stack.requests()[-1]["id"]
+        stack.admin.post(f"/v1/connect/requests/{first}/deny", headers=AUTH)
+        assert one("c").status_code == 200
+
+
+def test_the_pending_cap_is_a_setting(monkeypatch):
+    assert Settings(data_dir="/tmp/x").connect_max_pending == 20
+    with pytest.raises(ValueError):
+        Settings(data_dir="/tmp/x", connect_max_pending=0)
+    monkeypatch.setenv("AVN_CONNECT_MAX_PENDING", "5")
+    assert Settings.from_env().connect_max_pending == 5
+
+
+def test_deleting_a_workspace_takes_its_waiting_games_with_it(stack):
+    """Waiting and denied games are not on any list, but they are in the workspace."""
+    token = stack.new_token()
+    workspace = stack.admin.post("/v1/workspaces", headers=AUTH, json={"name": "Second"}).json()[
+        "id"
+    ]
+    home = stack.admin.get("/v1/workspaces", headers=AUTH).json()
+    first = next(item["id"] for item in home if item["name"] != "Second")
+    answer = stack.call(token).json()  # pending in the default workspace
+    android = answer["platforms"]["android"]
+    assert stack.storage.game_records.find_game(android["game_id"])["workspace_id"] == first
+    # Move choice: waiting games follow, still pending, keys still work.
+    gone = stack.admin.delete(
+        f"/v1/workspaces/{first}",
+        headers=AUTH,
+        params={"confirm": next(i["name"] for i in home if i["id"] == first), "move_to": workspace},
+    )
+    assert gone.status_code == 200, gone.text
+    moved = stack.storage.game_records.find_game(android["game_id"])
+    assert moved["workspace_id"] == workspace and moved["approval"] == "pending"
+    assert stack.send(android["api_key"], [event()]).status_code == 200
+    assert stack.requests()[0]["status"] == "pending"
+
+
+def test_deleting_a_workspace_with_only_waiting_games_moves_them(stack):
+    token = stack.new_token()
+    other = stack.admin.post("/v1/workspaces", headers=AUTH, json={"name": "Spare"}).json()["id"]
+    home = stack.admin.get("/v1/workspaces", headers=AUTH).json()
+    first = next(item for item in home if item["id"] != other)
+    answer = stack.call(token).json()
+    android = answer["platforms"]["android"]
+    assert (
+        stack.admin.delete(
+            f"/v1/workspaces/{first['id']}", headers=AUTH, params={"confirm": first["name"]}
+        ).status_code
+        == 200
+    )
+    game = stack.storage.game_records.find_game(android["game_id"])
+    assert game["workspace_id"] == other and game["approval"] == "pending"
+    assert (
+        stack.workspace_exists(game["workspace_id"]) if hasattr(stack, "workspace_exists") else True
+    )
+    # No game is left pointing at a workspace that is gone.
+    names = {item["id"] for item in stack.admin.get("/v1/workspaces", headers=AUTH).json()}
+    assert all(row["workspace_id"] in names for row in stack.storage.records.rows("games"))
+    assert stack.send(android["api_key"], [event()]).status_code == 200
+
+
+def test_deleting_a_workspace_with_delete_games_removes_waiting_games_and_their_keys(stack):
+    token = stack.new_token()
+    other = stack.admin.post("/v1/workspaces", headers=AUTH, json={"name": "Spare"}).json()["id"]
+    home = stack.admin.get("/v1/workspaces", headers=AUTH).json()
+    first = next(item for item in home if item["id"] != other)
+    answer = stack.call(token).json()
+    android = answer["platforms"]["android"]
+    stack.send(android["api_key"], [event()])
+    gone = stack.admin.delete(
+        f"/v1/workspaces/{first['id']}",
+        headers=AUTH,
+        params={"confirm": first["name"], "delete_games": "true"},
+    )
+    assert gone.status_code == 200, gone.text
+    assert stack.storage.game_records.find_game(android["game_id"]) is None
+    assert stack.storage.records.rows("api_keys", game_id=android["game_id"]) == []
+    time.sleep(game_records.APPROVAL_CHECK_SECONDS + 0.2)
+    assert stack.send(android["api_key"], [event()]).status_code == 401  # not even a hot key
+    (view,) = stack.requests()  # the request is closed, not left waiting for games that are gone
+    assert view["status"] == "denied" and view["decided_via"] == "workspace deleted"
+
+
+def test_a_new_game_named_like_a_waiting_request_says_so(stack):
+    answer = stack.call(stack.new_token(), body(ios_bundle_id=None)).json()
+    clash = stack.admin.post(
+        "/v1/games",
+        headers=AUTH,
+        json={"name": "Mine", "bundle_id": "com.panda.puzzle", "platform": "android"},
+    )
+    assert clash.status_code == 409
+    detail = clash.json()["detail"]
+    assert "waiting for approval" in detail and "Dana Dev" in detail
+    assert answer["request_id"] in detail and "Requests page" in detail
+    # A denied one says that; an ordinary duplicate keeps the plain message.
+    stack.admin.post(f"/v1/connect/requests/{answer['request_id']}/deny", headers=AUTH)
+    assert (
+        "denied"
+        in stack.admin.post(
+            "/v1/games",
+            headers=AUTH,
+            json={"name": "Mine", "bundle_id": "com.panda.puzzle", "platform": "android"},
+        ).json()["detail"]
+    )
+    stack.admin.post(f"/v1/connect/requests/{answer['request_id']}/approve", headers=AUTH)
+    plain = stack.admin.post(
+        "/v1/games",
+        headers=AUTH,
+        json={"name": "Mine", "bundle_id": "com.panda.puzzle", "platform": "android"},
+    )
+    assert (
+        plain.status_code == 409
+        and plain.json()["detail"] == "Bundle ID and platform already registered"
+    )
+
+
+@pytest.mark.parametrize("platform", ["android", "ios"])
+def test_bundle_ids_are_found_without_regard_to_case(stack, platform):
+    token = stack.new_token()
+    other = "ios" if platform == "android" else "android"
+    first = stack.call(
+        token, body(**{f"{other}_bundle_id": None, f"{platform}_bundle_id": "Com.Panda.Puzzle"})
+    ).json()
+    again = stack.call(
+        token, body(**{f"{other}_bundle_id": None, f"{platform}_bundle_id": "com.panda.puzzle"})
+    ).json()
+    one, two = first["platforms"][platform], again["platforms"][platform]
+    assert two["game_id"] == one["game_id"] and two["api_key"] == one["api_key"]
+    assert two["created"] is False and two["bundle_id"] == "Com.Panda.Puzzle"  # stored as sent
+    assert len(stack.storage.list_games(hidden=True)) == 1
+    assert len(stack.requests()) == 1
+    # The admin side treats it the same way.
+    clash = stack.admin.post(
+        "/v1/games",
+        headers=AUTH,
+        json={"name": "Mine", "bundle_id": "COM.PANDA.PUZZLE", "platform": platform},
+    )
+    assert clash.status_code == 409

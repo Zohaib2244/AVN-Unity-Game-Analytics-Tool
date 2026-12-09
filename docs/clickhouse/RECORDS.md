@@ -172,7 +172,7 @@ between the steps leaves.
 | `storage.py:294` `register_game` (BEGIN IMMEDIATE) | `(bundle_id, platform)` unique (check + UNIQUE); game file, game row and first key created together | admin lock on `(bundle_id, platform)`, check `games FINAL` → `api_keys` row → **last** `games` row. Crash: an orphan key for a game ID nobody can see; harmless (the key is refused because `authorize_ingest` joins the game). No per-game file any more |
 | `storage.py:488` `update_game` (BEGIN IMMEDIATE) | game exists; new bundle ID not taken by another game on that platform; several columns change together | admin lock on the game and on the new `(bundle_id, platform)`; one `games` row with all changes (one insert, atomic) |
 | `storage.py:521` `delete_games` (BEGIN IMMEDIATE) | keys and game rows removed together; files moved to `data/deleted/` and put back if anything fails | → key and grant tombstones → copy the game's events to `deleted_game_events` and remove copied keys from `events` → **last** `games` tombstone. Crash before the tombstone: the game shows with no keys; deleting again finishes it |
-| `storage.py:592` `authorize_ingest` (BEGIN IMMEDIATE) | key valid, game not archived, per-minute counter read and bumped atomically | read `api_keys` + `games` `FINAL` (the ingest process reuses a valid lookup for 30 s, `game_records.AUTH_CACHE_SECONDS`; a revocation, archive or deletion made in the admin app takes effect within that time, and at once in the same process); the counter is open question 2 |
+| `storage.py:592` `authorize_ingest` (BEGIN IMMEDIATE) | key valid, game not archived, per-minute counter read and bumped atomically | read `api_keys` + `games` `FINAL` (the ingest process reuses a valid lookup for 30 s, `game_records.AUTH_CACHE_SECONDS`; a revocation, archive, deletion or approval change made in the admin app moves the shared `approval_generation` value in `connect_state`, which the ingest process reads at most once a second (`GameRecords._shared_generation`), so it takes effect within about a second there, and at once in the same process); the counter is open question 2 |
 | `storage.py:625` `ingest` (one block, plus `map_standard_levels` inside it) | events, the tally rows and session environments stored together; duplicates skipped by the primary key | ingest: drop known IDs (PLAN §2.2) → `events` insert (waits for the flush) → `ingest_tally` → `session_environments`; then answer 200. **last** = the 200 to the SDK. Crash after events: events stored but untallied, session environments missing until the session's next batch; the SDK retries, the retry is tallied as duplicates. The tally is a "what arrived" counter, so this is accepted (also noted in 040). Session environments are written after events on purpose: the reverse could tag a session with an environment whose events never arrived, which is harmless too, but events-first keeps every write behind the data |
 | `storage.py:724` `map_standard_levels` (inside `ingest`) | once per game, check-then-write: mapping only when nothing is mapped yet, then the step is marked done | open question 3 (move out of ingest). In the admin app: game lock → check `standard_setup` and `dictionary` → `dictionary` row → **last** `standard_setup`. Crash: the step runs again; it re-checks "anything mapped?" and finds its own mapping, so it only marks the step |
 | `storage.py:751` `write_definition` / `:780` `delete_definition` / `:800` `confirm_definition` | definition and its drafts change together | one `dictionary` row (definition + `drafts`) per change; delete is one tombstone. No multi-table write left |
@@ -287,9 +287,16 @@ It is kept safe by who writes what:
 | `Storage.note_sdk` (ingest) | latest SDK and plugin versions per game; at most one write per game per minute | `game_sdk` (own table, never a row the admin writes) |
 
 The one real cross-process hazard is both apps deciding the *same* request in the same few
-milliseconds (a tap on the phone and a click in the website). Both would write the same end state
-(a second approve writes the same rows again; approve and deny at once is the owner's own double
-decision), so the check-then-write window is accepted, not locked across processes.
+milliseconds (a tap on the phone and a click in the website). `Connect._claim` narrows it without a
+cross-process lock: the request is read again right before the decision row is written (it must be
+byte-for-byte what the decider read, else 409) and right after (the winner's `decided_by` and
+`decided_via` must be ours, else 409), and only then are the games and keys switched, so the
+loser changes nothing; if switching fails the request row is put back. Two writes inside the same
+few milliseconds can still both pass; the later one wins and the games follow it. The same applies
+to the icon: `set_icon(expect=...)` re-reads the game and gives up (409) when its approval changed,
+because a game's record is written whole and an icon write must not put an old approval back.
+`bump_approval` (a `connect_state` row `approval_generation`) is written after every approval, key
+revocation or restore, key delete and game delete, for the ingest process's key cache.
 `games.approval` is `approved` for every game that existed before and for every game made in the
 website; `pending` and `denied` games are left out of `list_games` and of `workspace_of_game`, so no
 page, MCP key or NutBot tool reaches them. A denied game's keys are refused both because they are

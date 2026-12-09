@@ -492,7 +492,11 @@ whole contract is in [docs/connect.md](docs/connect.md).
   is behind Cloudflare Access, so the two buttons POST to signed links on the public collection
   address (`AVN_PUBLIC_INGEST_URL`): each works for one request and one action, for
   `AVN_CONNECT_ACTION_DAYS` days, and tapping it again changes nothing. Decisions made this way are
-  logged as "via ntfy". The links are POST-only, so a link scanner opening one does nothing.
+  logged as "via ntfy". The links are POST-only, so a link scanner opening one does nothing. They are
+  **bearer links**: whoever holds one can decide that one request until it expires, so the ntfy topic
+  must be private or need a login. **Connect token → Replace link secret** (admins, logged) ends
+  every link sent so far. At most `AVN_CONNECT_MAX_PENDING` requests can wait; past that the plugin's
+  call gets `429` and nothing is made.
 - **Versions.** Batches may carry `sdk_version` and `plugin_version` in their `context`; the latest of
   each per game is shown on the game's settings page (they are not stored on events).
 
@@ -653,7 +657,8 @@ Environment variables (see `.env.example`):
 | `AVN_CONNECT_WORKSPACE` | first workspace | Workspace (name or ID) where games asked for by the editor plugin wait for approval (see [Connect from the Unity editor](#connect-from-the-unity-editor)) |
 | `AVN_CONNECT_NTFY_URL` / `AVN_CONNECT_NTFY_TOKEN_FILE` | none | Full ntfy topic URL for a push on each new request, and a file holding its access token (optional); empty = no alerts |
 | `AVN_CONNECT_ADMIN_URL` | none | Address of the admin website, for the alert's Open button |
-| `AVN_CONNECT_RATE_PER_MINUTE` / `AVN_CONNECT_IP_RATE_PER_MINUTE` | `30` / `20` | Connect calls per minute: per token, and per address whatever the answer |
+| `AVN_CONNECT_RATE_PER_MINUTE` / `AVN_CONNECT_IP_RATE_PER_MINUTE` | `30` / `20` | Connect calls per minute: per token (right tokens), and per address (wrong tokens only) |
+| `AVN_CONNECT_MAX_PENDING` | `20` | Requests waiting for a decision at most; past it a new game is refused with `429` and nothing is made |
 | `AVN_CONNECT_ACTION_DAYS` | `7` | Days an alert's Approve/Deny link works |
 | `AVN_ACCESS_TEAM_DOMAIN` / `AVN_ACCESS_AUDIENCE` | none | Cloudflare Access team domain and application audience tag; set both to turn on [team access](#team-access-and-workspaces) |
 | `AVN_ADMIN_EMAIL` | none | Always an admin; the person named on the "no access" page |

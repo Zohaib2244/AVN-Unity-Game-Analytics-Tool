@@ -19,6 +19,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import threading
 import time
@@ -39,6 +40,8 @@ PLATFORMS = ("android", "ios")
 TOKEN_PREFIX = "avnp_"
 ACTIONS = {"approve": "approved", "deny": "denied"}
 NTFY_TIMEOUT_SECONDS = 5
+ACTION_FAILURES_PER_MINUTE = 10  # wrong links per address; right ones are never counted
+SIGNATURE = re.compile(r"[0-9a-fA-F]{64}")
 
 
 class Window:
@@ -97,7 +100,7 @@ class Connect:
         self.storage = storage
         self.accounts = accounts
         self.settings = settings
-        self._by_ip = Window()
+        self._failures = Window()  # wrong tokens and wrong links, per address
         self._by_token = Window()
         self._pushes = []
 
@@ -171,6 +174,23 @@ class Connect:
             raise HTTPException(401, "Invalid provisioning token")
         return row
 
+    def authenticate(self, raw, ip):
+        """The token row for a right token. Called before the body is read or checked, so a
+        caller without the token costs one lookup. Only wrong tokens count against the address
+        (a stranger cannot lock a developer or the owner's buttons out); a right token is limited
+        per token."""
+        try:
+            row = self._check_token(raw)
+        except HTTPException:
+            if wait := self._failures.hit(("token", ip), self.settings.connect_ip_rate_per_minute):
+                raise HTTPException(
+                    429, "Too many requests", headers={"Retry-After": str(wait)}
+                ) from None
+            raise
+        if wait := self._by_token.hit(row["id"], self.settings.connect_rate_per_minute):
+            raise HTTPException(429, "Too many requests", headers={"Retry-After": str(wait)})
+        return row
+
     # ---- the connect call (ingest app)
 
     def _workspace(self):
@@ -189,28 +209,35 @@ class Connect:
         return rows[0]["id"]
 
     def _find(self, platform, bundle_id):
+        """The game with this bundle ID on this store, whatever its state, case ignored (the ID
+        is stored as it was first sent)."""
+        wanted = bundle_id.lower()
         for row in self.records.rows("games", platform=platform):
-            if row["bundle_id"] == bundle_id:
+            if row["bundle_id"].lower() == wanted:
                 return row
         return None
 
-    def connect(self, body, *, ip, token, base_url):
-        """The whole call; (HTTP status, JSON answer)."""
-        if wait := self._by_ip.hit(ip, self.settings.connect_ip_rate_per_minute):
-            raise HTTPException(429, "Too many requests", headers={"Retry-After": str(wait)})
-        row = self._check_token(token)
-        if wait := self._by_token.hit(row["id"], self.settings.connect_rate_per_minute):
-            raise HTTPException(429, "Too many requests", headers={"Retry-After": str(wait)})
+    def connect(self, body, *, ip, base_url):
+        """The whole call, after `authenticate`; (HTTP status, JSON answer)."""
         who = body.requested_by
         by = f"{who.name}" + (f" on {who.machine}" if who.machine else "")
         icon, icon_error = decode_icon(body.icon) if body.icon else (None, None)
         results, created, icon_state = {}, [], ("rejected" if icon_error else None)
         with registry_lock:
+            wanted = [
+                (platform, getattr(body, f"{platform}_bundle_id"))
+                for platform in PLATFORMS
+                if getattr(body, f"{platform}_bundle_id")
+            ]
+            if any(self._find(platform, bundle_id) is None for platform, bundle_id in wanted):
+                if self.pending_count() >= self.settings.connect_max_pending:
+                    raise HTTPException(
+                        429,
+                        "Too many requests are waiting for the owner's decision. Ask them to "
+                        "approve or deny some, then connect again. Nothing was created.",
+                    )
             workspace_id = None
-            for platform in PLATFORMS:
-                bundle_id = getattr(body, f"{platform}_bundle_id")
-                if not bundle_id:
-                    continue
+            for platform, bundle_id in wanted:
                 game = self._find(platform, bundle_id)
                 if game is None:
                     workspace_id = workspace_id or self._workspace()
@@ -241,7 +268,9 @@ class Connect:
                 )
                 if icon and state in ("approved", "pending") and not game.get("icon_updated_at"):
                     try:
-                        self.storage.set_icon(game["id"], icon)
+                        # Only the icon changes: if the owner decided meanwhile, the write
+                        # gives up (409) instead of writing the old approval back.
+                        self.storage.set_icon(game["id"], icon, expect={"approval": state})
                         icon_state = "stored"
                     except HTTPException as error:
                         icon_state, icon_error = "rejected", str(error.detail)
@@ -443,6 +472,24 @@ class Connect:
                 "Edit this request's name first.",
             )
 
+    def _claim(self, request, decided):
+        """Record the decision before touching the games, and only if nobody changed the request
+        since it was read: the ingest app (a tapped link) and the admin app (a click) are separate
+        processes, so the in-process lock does not cover them. The request is read again right
+        before the write and right after it; a change in between is a 409 and nothing else is
+        touched. (Two writes within the same few milliseconds can still both pass; the later one
+        wins and the games end up as that decision says.)"""
+        busy = HTTPException(
+            409, "Someone else just decided or changed this request. Reload and look again."
+        )
+        if self.records.one("connect_requests", id=request["id"]) != request:
+            raise busy
+        self.records.write("connect_requests", [decided])
+        after = self.records.one("connect_requests", id=request["id"])
+        mine = (decided["status"], decided["decided_by"], decided["decided_via"])
+        if after is None or (after["status"], after["decided_by"], after["decided_via"]) != mine:
+            raise busy
+
     def decide(self, request_id, decision, actor, *, via="website", workspace_id=None):
         """Approve or deny. Approve works on a pending or denied request (it switches a denied
         game's keys back on); deny only on a pending one."""
@@ -455,13 +502,12 @@ class Connect:
                 raise HTTPException(409, "Only a request waiting for a decision can be denied")
             games = self._games(request)
             records = self.storage.game_records
-            now = timestamp()
-            revoked = json.loads(request["revoked_keys"] or "[]")
+            earlier = json.loads(request["revoked_keys"] or "[]")
+            chosen = {}
             if status == "approved":
                 target = str(workspace_id) if workspace_id else None
                 if target and not self.records.one("workspaces", id=target):
                     raise HTTPException(404, "Workspace not found")
-                chosen = {}
                 for platform, game in games.items():
                     home = game["workspace_id"]
                     chosen[platform] = target or (
@@ -470,29 +516,34 @@ class Connect:
                         else self._workspace()
                     )
                     self._conflict(game, chosen[platform])
-                for platform, game in games.items():
-                    records.modify_game(
-                        game["id"], approval="approved", workspace_id=chosen[platform]
-                    )
-                    records.restore_keys(game["id"], revoked)
                 revoked = []
             else:
-                for game in games.values():
-                    revoked += records.revoke_keys(game["id"])
-                    records.modify_game(game["id"], approval="denied")
-            self.records.write(
-                "connect_requests",
-                [
-                    {
-                        **request,
-                        "status": status,
-                        "decided_at": now,
-                        "decided_by": getattr(actor, "email", str(actor)),
-                        "decided_via": via,
-                        "revoked_keys": json.dumps(revoked),
-                    }
-                ],
-            )
+                revoked = [
+                    *earlier,
+                    *(k for g in games.values() for k in records.active_key_ids(g["id"])),
+                ]
+            decided = {
+                **request,
+                "status": status,
+                "decided_at": timestamp(),
+                "decided_by": getattr(actor, "email", str(actor)),
+                "decided_via": via,
+                "revoked_keys": json.dumps(revoked),
+            }
+            self._claim(request, decided)
+            try:
+                for platform, game in games.items():
+                    if status == "approved":
+                        records.modify_game(
+                            game["id"], approval="approved", workspace_id=chosen[platform]
+                        )
+                        records.restore_keys(game["id"], earlier)
+                    else:
+                        records.revoke_keys(game["id"])
+                        records.modify_game(game["id"], approval="denied")
+            except Exception:
+                self.records.write("connect_requests", [request])  # the decision did not happen
+                raise
         first = next(iter(games.values()), None)
         names = ", ".join(f"{game['bundle_id']} ({platform})" for platform, game in games.items())
         self.accounts.audit(
@@ -593,16 +644,35 @@ class Connect:
         signature = self._signature(request_id, action, expires)
         return f"{base}/v1/connect/actions/{request_id}/{action}/{expires}/{signature}"
 
+    def _bad_link(self, ip):
+        """A link that is not one of ours. Only these count against an address, so tapping a real
+        button is never refused for it; a stranger guessing links is slowed down."""
+        if wait := self._failures.hit(("link", ip), ACTION_FAILURES_PER_MINUTE):
+            raise HTTPException(429, "Too many requests", headers={"Retry-After": str(wait)})
+        raise HTTPException(403, "This link is not valid")
+
+    def rotate_secret(self, actor):
+        """Make the signing secret anew: every link sent so far stops working at once (the next
+        request's buttons are signed with the new one)."""
+        with registry_lock:
+            self.records.write(
+                "connect_state", [{"name": "action_secret", "value": secrets.token_hex(32)}]
+            )
+        self.accounts.audit(actor, "connect.secret_rotate")
+        return {"rotated": True}
+
     def run_action(self, request_id, action, expires, signature, *, ip, now=None):
         """What a tapped Approve or Deny does. Only that request, only that action, only before
         the link expires; tapping again changes nothing."""
-        if wait := self._by_ip.hit(("action", ip), self.settings.connect_ip_rate_per_minute):
-            raise HTTPException(429, "Too many requests", headers={"Retry-After": str(wait)})
-        if action not in ACTIONS or not expires.isdigit() or len(signature) != 64:
-            raise HTTPException(403, "This link is not valid")
+        if (
+            action not in ACTIONS
+            or not (expires.isascii() and expires.isdigit() and len(expires) <= 12)
+            or not (signature.isascii() and SIGNATURE.fullmatch(signature))
+        ):
+            self._bad_link(ip)
         expected = self._signature(request_id, action, expires)
         if not hmac.compare_digest(expected, signature.lower()):
-            raise HTTPException(403, "This link is not valid")
+            self._bad_link(ip)
         if int(expires) < int((now or datetime.now(UTC)).timestamp()):
             raise HTTPException(410, "This link has expired. Decide in the website instead.")
         status = ACTIONS[action]

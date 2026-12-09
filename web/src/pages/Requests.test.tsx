@@ -1,20 +1,20 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ToastProvider } from '@avn/ui';
 import { workspacePagesFor } from '@/app/workspacePages';
 import type { ConnectRequest, ConnectState } from '@/lib/types';
 
 const session = vi.hoisted(() => ({ value: { me: { can_manage_team: false, workspaces: [{ id: 'w1', name: 'Default' }] }, workspaceName: 'Default', refresh: async () => {} } as Record<string, unknown> }));
-const state = vi.hoisted(() => ({ value: undefined as unknown, path: undefined as unknown }));
+const state = vi.hoisted(() => ({ value: undefined as unknown, path: undefined as unknown, writes: [] as unknown[][] }));
 vi.mock('@/app/session', () => ({ useSession: () => session.value }));
 vi.mock('@/api', () => ({
   useRead: (path: string | null) => { state.path = path; return { data: path ? state.value : undefined, isError: false, isFetching: false, fetchStatus: 'idle', refetch: () => {} }; },
-  write: async () => ({}),
+  write: async (...args: unknown[]) => { state.writes.push(args); return {}; },
 }));
 vi.mock('./NotFound', () => ({ NotFoundPage: () => <p>Page not found</p> }));
 import { RequestsPage } from './Requests';
 
-afterEach(() => { cleanup(); state.value = undefined; state.path = undefined; });
+afterEach(() => { cleanup(); state.value = undefined; state.path = undefined; state.writes = []; });
 
 const request = (changes: Partial<ConnectRequest>): ConnectRequest => ({
   id: 'r1', status: 'pending', created_at: '2026-12-01T10:00:00Z', decided_at: null, decided_by: '', decided_via: '', name: 'Puzzle Panda', company_name: 'Panda Games',
@@ -60,5 +60,18 @@ describe('Requests', () => {
     state.value = connect([]);
     render(<ToastProvider><RequestsPage /></ToastProvider>);
     expect(screen.getByText('No requests yet')).toBeInTheDocument();
+  });
+
+  it('replaces the link secret from the token dialog, after asking', async () => {
+    session.value = { ...session.value, me: { can_manage_team: true, workspaces: [] } };
+    state.value = connect([]);
+    render(<ToastProvider><RequestsPage /></ToastProvider>);
+    fireEvent.click(screen.getByRole('button', { name: /Connect token/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Replace link secret' }));
+    expect(state.writes).toHaveLength(0); // nothing happens before the confirmation
+    fireEvent.click(await screen.findByRole('button', { name: 'Replace secret' }));
+    await waitFor(() => expect(state.writes).toHaveLength(1));
+    expect(state.writes[0]![0]).toBe('/v1/connect/secret/rotate');
+    expect(state.writes[0]![1]).toMatchObject({ method: 'POST' });
   });
 });

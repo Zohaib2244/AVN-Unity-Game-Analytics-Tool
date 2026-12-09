@@ -421,17 +421,17 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             return result
 
         # The editor plugin's one call (docs/connect.md): the provisioning token is its only login.
-        @app.post("/v1/connect")
-        def connect_game(
-            body: ConnectBody,
+        # The token is checked as a dependency, which FastAPI runs before it checks the body.
+        def provisioning_token(
             request: Request,
             x_avn_provision_token: Annotated[str | None, Header()] = None,
         ):
+            return connect.authenticate((x_avn_provision_token or "").strip(), client_ip(request))
+
+        @app.post("/v1/connect", dependencies=[Depends(provisioning_token)])
+        def connect_game(body: ConnectBody, request: Request):
             status, answer = connect.connect(
-                body,
-                ip=client_ip(request),
-                token=(x_avn_provision_token or "").strip(),
-                base_url=str(request.base_url),
+                body, ip=client_ip(request), base_url=str(request.base_url)
             )
             return JSONResponse(answer, status, headers={"Cache-Control": "no-store"})
 
@@ -601,6 +601,11 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         """Make the token, or replace it: the old one stops working. The text is shown once."""
         response.headers["Cache-Control"] = "no-store"
         return connect.issue_token(principal)
+
+    @admin_api.post("/v1/connect/secret/rotate")
+    def connect_secret_rotate(response: Response, principal: TeamAdmin):
+        response.headers["Cache-Control"] = "no-store"
+        return connect.rotate_secret(principal)
 
     @admin_api.delete("/v1/connect/token")
     def connect_token_revoke(response: Response, principal: TeamAdmin):

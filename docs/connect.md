@@ -96,7 +96,8 @@ doesn't validate is `400 {"detail": "Invalid request", "errors": [{"loc": […],
 | Game was denied by the owner | `status: "denied"`, `api_key: null`, `message` says why. If **every** asked store is denied or archived the HTTP status is `403` (body as above plus `detail`); if only some are, `200` |
 | Game is archived | `status: "archived"`, `api_key: null` (its keys would be refused) |
 | Wrong or missing token | `401 {"detail": "Invalid provisioning token"}` |
-| Too many calls | `429` with `Retry-After` (seconds) |
+| Too many calls | `429` with `Retry-After` (seconds); see Rate limits |
+| Too many requests already waiting | `429 {"detail": "Too many requests are waiting for the owner's decision…"}` (`AVN_CONNECT_MAX_PENDING`, 20 by default). Nothing is made: no game, key or alert. A game that already exists still gets its key |
 | Too-large body | `413` (the body limit is `AVN_MAX_BODY_BYTES`, 1 MiB by default) |
 | Storage down | `503` with `Retry-After`: try again |
 
@@ -104,6 +105,11 @@ doesn't validate is `400 {"detail": "Invalid request", "errors": [{"loc": […],
 stored as normal. When the owner approves, the game becomes a normal game with that history. If they
 deny it, the key answers `401 {"detail": "Invalid API key"}` like any bad key, so the SDK keeps its
 events; stored events are never deleted.
+
+**How fast a deny reaches collection.** The collection process remembers a key's answer for up to 30
+seconds, but a deny, approve, revoked or deleted key made in the admin process bumps a small shared
+value that collection reads at most once a second. So a deny stops a key within about a second (and
+approving switches it back on as fast), without a registry read for every batch.
 
 ## How keys are handled
 
@@ -124,8 +130,22 @@ It never overwrites an icon that exists.
 
 ## Rate limits
 
-Per address, every call counts, with a right or wrong token (`AVN_CONNECT_IP_RATE_PER_MINUTE`, 20
-by default); per token, `AVN_CONNECT_RATE_PER_MINUTE` (30). Over either is `429`.
+- **Wrong tokens**, per address (`AVN_CONNECT_IP_RATE_PER_MINUTE`, 20 a minute by default). Only
+  wrong or missing tokens count, so a stranger without the token cannot lock the plugin (or the
+  owner's phone buttons) out. The address is the visitor's: `CF-Connecting-IP` when the connection
+  comes from our own proxy, else the proxy's `X-Forwarded-For`, else the connection itself.
+- **Right token**, per token (`AVN_CONNECT_RATE_PER_MINUTE`, 30 a minute).
+- **Wrong Approve/Deny links**, per address, 10 a minute (right links never count).
+
+The token is checked before the body is read, so a caller without it costs one lookup and gets
+`401` whatever it sent.
+
+## Bundle IDs
+
+An ID is found **without regard to case** on both stores (`Com.Panda.Puzzle` finds
+`com.panda.puzzle`) and stored as it was first sent. A game made by hand in the website can't use
+an ID that is still a waiting or denied request: the `409` names the request, and it is settled on
+the Requests page.
 
 ## SDK and plugin versions in batches
 
@@ -144,4 +164,25 @@ to signed, single-request, single-action links on the collection address that wo
 `POST {collection address}/v1/connect/actions/{request_id}/{approve|deny}/{expires}/{signature}`
 → `200 {"result": "done"|"already_done", "status": "approved"|"denied", "request_id": "…"}`,
 `403` (not a valid link), `410` (expired), `404` (no such request), `409` (already decided the other
-way). They take no body and no login; they are not part of the plugin's API.
+way, or changed by someone else a moment ago: look again). They take no body and no login; they are
+not part of the plugin's API.
+
+**Deleting a workspace** takes its waiting and denied games with it, as it does the others: they
+move with the games when a destination is chosen (still waiting, their keys still working), or are
+deleted with them, keys included (the request is then closed as denied, "workspace deleted"). A
+workspace that lists no games but holds waiting ones moves them to the first other workspace.
+
+**The links are bearer links.** Whoever holds one can approve or deny that one request until it
+expires (`AVN_CONNECT_ACTION_DAYS`, 7 days), and the topic's readers hold them. So the ntfy topic
+must be private: use a hard-to-guess topic on your own server, or one that needs a login (set
+`AVN_CONNECT_NTFY_TOKEN_FILE` for publishing and subscribe with the same access), and do not share
+the topic. A link can't do anything else: one request, one action, and tapping again changes
+nothing. **Rotate the secret** on the Requests page (Connect token → *Replace link secret*,
+admins only, logged) to end every link sent so far at once, for example when a phone is lost or the
+topic leaked; later requests get links signed with the new secret.
+
+**Two deciders at once.** A tap on the phone and a click in the website are handled by different
+processes. A decision re-reads the request just before and just after it records itself; if it
+changed in between the later decider gets `409` and changes nothing else. A decision is recorded
+before the games are switched, and put back if switching fails. (Two writes landing within the same
+few milliseconds can still both go through; the later one wins and the games follow it.)

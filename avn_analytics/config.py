@@ -78,7 +78,8 @@ class Settings:
     connect_ntfy_token_file: str = ""
     connect_admin_url: str = ""
     connect_rate_per_minute: int = 30  # per token
-    connect_ip_rate_per_minute: int = 20  # per address, answered or not
+    connect_ip_rate_per_minute: int = 20  # per address, wrong tokens only
+    connect_max_pending: int = 20  # open requests; beyond it a new game is refused (429)
     connect_action_days: int = 7  # how long a push's Approve/Deny link works
 
     clickhouse_url: str = ""
@@ -109,6 +110,8 @@ class Settings:
             raise ValueError("AVN_MCP_CONCURRENT_QUERIES must be at least 1")
         if self.connect_rate_per_minute < 1 or self.connect_ip_rate_per_minute < 1:
             raise ValueError("AVN_CONNECT_RATE_PER_MINUTE and AVN_CONNECT_IP_RATE_PER_MINUTE: 1+")
+        if self.connect_max_pending < 1:
+            raise ValueError("AVN_CONNECT_MAX_PENDING must be at least 1")
         if not 1 <= self.connect_action_days <= 30:
             raise ValueError("AVN_CONNECT_ACTION_DAYS must be between 1 and 30")
         if self.nutbot_keep_days < 0 or not 1 <= self.nutbot_limit_warn <= 100:
@@ -188,6 +191,7 @@ class Settings:
             connect_admin_url=_text("AVN_CONNECT_ADMIN_URL").rstrip("/"),
             connect_rate_per_minute=int(_text("AVN_CONNECT_RATE_PER_MINUTE", "30")),
             connect_ip_rate_per_minute=int(_text("AVN_CONNECT_IP_RATE_PER_MINUTE", "20")),
+            connect_max_pending=int(_text("AVN_CONNECT_MAX_PENDING", "20")),
             connect_action_days=int(_text("AVN_CONNECT_ACTION_DAYS", "7")),
             clickhouse_url=_text("AVN_CLICKHOUSE_URL"),
             clickhouse_user=_text("AVN_CLICKHOUSE_USER", "avn_app"),

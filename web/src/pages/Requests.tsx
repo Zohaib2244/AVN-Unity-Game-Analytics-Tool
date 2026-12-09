@@ -74,7 +74,7 @@ function EditDialog({ request, onClose, onSaved }: { request: ConnectRequest | n
 }
 
 /* ─── The connect token: made, replaced and revoked here; its text is shown once ─── */
-type Confirm = 'replace' | 'revoke' | null;
+type Confirm = 'replace' | 'revoke' | 'secret' | null;
 
 function TokenDialog({ open, onClose, state, onChanged }: { open: boolean; onClose: () => void; state: ConnectState; onChanged: () => Promise<void> }): ReactElement {
   const { toast, toastError } = useNotify();
@@ -95,7 +95,7 @@ function TokenDialog({ open, onClose, state, onChanged }: { open: boolean; onClo
         <dl className="settings-facts token-facts">
           <div><dt>Status</dt><dd>{token.active ? <span className="pill good">Active</span> : <span className="pill">None</span>}{token.active ? <span className="muted small"> <code>{token.prefix}…</code> · {displayDate(token.created_at)}</span> : null}</dd></div>
           <div><dt>Endpoint</dt><dd className="copy-row">{state.endpoint ? <><code>POST {state.endpoint}</code><CopyButton text={state.endpoint} label="Copy endpoint" done="Endpoint copied." /></> : <span className="muted">Set AVN_PUBLIC_INGEST_URL</span>}</dd></div>
-          <div><dt>Phone alerts</dt><dd>{state.push.ntfy ? (state.push.actions ? 'On, with Approve and Deny' : 'On, without buttons') : 'Off'}</dd></div>
+          <div><dt>Phone alerts</dt><dd className="copy-row"><span>{state.push.ntfy ? (state.push.actions ? 'On, with Approve and Deny' : 'On, without buttons') : 'Off'}</span><button type="button" className="button table-action" onClick={() => setConfirm('secret')} disabled={busy}>Replace link secret</button></dd></div>
         </dl>
         {shown ? (
           <>
@@ -105,12 +105,14 @@ function TokenDialog({ open, onClose, state, onChanged }: { open: boolean; onClo
         ) : null}
         <div className="modal-actions">
           {shown ? <CopyButton text={shown} label="Copy token" done="Token copied." /> : null}
-          {token.active ? <button type="button" className="button danger" onClick={() => setConfirm('revoke')} disabled={busy}>Revoke</button> : null}
+                    {token.active ? <button type="button" className="button danger" onClick={() => setConfirm('revoke')} disabled={busy}>Revoke</button> : null}
           <button type="button" className={`button ${token.active ? '' : 'primary'}`} disabled={busy} aria-busy={busy || undefined} onClick={() => (token.active ? setConfirm('replace') : void make())}>{token.active ? 'Replace token' : 'Make token'}</button>
           <button type="button" className="button" onClick={onClose}>Done</button>
         </div>
       </DialogShell>
       <ConfirmDialog open={confirm === 'replace'} onClose={() => setConfirm(null)} title="Replace the token?" message="The old one stops working at once. Plugins need the new one." label="Replace token" danger onConfirm={make} />
+      <ConfirmDialog open={confirm === 'secret'} onClose={() => setConfirm(null)} title="Replace the link secret?" message="Every Approve and Deny link already sent to your phone stops working. New requests get working links." label="Replace secret" danger
+        onConfirm={async () => { await write(`${PATH}/secret/rotate`, { method: 'POST' }); toast('Old Approve and Deny links no longer work.'); }} />
       <ConfirmDialog open={confirm === 'revoke'} onClose={() => setConfirm(null)} title="Revoke the token?" message="Plugins can’t connect until you make a new one. Games already connected keep working." label="Revoke token" danger
         onConfirm={async () => { await write(`${PATH}/token`, { method: 'DELETE' }); toast('Token revoked.'); await onChanged(); }} />
     </>
