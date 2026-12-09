@@ -165,7 +165,18 @@ def _ordered(cohort, first_session, features):
     """
 
 
-def _by_level(ordered, features, details):
+def _low(tail, expr):
+    """SQL: the level number a row of `expr` counts under (a range's first level when the
+    answer groups the tail: level_tail.Tail)."""
+    return tail.low_sql(expr) if tail else expr
+
+
+def _high(tail, expr):
+    """SQL: the last level of the range that starts at `expr` (the level itself when ungrouped)."""
+    return tail.high_sql(expr) if tail else expr
+
+
+def _by_level(ordered, features, details, tail=None):
     # The arrays contain only one player's events on one level. Keep position (for session runs)
     # and time (for the inclusive timestamp suffix) as separate comparisons.
     selected_start = (
@@ -173,7 +184,7 @@ def _by_level(ordered, features, details):
         "earlier_min_version, earlier_max_version, version)"
     )
     feature_array = (
-        """, groupArrayIf((pos, feature_keys), selected AND number = feature_level
+        f""", groupArrayIf((pos, feature_keys), selected AND number = {_low(tail, "feature_level")}
                                          AND notEmpty(feature_keys)) AS feature_events,
             any(last_feature) AS last_feature"""
         if features
@@ -188,10 +199,14 @@ def _by_level(ordered, features, details):
         else ""
     )
     numbers = (
-        "arrayJoin(arrayDistinct(arrayFilter(x -> isNotNull(x), [level, feature_level])))"
+        "arrayJoin(arrayDistinct(arrayFilter(x -> isNotNull(x), "
+        f"[{_low(tail, 'level')}, {_low(tail, 'feature_level')}])))"
         if features
-        else "level"
+        else _low(tail, "level")
     )
+    # A grouped answer pairs a start with the completion of the same level only: the timings of
+    # a range hold several levels.
+    timing = "(pos, elapsed_at, sid, verb = 'completed'" + (", level)" if tail else ")")
     return f"""
         SELECT player, assumeNotNull(number) AS number,
                minIf({selected_start}, selected AND on_level AND {STARTED}) AS began,
@@ -205,14 +220,13 @@ def _by_level(ordered, features, details):
                groupArrayIf(t, on_level AND verb = 'failed') AS fails,
                argMaxIf((sid, pos), pos, on_level) AS last_level,
                argMinIf(higher_level, pos, selected AND on_level AND {STARTED}) AS higher,
-               groupArrayIf((pos, elapsed_at, sid, verb = 'completed'),
-                            picked_level AND on_level AND verb != 'failed') AS timings,
+               groupArrayIf({timing}, picked_level AND on_level AND verb != 'failed') AS timings,
                any(first_time) AS first_time,
                any(latest_sid) AS latest_sid, any(latest_level) AS latest_level,
                any(latest_verb) AS latest_verb
                {feature_array} {detail_columns}
         FROM (
-            SELECT *, {numbers} AS number, number = level AS on_level,
+            SELECT *, {numbers} AS number, number = {_low(tail, "level")} AS on_level,
                    {sqlite_seconds("t")} AS elapsed_at FROM ({ordered})
         )
         WHERE isNotNull(number)
@@ -220,22 +234,24 @@ def _by_level(ordered, features, details):
     """
 
 
-def _classified(b, grouped, start):
+def _classified(b, grouped, start, tail=None):
     """One row per player and level, with the group memberships for that level."""
     return f"""
         SELECT *,
                attempts > 0 AND reached_next.2 > 0 AS continued,
                attempts > 0 AND observed_completions > 0 AND last_completion >= began.1
                    AS completed,
-               ifNull(higher > number, 0) AS went_higher,
+               ifNull(higher > {_high(tail, "number")}, 0) AS went_higher,
                if(reached_next.2 > 0, reached_next.3 != began.3,
                   began.4 > 0 OR latest_sid != began.3) AS returned,
                arrayCount(x -> x.1 >= began.1, starts) AS tries,
                arrayCount(x -> x >= began.1, fails) AS fail_count,
                attempts > 0 AND number > 0 AND
-                   (previous.1 != number - 1 OR previous.2 = 0 OR previous.3 > began.1)
+                   ({_high(tail, "previous.1")} != number - 1 OR previous.2 = 0
+                    OR previous.3 > began.1)
                    AS entered,
-               (previous.1 = number - 1 AND previous.4 > 0 AND previous.4 < began.2)
+               ({_high(tail, "previous.1")} = number - 1 AND previous.4 > 0
+                    AND previous.4 < began.2)
                    OR (began.2 > 1 AND first_time < {b.time(start)})
                    OR (began.8 != '' AND earlier_version)
                    OR began.5 < number AS earlier,
@@ -251,8 +267,8 @@ def _classified(b, grouped, start):
                                 arrayMin(arrayMap(x -> x.2, starts))), 1) OVER by_level
                         AS previous,
                     leadInFrame(number, 1, number) OVER by_level AS next_number,
-                    if(next_number = number + 1, leadInFrame(starts, 1) OVER by_level, [])
-                        AS next_starts
+                    if(next_number = {_high(tail, "number")} + 1,
+                       leadInFrame(starts, 1) OVER by_level, []) AS next_starts
                 FROM ({grouped})
                 WINDOW by_level AS (PARTITION BY player ORDER BY number
                                      ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
@@ -281,10 +297,25 @@ GROUPS = {
 
 
 def classified(
-    b, game_id, start, end, filters, scope, moment, *, features=False, details=False, players=None
+    b,
+    game_id,
+    start,
+    end,
+    filters,
+    scope,
+    moment,
+    *,
+    features=False,
+    details=False,
+    players=None,
+    tail=None,
 ):
     """One row per player and level. `players` limits the read to one bucket of players: every
-    window is per player, so the buckets' rows together are the whole read's rows."""
+    window is per player, so the buckets' rows together are the whole read's rows.
+
+    `tail` (level_tail.Tail) makes a row per player and *range* for the levels past its cut: a
+    range is one level spanning `number`..`tail.high(number)`, and every comparison with the next
+    or an earlier level uses the range's ends."""
     first = scope == "first_session"
     cohort = _cohort(
         b,
@@ -298,25 +329,30 @@ def classified(
         details,
         players,
     )
-    return _classified(b, _by_level(_ordered(cohort, first, features), features, details), start)
+    grouped = _by_level(_ordered(cohort, first, features), features, details, tail)
+    return _classified(b, grouped, start, tail)
 
 
-def _durations():
+def _durations(tail=None):
     # Adjacent selected starts/completions on the same level pair up. A completion consumes the
     # open start even when a new session makes it ineligible for the duration distribution.
-    return """
+    same = "a.3 = z.3 AND a.5 = z.5" if tail else "a.3 = z.3"
+    return f"""
         arrayMap(x -> x.2 - x.1, arrayFilter(
             x -> NOT x.3 AND x.4 AND x.5 AND x.2 - x.1 BETWEEN 0 AND 3600,
-            arrayMap((a, z) -> (a.2, z.2, a.4, z.4, a.3 = z.3),
+            arrayMap((a, z) -> (a.2, z.2, a.4, z.4, {same}),
                      arrayPopBack(sorted_times), arrayPopFront(sorted_times))))
     """
 
 
-def table_sql(source):
+def table_sql(source, tail=None):
     counts = ",\n               ".join(
         f"countIf(ordinary AND attempts > 0 AND ({test})) AS group_{key}"
         for key, test in GROUPS.items()
     )
+    # A player who enters a level also counts as an entrant of the level before it (the table's
+    # "entrants"). A grouped answer has no table and no previous level to credit.
+    result = "[number]" if tail else "if(entered, [number, number - 1], [number])"
     # Medians need every duration: buckets of players are merged in Python (levels._merge_counts).
     return f"""
         SELECT result_level AS level, countIf(ordinary AND notEmpty(starts)) AS observed,
@@ -332,13 +368,13 @@ def table_sql(source):
                sumIf(attempts, ordinary) AS total_attempts,
                sumIf(failures, ordinary) AS total_fails,
                sumIf(restarts, ordinary) AS total_restarts,
-               countIf(ordinary AND number = latest_level
+               countIf(ordinary AND number = {_low(tail, "latest_level")}
                          AND latest_verb IN ('started', 'restarted', 'failed')) AS quit,
                arraySort(arrayFlatten(groupArrayIf(durations, ordinary))) AS seconds
         FROM (
-            SELECT *, arrayJoin(if(entered, [number, number - 1], [number])) AS result_level,
+            SELECT *, arrayJoin({result}) AS result_level,
                    result_level = number AS ordinary, arraySort(timings) AS sorted_times,
-                   {_durations()} AS durations
+                   {_durations(tail)} AS durations
             FROM ({source})
         )
         GROUP BY result_level

@@ -1604,6 +1604,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         level: int | None = None,
         view: ch_levels.LevelView = "table",
         labels: bool = True,
+        group_tail: bool = False,
     ):
         chosen = resolve_filters(game_id, chosen)
         return on_ch(
@@ -1619,6 +1620,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             level=level,
             view=view,
             labels=labels,
+            group_tail=group_tail,
         )()
 
     @admin_api.get("/v1/games/{game_id}/insights/levels/difficulty")
@@ -1650,6 +1652,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         exclude_returners: bool = False,
         tz_offset: TimezoneOffset = 0,
         shape: Literal["rows", "columns"] = "rows",
+        group_tail: bool = False,
     ):
         chosen = resolve_filters(game_id, chosen)
         answer = on_ch(
@@ -1659,6 +1662,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             chosen,
             scope,
             exclude_returners=exclude_returners,
+            group_tail=group_tail,
         )()
         # The website reads columns (ch_levels.features_columns); tools read the rows.
         return ch_levels.features_columns(answer) if shape == "columns" else answer

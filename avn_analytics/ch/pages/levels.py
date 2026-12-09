@@ -8,7 +8,7 @@ from typing import Literal
 
 from fastapi import HTTPException
 
-from ... import journeys, session_state, stories
+from ... import journeys, level_tail, session_state, stories
 from .. import levels as event_levels
 from ..filters import IDENTIFIED, Binder, Scope, micros
 from . import exact, loose, rows
@@ -261,13 +261,35 @@ def _inputs(clickhouse, storage, game_id, scope, filters, exclude_returners):
     return clickhouse, definitions, verbs, filters
 
 
-def _counts(clickhouse, game_id, start, end, filters, scope, definitions, verbs, ranges):
+def tail_of(clickhouse, storage, game_id, start, end, filters, definitions, verbs):
+    """The level_tail.Tail the website's grouped answers use for this read (None: every level
+    keeps its row). One light pass over the selected events: the players who started each level.
+    The filters and the scope only choose the events; the plan needs no ordered history, so a
+    player counts for a level they started in the selection, as the answer's rows will."""
+    b = Binder()
+    chosen, _ = sql.scopes(b, game_id, start, end, filters)
+    moment = event_levels.moment_sql(b, definitions, verbs)
+    found = loose(clickhouse).read(
+        f"""SELECT level, uniqExact(player) FROM (
+                SELECT events.player AS player, ({moment}).1 AS verb, ({moment}).2 AS level
+                FROM {chosen.from_sql}
+                WHERE {chosen.where} AND {IDENTIFIED})
+            WHERE verb IN ('started', 'restarted') AND isNotNull(level) GROUP BY level""",
+        b.values,
+    )
+    minimum = storage.analytics_thresholds(game_id)["levels_min_players"]
+    return level_tail.plan(dict(found.result_rows), minimum)
+
+
+def _counts(clickhouse, game_id, start, end, filters, scope, definitions, verbs, ranges, tail=None):
     found = []
     for players in ranges:
         b = Binder()
         moment = event_levels.moment_sql(b, definitions, verbs)
-        source = sql.classified(b, game_id, start, end, filters, scope, moment, players=players)
-        found += rows(clickhouse, sql.table_sql(source), b.values, spill_sort=True)
+        source = sql.classified(
+            b, game_id, start, end, filters, scope, moment, players=players, tail=tail
+        )
+        found += rows(clickhouse, sql.table_sql(source, tail), b.values, spill_sort=True)
     return _merge_counts(found)
 
 
@@ -275,16 +297,20 @@ def _drop(row, available, count, total):
     return round(100 * row[count] / row[total], 1) if available and row[total] else None
 
 
-def _overview(counts, threshold):
+def _overview(counts, threshold, tail=None):
+    """The chart's rows. With a `tail`, a row past its cut is a range: `level` is its first
+    level, `to` its last, and it counts as one level (level_tail)."""
     result = {}
     for number, row in sorted(counts.items()):
         started = row["group_started"]
         if not started:
             continue
-        available = bool(counts.get(number + 1, {}).get("observed"))
+        last = tail.high(number) if tail else number
+        available = bool(counts.get(last + 1, {}).get("observed"))
         median = row["median_seconds"]
         result[number] = {
             "level": number,
+            **({"to": last} if tail and number > tail.cut else {}),
             "started": started,
             "completed": row["matched_completed"],
             "completion": round(100 * row["matched_completed"] / started, 1),
@@ -453,21 +479,37 @@ def level_progress(
     level=None,
     view: LevelView = "table",
     labels: bool = True,
+    group_tail: bool = False,
 ):
     """Level measures for a page, or the full answer for the analysis tools.
 
-    labels=False leaves out LABEL_FIELDS and skips the read behind them (the website's table)."""
+    labels=False leaves out LABEL_FIELDS and skips the read behind them (the website's table).
+    group_tail=True (the summary view only: the website's chart) counts the rarely reached levels
+    of a very long game as ranges (level_tail). Every other read, the tools' included, gets one
+    row per level."""
+    if group_tail and view != "summary":
+        raise HTTPException(400, "group_tail applies to the summary view")
     clickhouse, definitions, verbs, filters = _inputs(
         clickhouse, storage, game_id, scope, filters, exclude_returners
     )
+    tail = (
+        tail_of(clickhouse, storage, game_id, start, end, filters, definitions, verbs)
+        if group_tail
+        else None
+    )
     # Each run counts the game's whole history: the counts and the labels share one.
     ranges = player_ranges(clickhouse, game_id, end)
-    counts = _counts(clickhouse, game_id, start, end, filters, scope, definitions, verbs, ranges)
+    counts = _counts(
+        clickhouse, game_id, start, end, filters, scope, definitions, verbs, ranges, tail
+    )
     threshold = storage.analytics_thresholds(game_id)["levels_min_players"]
     if view == "summary":
         # Charts and release comparisons only use these measures. Leave the event labels and
         # player-group details in the paged view.
-        return {"levels": list(_overview(counts, threshold).values())}
+        answer = {"levels": list(_overview(counts, threshold, tail).values())}
+        if tail:
+            answer["grouped"] = tail.describe()
+        return answer
 
     numbers = sorted(number for number, row in counts.items() if row["group_started"])
     total = len(numbers)
@@ -536,18 +578,42 @@ def level_progress(
 
 
 def level_features(
-    clickhouse, storage, game_id, start, end, filters=None, scope="all", exclude_returners=False
+    clickhouse,
+    storage,
+    game_id,
+    start,
+    end,
+    filters=None,
+    scope="all",
+    exclude_returners=False,
+    group_tail=False,
 ):
-    """journeys.level_features from ClickHouse."""
+    """journeys.level_features from ClickHouse. group_tail=True (the website) counts the rarely
+    reached levels of a very long game as ranges (level_tail): a range's row has `to`, its last
+    level, and `level` is its first."""
     clickhouse, definitions, verbs, filters = _inputs(
         clickhouse, storage, game_id, scope, filters, exclude_returners
+    )
+    tail = (
+        tail_of(clickhouse, storage, game_id, start, end, filters, definitions, verbs)
+        if group_tail
+        else None
     )
     merged = {}
     for players in player_ranges(clickhouse, game_id, end):
         b = Binder()
         moment = event_levels.moment_sql(b, definitions, verbs)
         source = sql.classified(
-            b, game_id, start, end, filters, scope, moment, features=True, players=players
+            b,
+            game_id,
+            start,
+            end,
+            filters,
+            scope,
+            moment,
+            features=True,
+            players=players,
+            tail=tail,
         )
         query = clickhouse.read(sql.features_sql(source), b.values, spill_sort=True)
         for number, key, *counts, first in query.result_rows:
@@ -567,11 +633,20 @@ def level_features(
         else:
             observed.add(number)
     # An observed next start can be outside the selection.
-    transitions = {n: {"summary": {"available": n + 1 in observed}} for n in features}
+    transitions = {
+        n: {"summary": {"available": (tail.high(n) if tail else n) + 1 in observed}}
+        for n in features
+    }
     threshold = storage.analytics_thresholds(game_id)["levels_min_players"]
-    return journeys.render_features(
+    answer = journeys.render_features(
         {"features": features, "transitions": transitions}, threshold, scope
     )
+    if tail:
+        for row in answer["levels"]:
+            if row["level"] > tail.cut:
+                row["to"] = tail.high(row["level"])
+        answer["context"]["grouped"] = tail.describe()
+    return answer
 
 
 FEATURE_COLUMNS = ("level", "started", "dropped", "left_session", "drop_available", "low_sample")
@@ -590,8 +665,11 @@ def features_columns(answer):
                 things.setdefault(kind, {}).setdefault(value, []).append(
                     [index, *(counts[key] for key in THING_COLUMNS)]
                 )
+    columns = {key: [row[key] for row in rows] for key in FEATURE_COLUMNS}
+    if any("to" in row for row in rows):  # grouped: a range's last level (null on a level's row)
+        columns["to"] = [row.get("to") for row in rows]
     return {
-        "columns": {key: [row[key] for row in rows] for key in FEATURE_COLUMNS},
+        "columns": columns,
         "things": things,
         "kinds": answer["kinds"],
         "context": answer["context"],
