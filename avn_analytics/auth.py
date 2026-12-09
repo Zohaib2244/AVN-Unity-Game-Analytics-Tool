@@ -124,10 +124,24 @@ def client_ip(request: Request):
     """The caller's address. X-Forwarded-For (set by our reverse proxy) is only believed when
     the connection itself comes from a private address, i.e. from that proxy."""
     peer = request.client.host if request.client else ""
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded and is_private(peer):
-        return forwarded.split(",")[-1].strip()
+    if is_private(peer):
+        # Behind Cloudflare and our proxy the last X-Forwarded-For entry is the proxy's own
+        # neighbour, not the visitor: Cloudflare names the visitor in CF-Connecting-IP.
+        visitor = request.headers.get("cf-connecting-ip", "").strip()
+        if visitor and _is_address(visitor):
+            return visitor
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            return forwarded.split(",")[-1].strip()
     return peer
+
+
+def _is_address(text):
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
 
 
 # Addresses that mean "inside the house": loopback, home/office networks, link-local and Tailscale.

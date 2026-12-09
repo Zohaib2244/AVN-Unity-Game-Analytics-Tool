@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import (
     AwareDatetime,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     PrivateAttr,
@@ -97,13 +98,19 @@ class BatchContext(EventContext):
 
     standard: Context | None = None  # the events standard the batch follows, e.g. "avn-events"
     standard_version: int | None = None  # that standard's version; absent on older SDKs and games
+    # What sent the batch: the SDK's and the editor plugin's versions. Kept (latest per game) in
+    # game_sdk, never on events.
+    sdk_version: str | None = None
+    plugin_version: str | None = None
 
-    @field_validator("standard", "standard_version", mode="before")
+    @field_validator("standard", "standard_version", "sdk_version", "plugin_version", mode="before")
     @classmethod
     def metadata_never_rejects(cls, value, info):
-        """These two only describe the batch, so a malformed one is dropped rather than a 400."""
+        """These only describe the batch, so a malformed one is dropped rather than a 400."""
         if info.field_name == "standard":
             ok = isinstance(value, str) and 1 <= len(value) <= 128
+        elif info.field_name in ("sdk_version", "plugin_version"):
+            ok = isinstance(value, str) and 1 <= len(value) <= 64
         else:
             ok = type(value) is int and 0 <= value < 2**31
         return value if ok else None
@@ -133,6 +140,9 @@ class Event(EventBase):
         return self
 
 
+BATCH_ONLY = {"sdk_version", "plugin_version"}  # describe the batch; never copied onto events
+
+
 class Batch(StrictModel):
     context: BatchContext | None = None
     events: list[EventIn] = Field(min_length=1, max_length=500)
@@ -140,7 +150,9 @@ class Batch(StrictModel):
 
     @model_validator(mode="after")
     def resolve_context(self):
-        shared = self.context.model_dump(exclude_none=True) if self.context else {}
+        shared = (
+            self.context.model_dump(exclude_none=True, exclude=BATCH_ONLY) if self.context else {}
+        )
         resolved = []
         for index, event in enumerate(self.events):
             try:
@@ -183,6 +195,71 @@ class GameUpdate(StrictModel):
     ) = None
     notes: Annotated[str, Field(max_length=2000)] | None = None
     archived: bool | None = None
+
+
+# Bundle IDs by store: Android package names and iOS bundle identifiers (connect, docs/connect.md).
+ANDROID_BUNDLE_PATTERN = r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$"
+IOS_BUNDLE_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9\-]*(\.[A-Za-z0-9][A-Za-z0-9\-]*)+$"
+BUNDLE_PATTERNS = {"android": ANDROID_BUNDLE_PATTERN, "ios": IOS_BUNDLE_PATTERN}
+AndroidBundle = Annotated[str, Field(min_length=3, max_length=255, pattern=ANDROID_BUNDLE_PATTERN)]
+IosBundle = Annotated[str, Field(min_length=3, max_length=255, pattern=IOS_BUNDLE_PATTERN)]
+
+
+def _plain_text(value):
+    """Text from a person's machine: trimmed, no control characters."""
+    if isinstance(value, str):
+        return "".join(ch for ch in value if ch.isprintable()).strip()
+    return value
+
+
+PlainText = Annotated[str, BeforeValidator(_plain_text)]
+
+
+class ConnectPerson(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    name: Annotated[PlainText, Field(min_length=1, max_length=120)]
+    email: Annotated[PlainText, Field(max_length=254, pattern=r"^[^@\s]+@[^@\s]+$")] | None = None
+    machine: Annotated[PlainText, Field(max_length=120)] = ""
+
+
+class ConnectBody(BaseModel):
+    """`POST /v1/connect` from the Unity editor plugin. Unknown fields are ignored so a newer
+    plugin works against an older server."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    requested_by: ConnectPerson
+    product_name: Annotated[PlainText, Field(min_length=1, max_length=128)]
+    # A name per store when they differ; `product_name` is used for the rest.
+    product_names: dict[Literal["android", "ios"], Annotated[PlainText, Field(max_length=128)]] = (
+        Field(default_factory=dict)
+    )
+    company_name: Annotated[PlainText, Field(max_length=128)] = ""
+    android_bundle_id: AndroidBundle | None = None
+    ios_bundle_id: IosBundle | None = None
+    app_version: Annotated[PlainText, Field(max_length=64)] = ""
+    unity_version: Annotated[PlainText, Field(max_length=64)] = ""
+    plugin_version: Annotated[PlainText, Field(max_length=64)] = ""
+    sdk_version: Annotated[PlainText, Field(max_length=64)] = ""
+    icon: str | None = None  # a PNG, base64; checked by hand so a bad icon never blocks a connect
+
+    @model_validator(mode="after")
+    def need_a_bundle_id(self):
+        if not self.android_bundle_id and not self.ios_bundle_id:
+            raise ValueError("Give an android_bundle_id, an ios_bundle_id or both")
+        return self
+
+
+class ConnectEdit(StrictModel):
+    name: Annotated[PlainText, Field(min_length=1, max_length=128)] | None = None
+    android_bundle_id: AndroidBundle | None = None
+    ios_bundle_id: IosBundle | None = None
+    workspace_id: UUID | None = None
+
+
+class ConnectDecision(StrictModel):
+    workspace_id: UUID | None = None  # approve into this workspace instead of the request's
 
 
 class KeyCreate(StrictModel):

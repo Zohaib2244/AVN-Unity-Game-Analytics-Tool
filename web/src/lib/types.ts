@@ -30,6 +30,8 @@ export type Me = {
   email: string;
   name: string;
   source: 'local' | 'lan' | string;
+  /** Connect requests waiting for a decision; only sent to admins. */
+  pending_requests?: number;
 };
 
 export type AnalyticsThresholds = { levels_min_players: number; funnels_min_players: number; retention_min_users: number };
@@ -49,6 +51,10 @@ export type Overview = {
 };
 
 export type GameDetail = Game & {
+  /** What the game's batches last said sent them (the SDK and the editor plugin). */
+  sdk_version?: string | null;
+  plugin_version?: string | null;
+  sdk_seen_at?: string | null;
   event_names: number | null;
   keys_active: number;
   keys_total: number;
@@ -518,3 +524,27 @@ export type PerformanceReport =
   | { available: true; summary: string; min_sample: number; everyone: { players: number; launches: number; exit_total: number; exit_bad: number; ad_total: number; ad_bad: number }; findings: PerformanceFinding[]; dimensions: Record<PerformanceDimension, PerformanceBlock> }
   | { available: false; note: string };
 
+
+/* ─── Connect requests: games the Unity plugin asked for (admin) ─── */
+export type ConnectPlatform = { platform: string; game_id: string; bundle_id: string; name: string; approval: string; events: number };
+export type ConnectRequest = {
+  id: string;
+  status: 'pending' | 'approved' | 'denied';
+  /** A new game the plugin made, or the plugin asking for a key to a game an admin made. */
+  kind: 'game' | 'key';
+  created_at: string;
+  decided_at: string | null;
+  decided_by: string;
+  decided_via: string;
+  name: string;
+  company_name: string;
+  requester: { name: string; email: string; machine: string; from: string };
+  versions: { app: string; unity: string; plugin: string; sdk: string };
+  workspace_id: string | null;
+  workspace: string | null;
+  platforms: ConnectPlatform[];
+  events: number;
+  icon_version: string | null;
+};
+export type ConnectToken = { active: boolean; prefix: string | null; created_at: string | null; created_by: string | null; earlier: number };
+export type ConnectState = { token: ConnectToken; endpoint: string | null; push: { ntfy: boolean; actions: boolean; open_link: boolean }; requests: ConnectRequest[] };

@@ -13,7 +13,7 @@ const later = (load: () => Promise<Record<string, unknown>>, name: string) => {
 export type WorkspacePage = {
   /** The `panel` value when the page opens over a game page. */
   id: string;
-  path: '/team' | '/agent-access' | '/status' | '/usage' | '/settings' | '/workspaces';
+  path: '/team' | '/requests' | '/agent-access' | '/status' | '/usage' | '/settings' | '/workspaces';
   label: string;
   icon: IconName;
   /** Only for people who manage the team (the admin). */
@@ -26,6 +26,7 @@ export const NewGamePage = later(() => import('@/pages/NewGame'), 'NewGamePage')
 /** In the order the workspace sidebar lists them. */
 export const WORKSPACE_PAGES: WorkspacePage[] = [
   { id: 'team', path: '/team', label: 'Team', icon: 'team', admin: true, Page: later(() => import('@/pages/Team'), 'TeamPage') },
+  { id: 'requests', path: '/requests', label: 'Requests', icon: 'bell', admin: true, Page: later(() => import('@/pages/Requests'), 'RequestsPage') },
   { id: 'agent-access', path: '/agent-access', label: 'Agent access', icon: 'key', admin: true, Page: later(() => import('@/pages/AgentAccess'), 'AgentAccessPage') },
   { id: 'status', path: '/status', label: 'Server status', icon: 'pulse', admin: false, Page: later(() => import('@/pages/Status'), 'StatusPage') },
   { id: 'usage', path: '/usage', label: 'Usage', icon: 'checklist', admin: true, Page: later(() => import('@/pages/Usage'), 'UsagePage') },

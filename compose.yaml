@@ -74,6 +74,17 @@ services:
       <<: *clickhouse-env
       AVN_DATA_DIR: /data
       AVN_REQUESTS_PER_MINUTE: ${AVN_REQUESTS_PER_MINUTE:-120}
+      # Connect to AVN Analytics (README, Connect from the Unity editor). The ingest app answers
+      # the editor plugin and the alert's Approve/Deny links; the admin app decides in the website.
+      AVN_PUBLIC_INGEST_URL: ${AVN_PUBLIC_INGEST_URL:-}
+      AVN_CONNECT_WORKSPACE: ${AVN_CONNECT_WORKSPACE:-}
+      AVN_CONNECT_NTFY_URL: ${AVN_CONNECT_NTFY_URL:-}
+      AVN_CONNECT_NTFY_TOKEN_FILE: ${AVN_CONNECT_NTFY_TOKEN_FILE:-}
+      AVN_CONNECT_ADMIN_URL: ${AVN_CONNECT_ADMIN_URL:-}
+      AVN_CONNECT_RATE_PER_MINUTE: ${AVN_CONNECT_RATE_PER_MINUTE:-30}
+      AVN_CONNECT_IP_RATE_PER_MINUTE: ${AVN_CONNECT_IP_RATE_PER_MINUTE:-20}
+      AVN_CONNECT_MAX_PENDING: ${AVN_CONNECT_MAX_PENDING:-20}
+      AVN_CONNECT_ACTION_DAYS: ${AVN_CONNECT_ACTION_DAYS:-7}
     ports:
       - "${AVN_BIND_HOST:-127.0.0.1}:${AVN_INGEST_PORT:-8100}:8000"
     healthcheck:
@@ -100,6 +111,9 @@ services:
       AVN_READ_CACHE_BYTES: ${AVN_READ_CACHE_BYTES:-33554432}
       AVN_LEVEL_PLAN_SECONDS: ${AVN_LEVEL_PLAN_SECONDS:-1800}
       AVN_PUBLIC_INGEST_URL: ${AVN_PUBLIC_INGEST_URL:-}
+      AVN_CONNECT_WORKSPACE: ${AVN_CONNECT_WORKSPACE:-}
+      AVN_CONNECT_NTFY_URL: ${AVN_CONNECT_NTFY_URL:-}
+      AVN_CONNECT_ADMIN_URL: ${AVN_CONNECT_ADMIN_URL:-}
       # Campaign cost for the Acquisition page (see README, Ads and Acquisition).
       AVN_COST_API_URL: ${AVN_COST_API_URL:-}
       # The read-only MCP server for outside agents (see README, Read-only MCP server).

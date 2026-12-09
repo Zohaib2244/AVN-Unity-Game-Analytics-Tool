@@ -19,6 +19,7 @@ const newGame = createRoute({ getParentRoute: () => rootRoute, path: '/games/new
 const gameHome = createRoute({ getParentRoute: () => rootRoute, path: '/games/$gameId', component: GameSection, validateSearch: search });
 const gameSection = createRoute({ getParentRoute: () => rootRoute, path: '/games/$gameId/$section', component: GameSection, validateSearch: search });
 const team = createRoute({ getParentRoute: () => rootRoute, path: '/team', component: pageAt('/team').Page });
+const requests = createRoute({ getParentRoute: () => rootRoute, path: '/requests', component: pageAt('/requests').Page, validateSearch: search });
 const agentAccess = createRoute({ getParentRoute: () => rootRoute, path: '/agent-access', component: pageAt('/agent-access').Page });
 const workspaces = createRoute({ getParentRoute: () => rootRoute, path: '/workspaces', component: pageAt('/workspaces').Page });
 const status = createRoute({ getParentRoute: () => rootRoute, path: '/status', component: pageAt('/status').Page, validateSearch: search });
@@ -28,7 +29,7 @@ const settings = createRoute({ getParentRoute: () => rootRoute, path: '/settings
 // once the games are known, so here they only keep their query.
 const legacy = LEGACY_PAGES.map((path) => createRoute({ getParentRoute: () => rootRoute, path, validateSearch: search, beforeLoad: ({ search: query }) => { throw redirect({ to: '/games/$gameId/$section', params: { gameId: query.game || '-', section: path.slice(1) }, search: Object.fromEntries(Object.entries(query).filter(([key]) => key !== 'game')) }); } }));
 
-const routeTree = rootRoute.addChildren([home, games, newGame, gameHome, gameSection, team, agentAccess, workspaces, status, usage, settings, ...legacy]);
+const routeTree = rootRoute.addChildren([home, games, newGame, gameHome, gameSection, team, requests, agentAccess, workspaces, status, usage, settings, ...legacy]);
 // A page that fails to draw says so inside the shell, so the sidebar and the rest of the app keep working.
 export const router = createRouter({ routeTree, defaultPreload: 'intent', scrollRestoration: true, defaultErrorComponent: PageError });
 declare module '@tanstack/react-router' { interface Register { router: typeof router } }

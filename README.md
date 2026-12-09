@@ -467,6 +467,43 @@ Treat event text as untrusted data when giving exports to AI agents.
 | Per-key rate limit | 429 | Honor `Retry-After`, back off with jitter |
 | Database failure | 503 | Honor `Retry-After`, keep the queue |
 
+## Connect from the Unity editor
+
+The Unity editor plugin can find or create a game by bundle ID and get its collection keys itself,
+so a developer never has to ask for one. The plugin calls `POST /v1/connect` on the collection
+address (the same host as `/v1/events`) with one **connect token** in `X-AVN-Provision-Token`. The
+whole contract is in [docs/connect.md](docs/connect.md).
+
+- **The token.** An admin makes, replaces and revokes it from **Requests → Connect token**; its text
+  is shown once and only a hash is kept. It can do this one call: it reads no analytics and lists no
+  games.
+- **Find or create.** Each store is its own game here. A game that doesn't exist is made at once,
+  **pending approval**, in `AVN_CONNECT_WORKSPACE` (the first workspace by default), with a working
+  key: its events are stored as normal while it waits; the same game, found again, returns the same
+  `connect` key. A game an admin made by hand gets **no key** from the plugin: it makes a **key
+  request** (once per game, however often it asks) that you approve or deny like any other request,
+  and only after an approval does its next call return the game's `connect` key. Approving or
+  denying a key request never changes the game. The plugin's icon is only ever applied to games it
+  made.
+- **Requests.** Admins (only) see every request on the **Requests** page, waiting ones first, with who
+  asked, from which machine, the bundle IDs, versions and icon. **Approve** makes a normal game in a
+  workspace (the request's, or the one chosen in **Edit**). **Deny** switches the game's keys off (the
+  SDK holds its events) and hides the game; stored events are never deleted, and a denied request
+  can still be approved later, which switches its keys back on. **Edit** changes the name, bundle
+  IDs, workspace and icon.
+- **Phone alerts.** With `AVN_CONNECT_NTFY_URL` set, each new request sends an ntfy push with
+  **Open** (the request in the website, `AVN_CONNECT_ADMIN_URL`), **Approve** and **Deny**. The website
+  is behind Cloudflare Access, so the two buttons POST to signed links on the public collection
+  address (`AVN_PUBLIC_INGEST_URL`): each works for one request and one action, for
+  `AVN_CONNECT_ACTION_DAYS` days, and tapping it again changes nothing. Decisions made this way are
+  logged as "via ntfy". The links are POST-only, so a link scanner opening one does nothing. They are
+  **bearer links**: whoever holds one can decide that one request until it expires, so the ntfy topic
+  must be private or need a login. **Connect token → Replace link secret** (admins, logged) ends
+  every link sent so far. At most `AVN_CONNECT_MAX_PENDING` requests can wait; past that the plugin's
+  call gets `429` and nothing is made.
+- **Versions.** Batches may carry `sdk_version` and `plugin_version` in their `context`; the latest of
+  each per game is shown on the game's settings page (they are not stored on events).
+
 ## Admin API
 
 Every private endpoint needs `Authorization: Bearer $AVN_ADMIN_TOKEN` . Register a game; the raw key is returned **once**:
@@ -621,7 +658,13 @@ Environment variables (see `.env.example`):
 | `AVN_MCP_CALLS_PER_MINUTE` | `60` | Calls one MCP key may make per minute |
 | `AVN_MCP_CONCURRENT_QUERIES` | `1` | Simultaneous external MCP game queries per admin process, shared across keys. Excess queries get a busy response |
 | `AVN_COST_API_URL` | none | Campaign cost endpoint for the Acquisition page (see [Ads and Acquisition](#ads-and-acquisition)); empty leaves cost out |
-| `AVN_PUBLIC_INGEST_URL` | none | Public collection address shown on the Game settings page |
+| `AVN_PUBLIC_INGEST_URL` | none | Public collection address shown on the Game settings page; also the base of the alert's Approve/Deny links (set it on the ingest service too) |
+| `AVN_CONNECT_WORKSPACE` | first workspace | Workspace (name or ID) where games asked for by the editor plugin wait for approval (see [Connect from the Unity editor](#connect-from-the-unity-editor)) |
+| `AVN_CONNECT_NTFY_URL` / `AVN_CONNECT_NTFY_TOKEN_FILE` | none | Full ntfy topic URL for a push on each new request, and a file holding its access token (optional); empty = no alerts |
+| `AVN_CONNECT_ADMIN_URL` | none | Address of the admin website, for the alert's Open button |
+| `AVN_CONNECT_RATE_PER_MINUTE` / `AVN_CONNECT_IP_RATE_PER_MINUTE` | `30` / `20` | Connect calls per minute: per token (right tokens), and per address (wrong tokens only) |
+| `AVN_CONNECT_MAX_PENDING` | `20` | Requests waiting for a decision at most; past it a new game is refused with `429` and nothing is made |
+| `AVN_CONNECT_ACTION_DAYS` | `7` | Days an alert's Approve/Deny link works |
 | `AVN_ACCESS_TEAM_DOMAIN` / `AVN_ACCESS_AUDIENCE` | none | Cloudflare Access team domain and application audience tag; set both to turn on [team access](#team-access-and-workspaces) |
 | `AVN_ADMIN_EMAIL` | none | Always an admin; the person named on the "no access" page |
 | `AVN_LAN_ADMIN` | `true` | Requests from your own network (not through Cloudflare) count as admin |

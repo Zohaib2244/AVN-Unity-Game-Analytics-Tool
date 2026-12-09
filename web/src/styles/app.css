@@ -1669,3 +1669,34 @@ body:has(.col-edit-pop, .players-columns-pop) .toasts { max-height: var(--column
 
 /* A range of grouped levels ("10,000–10,999") stays on one line so its row is as tall as a level's. */
 .level-range { white-space: nowrap; }
+
+/* Requests (admin): games the editor plugin asked for */
+.requests-table td { vertical-align: top; }
+.requests-table td p { margin: 2px 0 0; }
+.requests-table td p:first-child { margin-top: 0; }
+.requests-table th:nth-child(1), .requests-table td:nth-child(1) { min-width: 200px; }
+.requests-table th:nth-child(2), .requests-table td:nth-child(2) { min-width: 230px; }
+.requests-table th:nth-child(3), .requests-table td:nth-child(3) { min-width: 170px; }
+.requests-table th:nth-child(4), .requests-table td:nth-child(4) { min-width: 150px; }
+.requests-table code { overflow-wrap: anywhere; }
+.request-game { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.request-game > div { min-width: 0; }
+.request-game .game-avatar { flex: none; }
+.request-game strong { display: block; overflow-wrap: anywhere; }
+.request-when { white-space: nowrap; }
+.request-actions { white-space: nowrap; text-align: left; }
+.request-actions .table-action + .table-action { margin-left: 6px; }
+.requests-table tr.is-marked td { background: var(--accent-soft); }
+.token-facts > div { grid-template-columns: 110px minmax(0, 1fr); padding-inline: 0; }
+@media (max-width: 1000px) {
+  .requests-table table, .requests-table tbody { display: block; }
+  .requests-table thead { display: none; }
+  .requests-table tr { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; padding: 12px 14px; border-top: 1px solid var(--line); }
+  .requests-table tr:first-child { border-top: 0; }
+  .requests-table td { display: block; padding: 0; border: 0; min-width: 0 !important; }
+  .requests-table td:nth-child(1), .requests-table td:nth-child(2), .requests-table td:last-child { grid-column: 1 / -1; }
+  .requests-table td[data-label]:not(:first-child)::before { content: attr(data-label); display: block; color: var(--muted); font-size: var(--fs-sm); margin-bottom: 2px; }
+  .request-actions { white-space: normal; text-align: left; display: flex; gap: 8px; flex-wrap: wrap; }
+  .request-actions .table-action { margin: 0; }
+}
+@media (max-width: 700px) { .request-actions .table-action { min-height: 44px; } }

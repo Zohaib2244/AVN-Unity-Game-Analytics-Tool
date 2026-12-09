@@ -14,7 +14,7 @@ import { FormError, useSubmit, type Values } from '@/components/forms';
 import { Ico } from '@/components/icons';
 
 const ACTION_LABELS: Record<string, string> = {
-  'game.register': 'Registered a game', 'game.update': 'Edited a game', 'game.delete': 'Deleted a game',
+  'game.register': 'Registered a game', 'connect.request': 'A plugin asked for a new game', 'connect.key': 'A plugin asked for a game’s key', 'connect.key_request': 'A plugin asked for a key to an existing game', 'connect.key_approve': 'Approved a key request', 'connect.key_deny': 'Denied a key request', 'connect.approve': 'Approved a game request', 'connect.deny': 'Denied a game request', 'connect.edit': 'Edited a game request', 'connect.token_create': 'Made the connect token', 'connect.token_rotate': 'Replaced the connect token', 'connect.token_revoke': 'Revoked the connect token', 'connect.secret_rotate': 'Replaced the Approve and Deny link secret', 'game.update': 'Edited a game', 'game.delete': 'Deleted a game',
   'icon.set': 'Changed a game icon', 'icon.clear': 'Removed a game icon',
   'mcp.key_create': 'Created an agent key', 'mcp.key_update': 'Changed an agent key', 'mcp.key_regenerate': 'Made a new agent key text', 'mcp.key_delete': 'Deleted an agent key',
   'key.create': 'Created an API key', 'key.delete': 'Deleted an API key',
