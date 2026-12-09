@@ -20,6 +20,9 @@ AUTH_CACHE_SIZE = 10_000
 THRESHOLDS = {"retention_min_users": 100, "levels_min_players": 30, "funnels_min_players": 30}
 
 
+APPROVAL_CHECK_SECONDS = 1.0  # how often a process looks for another process's key changes
+
+
 def _public(row):
     """The game as pages and exports see it. `approval` is shown only while it is not the normal
     'approved': ordinary games keep their old shape, and a row written back from here still
@@ -35,7 +38,11 @@ class GameRecords:
         self.records = records
         self._window = -1
         self._requests = {}
-        self._authorized = {}  # key digest -> (expires, records generation, key id, game id)
+        # key digest -> (expires, records generation, shared generation, key id, game id)
+        self._authorized = {}
+        # The shared approval generation (see _shared_generation): value, and when it was read.
+        self._shared = ""
+        self._shared_read = -APPROVAL_CHECK_SECONDS
 
     def list_games(self, workspace_id=None, *, hidden=False):
         """The games people work with. Games still waiting for approval (or denied) are left out
@@ -60,9 +67,35 @@ class GameRecords:
         return _public(game)
 
     def _check_identity(self, game, game_id=None):
+        """One game per platform and bundle ID, compared without regard to case (a plugin may
+        send the same ID in another case). A match that is still a connect request (waiting or
+        denied) says so, because the Games list does not show it."""
+        wanted = game["bundle_id"].lower()
         rows = self.records.rows("games", platform=game["platform"])
-        if any(row["bundle_id"] == game["bundle_id"] and row["id"] != game_id for row in rows):
-            raise HTTPException(409, "Bundle ID and platform already registered")
+        match = next(
+            (row for row in rows if row["bundle_id"].lower() == wanted and row["id"] != game_id),
+            None,
+        )
+        if match is None:
+            return
+        if match["approval"] != "approved":
+            request = next(
+                (
+                    row
+                    for row in self.records.rows("connect_requests")
+                    if str(match["id"]) in (str(row["android_game_id"]), str(row["ios_game_id"]))
+                ),
+                None,
+            )
+            state = "waiting for approval" if match["approval"] == "pending" else "denied"
+            who = f" from {request['requester_name']}" if request else ""
+            ident = f" (request {request['id']})" if request else ""
+            raise HTTPException(
+                409,
+                f"This bundle ID and platform belong to a connect request{who} that is {state}"
+                f"{ident}. Open it on the Requests page and approve, edit or deny it first.",
+            )
+        raise HTTPException(409, "Bundle ID and platform already registered")
 
     def register_game(self, game, workspace_id, *, approval="approved", key_label="initial"):
         row = {
@@ -81,12 +114,17 @@ class GameRecords:
             self.records.write("games", [row])
         return {**row, "key": key}
 
-    def modify_game(self, game_id, **changes):
+    def modify_game(self, game_id, *, expect=None, **changes):
+        """Change fields of a game. A game's record is written whole, so `expect` names the
+        values the caller relied on (e.g. its approval): if another process changed them in the
+        meantime nothing is written (409) instead of undoing that change."""
         with registry_lock:
             # The whole record, approval included: a write without it would approve the game.
             row = self.find_game(game_id)
             if row is None:
                 raise HTTPException(404, "Game not found")
+            if expect and any(row[name] != value for name, value in expect.items()):
+                raise HTTPException(409, "The game was changed at the same time; nothing was saved")
             if "archived" in changes:
                 archived = changes.pop("archived")
                 changes["archived_at"] = (row["archived_at"] or timestamp()) if archived else None
@@ -94,6 +132,8 @@ class GameRecords:
             if "bundle_id" in changes:
                 self._check_identity(updated, game_id)
             self.records.write("games", [updated])
+            if "approval" in changes:
+                self.bump_approval()
 
     def thresholds(self, game_id):
         game = self.get_game(game_id)
@@ -116,6 +156,7 @@ class GameRecords:
             for game in current:
                 self._archive_events(game["id"])
             self.records.write("games", current, deleted=True)
+            self.bump_approval()
             self.storage.move_game_files(games)
 
     def _archive_events(self, game_id):
@@ -189,6 +230,13 @@ class GameRecords:
             key = self._new_key(game_id, "connect")
             return {"id": key["id"], "api_key": key["api_key"], "created": True}
 
+    def active_key_ids(self, game_id):
+        return [
+            row["id"]
+            for row in self.records.rows("api_keys", game_id=game_id)
+            if row["revoked_at"] is None
+        ]
+
     def revoke_keys(self, game_id):
         """Switch off every working key of a game; the IDs that were on."""
         with registry_lock:
@@ -198,6 +246,7 @@ class GameRecords:
                 if row["revoked_at"] is None
             ]
             self.records.write("api_keys", [{**row, "revoked_at": timestamp()} for row in rows])
+            self.bump_approval()
             return [row["id"] for row in rows]
 
     def restore_keys(self, game_id, key_ids):
@@ -208,6 +257,7 @@ class GameRecords:
                 if row["id"] in key_ids and row["revoked_at"] is not None
             ]
             self.records.write("api_keys", [{**row, "revoked_at": None} for row in rows])
+            self.bump_approval()
 
     def delete_key(self, game_id, key_id):
         with registry_lock:
@@ -215,6 +265,7 @@ class GameRecords:
             if row is None:
                 raise HTTPException(404, "Key not found")
             self.records.write("api_keys", [row], deleted=True)
+            self.bump_approval()
 
     def authorize_ingest(self, raw_key):
         if not raw_key or len(raw_key) > 128:
@@ -237,14 +288,34 @@ class GameRecords:
             self._requests[key_id] = count + 1
         return game_id
 
+    def bump_approval(self):
+        """Tell the other processes that a game's approval or a key was switched on or off. The
+        ingest app checks this one small value at most once a second (_shared_generation), so a
+        decision made in the admin app stops (or starts) a key there within about a second
+        instead of when its cached answer expires."""
+        value = uuid4().hex
+        self.records.write("connect_state", [{"name": "approval_generation", "value": value}])
+        self._shared, self._shared_read = value, time.monotonic()
+
+    def _shared_generation(self):
+        now = time.monotonic()
+        if now - self._shared_read >= APPROVAL_CHECK_SECONDS:
+            self._shared_read = now  # a failed read is tried again in a second
+            row = self.records.one("connect_state", name="approval_generation")
+            self._shared = row["value"] if row else ""
+        return self._shared
+
     def _authorized_key(self, digest):
-        """(key id, game id) for a valid key; recent answers come from memory (AUTH_CACHE_SECONDS).
-        Refusals are never kept, so a key that starts working is accepted at once."""
+        """(key id, game id) for a valid key; recent answers come from memory (AUTH_CACHE_SECONDS)
+        unless a key or approval changed anywhere (this process's writes, or the shared
+        generation another process bumped). Refusals are never kept, so a key that starts working
+        is accepted at once."""
         now = time.monotonic()
         generation = self.records.generation
+        shared = self._shared_generation()
         cached = self._authorized.get(digest)
-        if cached and cached[0] > now and cached[1] == generation:
-            return cached[2], cached[3]
+        if cached and cached[0] > now and cached[1] == generation and cached[2] == shared:
+            return cached[3], cached[4]
         key = self.records.one("api_keys", key_hash=digest)
         if key is None or key["revoked_at"] is not None:
             raise HTTPException(401, "Invalid API key")
@@ -261,6 +332,7 @@ class GameRecords:
             self._authorized[digest] = (
                 now + AUTH_CACHE_SECONDS,
                 generation,
+                shared,
                 key["id"],
                 key["game_id"],
             )

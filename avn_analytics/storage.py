@@ -150,8 +150,10 @@ class Storage:
     def icon_path(self, game_id):
         return self.root / "icons" / f"{game_id}.png"
 
-    def set_icon(self, game_id, data: bytes):
-        """Stores a game's icon. The dashboard sends a square PNG; anything else is refused."""
+    def set_icon(self, game_id, data: bytes, *, expect=None):
+        """Stores a game's icon. The dashboard sends a square PNG; anything else is refused.
+        `expect` (values of the game's record, e.g. its approval) makes the write give up with a
+        409 if another process changed the game meanwhile, instead of writing the old state back."""
         self.get_game(game_id)
         if len(data) > MAX_ICON_BYTES:
             raise HTTPException(413, "Icon too large; use an image under 512 KB")
@@ -165,7 +167,7 @@ class Storage:
         temporary.write_bytes(data)
         temporary.replace(path)
         stamp = timestamp()
-        self.game_records.modify_game(game_id, icon_updated_at=stamp)
+        self.game_records.modify_game(game_id, expect=expect, icon_updated_at=stamp)
         return {"icon_updated_at": stamp}
 
     def clear_icon(self, game_id):

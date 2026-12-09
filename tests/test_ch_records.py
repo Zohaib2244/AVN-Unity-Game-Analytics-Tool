@@ -447,9 +447,11 @@ def test_a_key_deleted_in_the_same_process_is_refused_at_once(records_storage):
     assert error.value.status_code == 401
 
 
-def test_a_key_deleted_by_another_process_is_refused_after_the_cache_window(
+def test_a_key_deleted_by_another_process_is_refused_at_the_next_shared_check(
     records_storage, clickhouse, monkeypatch
 ):
+    """The 30 s cache is kept, but another process's key change (it bumps the shared approval
+    generation) is noticed by the next check, at most `APPROVAL_CHECK_SECONDS` later."""
     from avn_analytics.ch import game_records
 
     now = [1000.0]
@@ -457,13 +459,15 @@ def test_a_key_deleted_by_another_process_is_refused_after_the_cache_window(
     game = records_storage.register_game(game_create())
     raw_key = game["key"]["api_key"]
     records_storage.authorize_ingest(raw_key)
+    now[0] += 0.1
+    records_storage.authorize_ingest(raw_key)  # cached; the shared value was read just now
 
     admin = Storage(records_storage.settings, clickhouse=clickhouse)  # the admin app's process
     admin.delete_key(game["id"], game["key"]["id"])
 
-    now[0] += game_records.AUTH_CACHE_SECONDS - 1
+    now[0] += game_records.APPROVAL_CHECK_SECONDS / 2  # not looked at again yet
     assert records_storage.authorize_ingest(raw_key) == game["id"]
-    now[0] += 2
+    now[0] += game_records.APPROVAL_CHECK_SECONDS
     with pytest.raises(HTTPException) as error:
         records_storage.authorize_ingest(raw_key)
     assert error.value.status_code == 401
