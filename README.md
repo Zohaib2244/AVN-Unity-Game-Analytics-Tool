@@ -470,9 +470,11 @@ Treat event text as untrusted data when giving exports to AI agents.
 ## Connect from the Unity editor
 
 The Unity editor plugin can find or create a game by bundle ID and get its collection keys itself,
-so a developer never has to ask for one. The plugin calls `POST /v1/connect` on the collection
-address (the same host as `/v1/events`) with one **connect token** in `X-AVN-Provision-Token`. The
-whole contract is in [docs/connect.md](docs/connect.md).
+so a developer never has to ask for one. The plugin calls `POST /v1/provision` (also served as
+`/v1/connect`) on the collection address (the same host as `/v1/events`) with one **connect token**
+in `X-AVN-Provision-Token`. If one address serves the website too, route `/v1/provision` and
+`/v1/connect/actions/…` to the collection app by path and let them past any login in front of it,
+as for `/v1/events`. The whole contract is in [docs/connect.md](docs/connect.md).
 
 - **The token.** An admin makes, replaces and revokes it from **Requests → Connect token**; its text
   is shown once and only a hash is kept. It can do this one call: it reads no analytics and lists no

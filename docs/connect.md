@@ -1,6 +1,6 @@
 # Connect API (for the Unity editor plugin)
 
-`POST /v1/connect` finds or creates the game for an app's bundle ID and returns its collection key,
+`POST /v1/provision` (also `/v1/connect`) finds or creates the game for an app's bundle ID and returns its collection key,
 so a developer never has to ask the owner for one. It is on the **collection** app (the same host as
 `POST /v1/events`), not the admin site.
 
@@ -18,10 +18,17 @@ Contents: [Request](#request) · [Response](#response) · [Statuses](#statuses-a
 ## Request
 
 ```
-POST {collection address}/v1/connect
+POST {collection address}/v1/provision
 X-AVN-Provision-Token: avnp_…
 Content-Type: application/json
 ```
+
+`/v1/provision` and `/v1/connect` are the same call; plugins use `/v1/provision`. The admin
+website uses `GET /v1/connect` for its Requests page, so when one address serves both apps, a
+proxy that routes by path can send `/v1/provision` (and `/v1/connect/actions/…`, below) to the
+collection app, beside `/v1/events`, and leave `/v1/connect` to the website. Both need to be
+reachable without the proxy's own login, like `/v1/events`: the token and the signed links are
+their protection.
 
 The token is the one global connect token an admin makes on the website (**Requests → Connect
 token**). It does only this call: it can't read analytics or list games. A missing, wrong, replaced or

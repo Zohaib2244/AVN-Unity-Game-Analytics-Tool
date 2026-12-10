@@ -189,6 +189,23 @@ def test_token_auth(stack):
     assert {"connect.token_create", "connect.token_rotate", "connect.token_revoke"} <= set(names)
 
 
+def test_provision_path_is_the_same_call(stack):
+    # /v1/provision is /v1/connect under a path the admin website never uses.
+    token = stack.new_token()
+    assert stack.ingest.post("/v1/provision", json=body()).status_code == 401
+    first = stack.ingest.post(
+        "/v1/provision", json=body(), headers={"X-AVN-Provision-Token": token}
+    )
+    assert first.status_code == 200
+    again = stack.call(token).json()
+    for platform in ("android", "ios"):
+        mine, theirs = first.json()["platforms"][platform], again["platforms"][platform]
+        assert first.json()["platforms"][platform]["created"] is True
+        assert theirs["created"] is False
+        assert (mine["game_id"], mine["api_key"]) == (theirs["game_id"], theirs["api_key"])
+    assert stack.admin.post("/v1/provision", json=body()).status_code in (401, 404, 405)
+
+
 def test_token_is_shown_once_and_kept_hashed(stack):
     token = stack.new_token()
     shown = stack.admin.get("/v1/connect", headers=AUTH).json()["token"]

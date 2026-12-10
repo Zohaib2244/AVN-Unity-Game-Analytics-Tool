@@ -316,7 +316,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     app = FastAPI(
         title="AVN Analytics Admin" if admin else "AVN Analytics Ingest",
-        version="0.2.5",
+        version="0.2.6",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
@@ -428,6 +428,10 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         ):
             return connect.authenticate((x_avn_provision_token or "").strip(), client_ip(request))
 
+        # Also at /v1/provision: a path the admin website never uses, so a proxy that serves both
+        # apps on one address can send it to this app by path alone (GET /v1/connect is the
+        # website's Requests page).
+        @app.post("/v1/provision", dependencies=[Depends(provisioning_token)])
         @app.post("/v1/connect", dependencies=[Depends(provisioning_token)])
         def connect_game(body: ConnectBody, request: Request):
             status, answer = connect.connect(
