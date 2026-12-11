@@ -81,17 +81,20 @@ class AccountRecords:
             person = self.records.one("team_users", email=email)
             if person is None:
                 raise self.accounts._no_access(email)
-            roles = {
-                row["workspace_id"]: row["role"]
-                for row in self.records.rows("workspace_members", email=email)
-            }
+            memberships = self.records.rows("workspace_members", email=email)
+            roles = {row["workspace_id"]: row["role"] for row in memberships}
+            everything = frozenset(
+                row["workspace_id"]
+                for row in memberships
+                if row["role"] == "member" and row["all_games"]
+            )
             admin = person["role"] == "admin"
             if not admin and not roles:
                 raise self.accounts._no_access(email)
             now = timestamp()
             if (person["last_seen_at"] or "")[:13] != now[:13]:
                 self.records.write("team_users", [{**person, "last_seen_at": now}])
-        return Principal(email, person["name"], admin, "access", roles)
+        return Principal(email, person["name"], admin, "access", roles, everything)
 
     def workspace(self, workspace_id):
         row = self.records.one("workspaces", id=workspace_id)
@@ -326,7 +329,7 @@ class AccountRecords:
         wanted = [{"email": email, "game_id": game_id} for game_id in sorted(set(game_ids) & valid)]
         self.records.replace_keys("game_access", wanted, current, ("email", "game_id"))
 
-    def add_person(self, actor, email, name, role, workspace_id, game_ids):
+    def add_person(self, actor, email, name, role, workspace_id, game_ids, all_games=False):
         with registry_lock:
             row = self.records.one("team_users", email=email)
             if role != "admin":
@@ -343,10 +346,17 @@ class AccountRecords:
             self.records.write("team_users", [person])
             if role != "admin":
                 if role == "member":
-                    self._grant(email, workspace_id, game_ids)
+                    self._grant(email, workspace_id, [] if all_games else game_ids)
                 self.records.write(
                     "workspace_members",
-                    [{"workspace_id": workspace_id, "email": email, "role": role}],
+                    [
+                        {
+                            "workspace_id": workspace_id,
+                            "email": email,
+                            "role": role,
+                            "all_games": bool(all_games and role == "member"),
+                        }
+                    ],
                 )
         self.accounts.audit(actor, "user.add", None, f"{email} as {role}")
         return email
@@ -361,12 +371,12 @@ class AccountRecords:
             raise HTTPException(404, "Person not found")
         return row
 
-    def update_person(self, actor, email, name, admin, workspace_id, role, game_ids):
+    def update_person(self, actor, email, name, admin, workspace_id, role, game_ids, all_games):
         events = []
         with registry_lock:
             row = self._person(email)
             member = None
-            if workspace_id and (role or game_ids is not None):
+            if workspace_id and (role or game_ids is not None or all_games is not None):
                 member = self.records.one(
                     "workspace_members", workspace_id=workspace_id, email=email
                 )
@@ -376,12 +386,19 @@ class AccountRecords:
                     raise HTTPException(404, "That person isn't in this workspace")
                 member["role"] = role
                 events.append(("user.role", f"{email}: {role}"))
-            if game_ids is not None:
+            if game_ids is not None or all_games is not None:
                 if not workspace_id:
                     raise HTTPException(400, "Choose a workspace")
                 if member is None or member["role"] != "member":
                     raise HTTPException(400, "Only members have a list of games")
-                events.append(("access.set", f"{email}: {len(game_ids)} game(s)"))
+                if all_games is not None:
+                    member["all_games"] = bool(all_games)
+                if all_games:
+                    events.append(("access.set", f"{email}: all games"))
+                elif game_ids is not None:
+                    events.append(("access.set", f"{email}: {len(game_ids)} game(s)"))
+                else:
+                    events.append(("access.set", f"{email}: only the listed games"))
             if name is not None:
                 row["name"] = name.strip()[:80]
             if admin is not None and admin != (row["role"] == "admin"):
@@ -397,7 +414,7 @@ class AccountRecords:
                 self._grant(email, workspace_id, [])
             if game_ids is not None:
                 self._grant(email, workspace_id, game_ids)
-            if workspace_id and role:
+            if workspace_id and (role or all_games is not None):
                 self.records.write("workspace_members", [member])
         for action, detail in events:
             self.accounts.audit(actor, action, None, detail)
@@ -436,7 +453,12 @@ class AccountRecords:
                 "email": row["email"],
                 "name": people[row["email"]]["name"],
                 "role": row["role"],
-                "has_access": int(row["role"] == "lead" or row["email"] in granted),
+                "all_games": bool(row["role"] == "member" and row["all_games"]),
+                "has_access": int(
+                    row["role"] == "lead"
+                    or (row["all_games"] and row["role"] == "member")
+                    or row["email"] in granted
+                ),
             }
             for row in self.records.rows("workspace_members", workspace_id=workspace_id)
             if row["email"] in people

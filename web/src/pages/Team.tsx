@@ -8,13 +8,14 @@ import { RememberedDetails } from '@/components/Disclosure';
 import { useRead, write } from '@/api';
 import { useSession } from '@/app/session';
 import { displayDate, number, platformLabel } from '@/lib/format';
+import { accessOf, gamesLabel, type GameAccess } from '@/lib/team-games';
 import type { AuditEntry, Game, TeamPerson, WorkspaceItem } from '@/lib/types';
 import { ConfirmDialog, DialogShell, Heading, QueryRegion, Skeleton, useNotify } from '@/components/feedback';
 import { FormError, useSubmit, type Values } from '@/components/forms';
 import { Ico } from '@/components/icons';
 
 const ACTION_LABELS: Record<string, string> = {
-  'game.register': 'Registered a game', 'connect.request': 'A plugin asked for a new game', 'connect.key': 'A plugin asked for a game’s key', 'connect.key_request': 'A plugin asked for a key to an existing game', 'connect.key_approve': 'Approved a key request', 'connect.key_deny': 'Denied a key request', 'connect.approve': 'Approved a game request', 'connect.deny': 'Denied a game request', 'connect.edit': 'Edited a game request', 'connect.token_create': 'Made the connect token', 'connect.token_rotate': 'Replaced the connect token', 'connect.token_revoke': 'Revoked the connect token', 'connect.secret_rotate': 'Replaced the Approve and Deny link secret', 'game.update': 'Edited a game', 'game.delete': 'Deleted a game',
+  'game.register': 'Registered a game', 'connect.request': 'A plugin asked for a new game', 'connect.key': 'A plugin asked for a game’s key', 'connect.key_request': 'A plugin asked for a key to an existing game', 'connect.key_approve': 'Approved a key request', 'connect.key_deny': 'Denied a key request', 'connect.approve': 'Approved a game request', 'connect.deny': 'Denied a game request', 'connect.edit': 'Edited a game request', 'connect.token_create': 'Made the connect token', 'connect.token_rotate': 'Replaced the connect token', 'connect.token_reveal': 'Showed or copied the connect token', 'connect.token_revoke': 'Revoked the connect token', 'connect.secret_rotate': 'Replaced the Approve and Deny link secret', 'game.update': 'Edited a game', 'game.delete': 'Deleted a game',
   'icon.set': 'Changed a game icon', 'icon.clear': 'Removed a game icon',
   'mcp.key_create': 'Created an agent key', 'mcp.key_update': 'Changed an agent key', 'mcp.key_regenerate': 'Made a new agent key text', 'mcp.key_delete': 'Deleted an agent key',
   'key.create': 'Created an API key', 'key.delete': 'Deleted an API key',
@@ -49,6 +50,18 @@ function GameBoxes({ games, chosen, onChange }: { games: Game[]; chosen: string[
   return <AccessPicker label="Games" searchLabel="Search games" options={games.map((game) => ({ value: game.id, label: gameLabel(game) }))} chosen={chosen} onChange={onChange} />;
 }
 
+/** Every game of the workspace (later ones too), or a hand-picked list. The picker only shows for the list. */
+function GameAccessFields({ games, access, onAccess, chosen, onChange, name }: { games: Game[]; access: GameAccess; onAccess: (access: GameAccess) => void; chosen: string[]; onChange: (chosen: string[]) => void; name: string }): ReactElement {
+  return (
+    <fieldset className="access-mode">
+      <legend>Games they can open</legend>
+      <label className="check-row"><input type="radio" name={name} value="all" checked={access === 'all'} onChange={() => onAccess('all')} /><span>All games in this workspace<span className="muted small"> · including games added later</span></span></label>
+      <label className="check-row"><input type="radio" name={name} value="list" checked={access === 'list'} onChange={() => onAccess('list')} /><span>Only these games</span></label>
+      {access === 'list' ? <GameBoxes games={games} chosen={chosen} onChange={onChange} /> : null}
+    </fieldset>
+  );
+}
+
 export function RecentActivity({ items, names }: { items: AuditEntry[]; names: Record<string, string> }): ReactElement {
   return (
     <RememberedDetails storageKey="avn-team-disclosures" name="recent-activity" className="panel recent-activity"
@@ -72,6 +85,7 @@ export function TeamPage(): ReactElement {
   const [dialog, setDialog] = useState<TeamDialog>(null);
   const [role, setRole] = useState('member');
   const [chosen, setChosen] = useState<string[]>([]);
+  const [access, setAccess] = useState<GameAccess>('list');
   const people = useRead<TeamPerson[]>(me.can_manage_team ? '/v1/team' : null);
   const activity = useRead<AuditEntry[]>(me.can_manage_team ? '/v1/audit' : null);
   if (!me.can_manage_team) return <AdminOnly title="Team" message="Only the admin can manage the team." />;
@@ -80,7 +94,7 @@ export function TeamPage(): ReactElement {
   const names = Object.fromEntries(games.map((game) => [game.id, gameLabel(game)]));
   const reload = async (message?: string) => { await session.refresh(); if (message) toast(message); };
   const patch = (email: string, body: unknown) => write(`/v1/team/${encodeURIComponent(email)}`, { method: 'PATCH', body: JSON.stringify(body) });
-  const close = () => { setDialog(null); setRole('member'); setChosen([]); };
+  const close = () => { setDialog(null); setRole('member'); setChosen([]); setAccess('list'); };
   const changeRole = async (email: string, value: string) => {
     try { await patch(email, { workspace_id: here, role: value }); await reload('Role updated.'); }
     catch (error) { toastError(error); await reload(); }
@@ -103,12 +117,13 @@ export function TeamPage(): ReactElement {
                 <div className="table-wrap team-members"><table><thead><tr><th>Person</th><th>Role</th><th>Games</th><th>Last seen</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>
                   {members.map((person) => {
                     const membership = here ? person.memberships[here] : undefined;
-                    const count = person.game_ids.filter((id) => names[id]).length;
+                    const mode = accessOf(person, here);
+                    const label = gamesLabel(person, here, new Set(Object.keys(names)));
                     return (
                       <tr key={person.email} data-email={person.email}>
                         <td>{personName(person)}<p className="small muted">{person.email}</p></td>
                         <td><select aria-label={`Role of ${person.email}`} value={membership === 'lead' ? 'lead' : 'member'} onChange={(event) => void changeRole(person.email, event.target.value)}><option value="member">Member</option><option value="lead">Team lead</option></select></td>
-                        <td>{membership === 'member' ? <button type="button" className="link-button" onClick={() => { setChosen(person.game_ids.filter((id) => names[id])); setDialog({ kind: 'games', person }); }}>{count ? `${count} game${count === 1 ? '' : 's'}` : 'None yet'} · choose</button> : <span className="muted">All games</span>}</td>
+                        <td>{membership === 'member' ? <button type="button" className="link-button" onClick={() => { setChosen(person.game_ids.filter((id) => names[id])); setAccess(mode); setDialog({ kind: 'games', person }); }}>{mode === 'all' ? label : `${label} · choose`}</button> : <span className="muted">All games</span>}</td>
                         <td className="small muted team-seen">{seen(person.last_seen_at)}</td>
                         <td><button type="button" className="button danger table-action" onClick={() => setDialog({ kind: 'remove', person })}>Remove</button></td>
                       </tr>
@@ -129,22 +144,22 @@ export function TeamPage(): ReactElement {
       <QueryRegion query={activity} path="/v1/audit" skeleton={<Skeleton rows={1} columns={1} />}>{(items) => <RecentActivity items={items} names={names} />}</QueryRegion>
 
       <FormDialog open={dialog?.kind === 'add'} onClose={close} title={`Add a person to ${workspaceName}`} label="Add person" submit={async (values) => {
-        await write('/v1/team', { method: 'POST', body: JSON.stringify({ email: values.email, name: values.name, role: values.role, workspace_id: here, game_ids: values.role === 'member' ? chosen : [] }) });
+        await write('/v1/team', { method: 'POST', body: JSON.stringify({ email: values.email, name: values.name, role: values.role, workspace_id: here, game_ids: values.role === 'member' && access === 'list' ? chosen : [], all_games: values.role === 'member' && access === 'all' }) });
         close(); await reload('Person added.');
       }}>
         <p>They sign in through Cloudflare, so also allow their email there. This list decides what they can do.</p>
         <div className="field"><label htmlFor="person-email">Email</label><input id="person-email" name="email" type="email" required placeholder="name@example.com" autoComplete="off" /></div>
         <div className="field"><label htmlFor="person-name">Name (optional)</label><input id="person-name" name="name" maxLength={80} /></div>
         <div className="field"><label htmlFor="person-role">Role</label><select id="person-role" name="role" value={role} onChange={(event) => setRole(event.target.value)}><option value="member">Member: works with the games they’re given</option><option value="lead">Team lead: manages this workspace’s games and who sees them</option><option value="admin">Admin: everything, in every workspace</option></select></div>
-        <div className="field" id="person-games" hidden={role !== 'member'}><GameBoxes games={games} chosen={chosen} onChange={setChosen} /></div>
+        <div className="field" id="person-games" hidden={role !== 'member'}><GameAccessFields name="new-access" games={games} access={access} onAccess={setAccess} chosen={chosen} onChange={setChosen} /></div>
       </FormDialog>
 
       {dialog?.kind === 'games' ? (
         <FormDialog open onClose={close} title={`Games for ${dialog.person.name || dialog.person.email}`} label="Save" submit={async () => {
-          await patch(dialog.person.email, { workspace_id: here, game_ids: chosen });
+          await patch(dialog.person.email, access === 'all' ? { workspace_id: here, all_games: true } : { workspace_id: here, all_games: false, game_ids: chosen });
           close(); await reload('Access updated.');
         }}>
-          <GameBoxes games={games} chosen={chosen} onChange={setChosen} />
+          <GameAccessFields name="member-access" games={games} access={access} onAccess={setAccess} chosen={chosen} onChange={setChosen} />
         </FormDialog>
       ) : null}
 

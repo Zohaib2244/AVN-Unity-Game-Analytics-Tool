@@ -206,13 +206,66 @@ def test_provision_path_is_the_same_call(stack):
     assert stack.admin.post("/v1/provision", json=body()).status_code in (401, 404, 405)
 
 
-def test_token_is_shown_once_and_kept_hashed(stack):
+def test_token_text_is_never_in_status_reads(stack):
     token = stack.new_token()
-    shown = stack.admin.get("/v1/connect", headers=AUTH).json()["token"]
-    assert shown["active"] and shown["prefix"] == token[:9]
+    shown = stack.admin.get("/v1/connect", headers=AUTH).json()
+    assert shown["token"]["active"] and shown["token"]["prefix"] == token[:9]
+    assert shown["token"]["has_text"] is True
     assert token not in stack.admin.get("/v1/connect", headers=AUTH).text
+    assert token not in stack.admin.get("/v1/audit", headers=AUTH).text
+    assert shown["endpoint"] == f"{PUBLIC}/v1/provision"
     rows = stack.storage.records.rows("connect_tokens")
-    assert len(rows) == 1 and token not in repr(rows) and len(rows[0]["token_hash"]) == 64
+    assert len(rows) == 1 and len(rows[0]["token_hash"]) == 64  # the hash still checks requests
+    assert stack.call(token).status_code == 200
+
+
+def test_admin_reads_the_token_text_again(stack):
+    token = stack.new_token()
+    for _ in range(2):
+        response = stack.admin.get("/v1/connect/token", headers=AUTH)
+        assert response.status_code == 200 and response.json() == {"token": token}
+        assert response.headers["cache-control"] == "no-store"
+    reveals = [item for item in stack.audit() if item["action"] == "connect.token_reveal"]
+    assert len(reveals) == 2 and token not in repr(reveals)
+
+
+def test_token_text_is_for_global_admins_only(stack):
+    stack.new_token()
+    workspace = stack.admin.get("/v1/workspaces", headers=AUTH).json()[0]["id"]
+    stack.admin.post(
+        "/v1/team",
+        headers=AUTH,
+        json={"email": "lead@example.com", "role": "lead", "workspace_id": workspace},
+    )
+    lead = stack.as_user("lead@example.com")
+    assert stack.admin.get("/v1/connect/token", headers=lead).status_code == 403
+    assert stack.admin.get("/v1/connect/token").status_code == 401
+    assert stack.admin.get("/v1/connect/token", headers=stack.as_user(BOSS)).status_code == 200
+    # The public ingest app has no such route.
+    assert stack.ingest.get("/v1/connect/token", headers=AUTH).status_code in (401, 404, 405)
+    assert stack.ingest.get("/v1/connect/token").status_code in (401, 404, 405)
+    assert not [item for item in stack.audit() if item["actor"] == "lead@example.com"]
+
+
+def test_replacing_or_revoking_removes_the_old_text(stack):
+    first = stack.new_token()
+    second = stack.new_token()
+    assert first != second
+    assert stack.admin.get("/v1/connect/token", headers=AUTH).json() == {"token": second}
+    everything = repr(stack.storage.records.query("SELECT * FROM connect_tokens"))
+    assert first not in everything and second in everything
+    assert stack.admin.delete("/v1/connect/token", headers=AUTH).status_code == 200
+    assert second not in repr(stack.storage.records.query("SELECT * FROM connect_tokens"))
+    assert stack.admin.get("/v1/connect/token", headers=AUTH).status_code == 404
+
+
+def test_a_hash_only_token_reports_no_text(stack):
+    token = stack.new_token()
+    row = stack.storage.records.rows("connect_tokens")[0]
+    stack.storage.records.write("connect_tokens", [{**row, "token": None}])  # made before the text
+    assert stack.admin.get("/v1/connect", headers=AUTH).json()["token"]["has_text"] is False
+    assert stack.admin.get("/v1/connect/token", headers=AUTH).json() == {"token": None}
+    assert stack.call(token).status_code == 200  # still works
 
 
 def test_token_only_connects(stack):
@@ -1603,3 +1656,104 @@ def test_a_workspace_delete_closes_a_key_request_for_a_deleted_game(stack):
     (view,) = stack.requests()
     assert view["status"] == "denied" and view["decided_via"] == "workspace deleted"
     assert other
+
+
+# ---- members with "all games"
+
+
+def _member(stack, email, **fields):
+    workspace = stack.admin.get("/v1/workspaces", headers=AUTH).json()[0]["id"]
+    body_ = {"email": email, "role": "member", "workspace_id": workspace, **fields}
+    assert stack.admin.post("/v1/team", headers=AUTH, json=body_).status_code == 201
+    return workspace
+
+
+def _patch(stack, email, **fields):
+    response = stack.admin.patch(f"/v1/team/{email}", headers=AUTH, json=fields)
+    assert response.status_code == 200, response.text
+
+
+def _names(stack, email):
+    return {
+        game["name"] for game in stack.admin.get("/v1/games", headers=stack.as_user(email)).json()
+    }
+
+
+def _hand_made(stack, name):
+    response = stack.admin.post(
+        "/v1/games",
+        headers=AUTH,
+        json={"name": name, "bundle_id": f"com.test.{name.lower()}", "platform": "android"},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_all_games_member_sees_games_made_later_but_a_listed_member_does_not(stack):
+    first = _hand_made(stack, "First")
+    workspace = _member(stack, "all@example.com", game_ids=[first["id"]])
+    _member(stack, "some@example.com", game_ids=[first["id"]])
+    _patch(stack, "all@example.com", workspace_id=workspace, all_games=True)
+    later = _hand_made(stack, "Later")
+    assert _names(stack, "all@example.com") == {"First", "Later"}
+    assert _names(stack, "some@example.com") == {"First"}
+    mine = stack.as_user("all@example.com")
+    assert stack.admin.get(f"/v1/games/{later['id']}/health/live", headers=mine).status_code != 403
+    other = stack.as_user("some@example.com")
+    live = stack.admin.get("/v1/health/live", headers=other, params={"games": [later["id"]]})
+    assert live.json() == {}
+
+
+def test_all_games_member_sees_a_game_made_by_connect(stack):
+    workspace = _member(stack, "all@example.com")
+    _member(stack, "some@example.com")
+    _patch(stack, "all@example.com", workspace_id=workspace, all_games=True)
+    token = stack.new_token()
+    assert stack.call(token).status_code == 200
+    assert _names(stack, "all@example.com") == set()  # still waiting for the owner
+    request_id = stack.requests()[0]["id"]
+    assert (
+        stack.admin.post(f"/v1/connect/requests/{request_id}/approve", headers=AUTH).status_code
+        == 200
+    )
+    assert _names(stack, "all@example.com") == {"Puzzle Panda"}
+    assert _names(stack, "some@example.com") == set()
+
+
+def test_switching_a_member_back_to_a_list(stack):
+    one = _hand_made(stack, "One")
+    two = _hand_made(stack, "Two")
+    workspace = _member(stack, "m@example.com", game_ids=[one["id"]])
+    _patch(stack, "m@example.com", workspace_id=workspace, all_games=True)
+    person = next(
+        p for p in stack.admin.get("/v1/team", headers=AUTH).json() if p["email"] == "m@example.com"
+    )
+    assert person["all_games"] == [workspace]
+    assert _names(stack, "m@example.com") == {"One", "Two"}
+    _patch(stack, "m@example.com", workspace_id=workspace, all_games=False, game_ids=[two["id"]])
+    assert _names(stack, "m@example.com") == {"Two"}
+    person = next(
+        p for p in stack.admin.get("/v1/team", headers=AUTH).json() if p["email"] == "m@example.com"
+    )
+    assert person["all_games"] == [] and person["game_ids"] == [two["id"]]
+    # Existing members are not converted: a plain add stays a list.
+    _member(stack, "plain@example.com", game_ids=[one["id"]])
+    assert _names(stack, "plain@example.com") == {"One"}
+
+
+def test_all_games_is_for_members_only_and_shows_on_the_game_access_list(stack):
+    game = _hand_made(stack, "One")
+    workspace = _member(stack, "m@example.com")
+    _member(stack, "n@example.com", all_games=True)
+    assert _names(stack, "n@example.com") == {"One"}
+    access = stack.admin.get(f"/v1/games/{game['id']}/access", headers=AUTH).json()
+    by_email = {row["email"]: row for row in access}
+    assert by_email["n@example.com"]["has_access"] == 1 and by_email["n@example.com"]["all_games"]
+    assert by_email["m@example.com"]["has_access"] == 0
+    _patch(stack, "m@example.com", workspace_id=workspace, role="lead")
+    response = stack.admin.patch(
+        "/v1/team/m@example.com",
+        headers=AUTH,
+        json={"workspace_id": workspace, "all_games": True},
+    )
+    assert response.status_code == 400

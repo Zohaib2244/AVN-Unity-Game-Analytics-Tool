@@ -65,8 +65,8 @@ function AccessPanel({ game }: { game: Game }): ReactElement {
       <div className="panel-header"><h2>Access</h2></div>
       <div className="panel-body" id="access-list">
         <QueryRegion query={query} path={path} skeleton={<Skeleton rows={1} columns={2} />} note={false}>{(people) => {
-          const members = people.filter((person) => person.role === 'member');
-          const everyone = people.filter((person) => person.role !== 'member');
+          const members = people.filter((person) => person.role === 'member' && !person.all_games);
+          const everyone = people.filter((person) => person.role !== 'member' || person.all_games);
           const granted = members.filter((person) => person.has_access).map((person) => person.email);
           const save = async () => {
             setSaving(true);

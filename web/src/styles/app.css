@@ -1687,7 +1687,6 @@ body:has(.col-edit-pop, .players-columns-pop) .toasts { max-height: var(--column
 .request-actions { white-space: nowrap; text-align: left; }
 .request-actions .table-action + .table-action { margin-left: 6px; }
 .requests-table tr.is-marked td { background: var(--accent-soft); }
-.token-facts > div { grid-template-columns: 110px minmax(0, 1fr); padding-inline: 0; }
 @media (max-width: 1000px) {
   .requests-table table, .requests-table tbody { display: block; }
   .requests-table thead { display: none; }
@@ -1700,3 +1699,27 @@ body:has(.col-edit-pop, .players-columns-pop) .toasts { max-height: var(--column
   .request-actions .table-action { margin: 0; }
 }
 @media (max-width: 700px) { .request-actions .table-action { min-height: 44px; } }
+
+/* ─── Connect token dialog and member game access ─── */
+.token-dialog { max-width: 640px; width: min(640px, calc(100vw - 32px)); max-height: 92dvh; overflow: auto; overscroll-behavior: contain; }
+.token-rows { margin: 0; }
+.token-rows > div { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: center; gap: 4px 16px; padding: 12px 0; border-top: 1px solid var(--line); }
+.token-rows > div:first-child { border-top: 0; padding-top: 4px; }
+.token-rows dt { color: var(--muted); }
+.token-rows dd { margin: 0; min-width: 0; }
+.token-rows .copy-field-value { margin: 0; }
+.token-rows .copy-field-value .token-text { font-size: var(--fs-sm); }
+.token-alerts { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.token-rows .link-button { min-height: 30px; padding-inline: 6px; }
+.token-actions { align-items: center; }
+.token-actions .token-revoke { margin-right: auto; }
+.access-mode { border: 0; margin: 0; padding: 0; min-width: 0; }
+.access-mode legend { padding: 0; margin-bottom: 8px; color: var(--muted); }
+.access-mode .check-row { margin-bottom: 10px; align-items: flex-start; gap: 10px; font-family: var(--font-ui); font-size: var(--fs-md); color: var(--text); }
+.access-mode input[type="radio"] { width: 20px; height: 20px; flex-shrink: 0; margin: 0; }
+.access-mode .access-picker { margin-top: 12px; }
+@media (max-width: 560px) {
+  .token-rows > div { grid-template-columns: minmax(0, 1fr); }
+  .token-actions .token-revoke { order: 3; }
+  .token-rows .link-button { min-height: 44px; min-width: 44px; }
+}

@@ -5,16 +5,17 @@ import { workspacePagesFor } from '@/app/workspacePages';
 import type { ConnectRequest, ConnectState } from '@/lib/types';
 
 const session = vi.hoisted(() => ({ value: { me: { can_manage_team: false, workspaces: [{ id: 'w1', name: 'Default' }] }, workspaceName: 'Default', refresh: async () => {} } as Record<string, unknown> }));
-const state = vi.hoisted(() => ({ value: undefined as unknown, path: undefined as unknown, writes: [] as unknown[][] }));
+const state = vi.hoisted(() => ({ value: undefined as unknown, path: undefined as unknown, writes: [] as unknown[][], reads: [] as string[] }));
 vi.mock('@/app/session', () => ({ useSession: () => session.value }));
 vi.mock('@/api', () => ({
   useRead: (path: string | null) => { state.path = path; return { data: path ? state.value : undefined, isError: false, isFetching: false, fetchStatus: 'idle', refetch: () => {} }; },
   write: async (...args: unknown[]) => { state.writes.push(args); return {}; },
+  request: async (path: string) => { state.reads.push(path); return { token: 'avnp_abcdSECRETSECRET' }; },
 }));
 vi.mock('./NotFound', () => ({ NotFoundPage: () => <p>Page not found</p> }));
 import { RequestsPage } from './Requests';
 
-afterEach(() => { cleanup(); state.value = undefined; state.path = undefined; state.writes = []; });
+afterEach(() => { cleanup(); state.value = undefined; state.path = undefined; state.writes = []; state.reads = []; });
 
 const request = (changes: Partial<ConnectRequest>): ConnectRequest => ({
   id: 'r1', status: 'pending', kind: 'game', created_at: '2026-12-01T10:00:00Z', decided_at: null, decided_by: '', decided_via: '', name: 'Puzzle Panda', company_name: 'Panda Games',
@@ -22,7 +23,7 @@ const request = (changes: Partial<ConnectRequest>): ConnectRequest => ({
   workspace_id: 'w1', workspace: 'Default', events: 12, icon_version: null,
   platforms: [{ platform: 'android', game_id: 'g1', bundle_id: 'com.panda.puzzle', name: 'Puzzle Panda', approval: 'pending', events: 12 }], ...changes,
 });
-const connect = (requests: ConnectRequest[]): ConnectState => ({ token: { active: true, prefix: 'avnp_ab12', created_at: '2026-12-01T09:00:00Z', created_by: 'boss', earlier: 0 }, endpoint: 'https://ingest.example/v1/connect', push: { ntfy: true, actions: true, open_link: true }, requests });
+const connect = (requests: ConnectRequest[]): ConnectState => ({ token: { active: true, prefix: 'avnp_ab12', created_at: '2026-12-01T09:00:00Z', created_by: 'boss', earlier: 0, has_text: true }, endpoint: 'https://ingest.example/v1/provision', push: { ntfy: true, actions: true, open_link: true }, requests });
 
 describe('Requests', () => {
   it('is in the sidebar only for the people who manage the team', () => {
@@ -85,5 +86,31 @@ describe('Requests', () => {
     await waitFor(() => expect(state.writes).toHaveLength(1));
     expect(state.writes[0]![0]).toBe('/v1/connect/secret/rotate');
     expect(state.writes[0]![1]).toMatchObject({ method: 'POST' });
+  });
+
+  it('keeps the token hidden until Show, and reads it from the server only then', async () => {
+    session.value = { ...session.value, me: { can_manage_team: true, workspaces: [] } };
+    state.value = connect([]);
+    render(<ToastProvider><RequestsPage /></ToastProvider>);
+    fireEvent.click(screen.getByRole('button', { name: /Connect token/ }));
+    expect(await screen.findByText(/avnp_ab12•+/)).toBeInTheDocument();
+    expect(screen.getByText('https://ingest.example/v1/provision')).toBeInTheDocument();
+    expect(state.reads).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    expect(await screen.findByText('avnp_abcdSECRETSECRET')).toBeInTheDocument();
+    expect(state.reads).toEqual(['/v1/connect/token']);
+    fireEvent.click(screen.getByRole('button', { name: 'Hide' }));
+    await waitFor(() => expect(screen.queryByText('avnp_abcdSECRETSECRET')).toBeNull());
+  });
+
+  it('says plainly when an older token has no text, and offers Replace', async () => {
+    session.value = { ...session.value, me: { can_manage_team: true, workspaces: [] } };
+    const base = connect([]);
+    state.value = { ...base, token: { ...base.token, has_text: false } };
+    render(<ToastProvider><RequestsPage /></ToastProvider>);
+    fireEvent.click(screen.getByRole('button', { name: /Connect token/ }));
+    expect(await screen.findByText(/can’t be copied/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Show' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Replace token' })).toBeInTheDocument();
   });
 });

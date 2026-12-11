@@ -72,7 +72,7 @@ export type ApiKey = { id: string; label: string; prefix: string; api_key?: stri
 export type EnvironmentSeen = { environment: string; app_version: string | null; build: string | null; players: number; events: number; fix?: string | null };
 export type EnvironmentFix = { id: string; from_environment: string; to_environment: string; app_version: string | null; build: string | null };
 export type EnvironmentFixes = { seen: EnvironmentSeen[]; fixes: EnvironmentFix[] };
-export type AccessPerson = { email: string; name?: string | null; role: string; has_access: boolean };
+export type AccessPerson = { email: string; name?: string | null; role: string; has_access: boolean; all_games?: boolean };
 
 /* ─── Team, workspaces, server status and settings ─── */
 export type TeamPerson = {
@@ -82,6 +82,8 @@ export type TeamPerson = {
   /** workspace id → role in it */
   memberships: Record<string, string>;
   game_ids: string[];
+  /** workspace ids where this member is set to every game, later ones too */
+  all_games: string[];
   last_seen_at?: string | null;
 };
 
@@ -546,5 +548,5 @@ export type ConnectRequest = {
   events: number;
   icon_version: string | null;
 };
-export type ConnectToken = { active: boolean; prefix: string | null; created_at: string | null; created_by: string | null; earlier: number };
+export type ConnectToken = { active: boolean; prefix: string | null; created_at: string | null; created_by: string | null; earlier: number; has_text: boolean };
 export type ConnectState = { token: ConnectToken; endpoint: string | null; push: { ntfy: boolean; actions: boolean; open_link: boolean }; requests: ConnectRequest[] };
