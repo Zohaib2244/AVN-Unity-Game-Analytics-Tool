@@ -888,6 +888,7 @@ class TeamAdd(StrictModel):
     role: Role = "member"  # "admin" is global; lead and member apply to workspace_id
     workspace_id: UUID | None = None
     game_ids: list[UUID] = Field(default_factory=list, max_length=500)
+    all_games: bool = False  # a member opens every game of the workspace, later ones too
 
 
 class TeamUpdate(StrictModel):
@@ -896,6 +897,7 @@ class TeamUpdate(StrictModel):
     workspace_id: UUID | None = None
     role: MemberRole | None = None
     game_ids: list[UUID] | None = Field(default=None, max_length=500)
+    all_games: bool | None = None  # needs workspace_id; False goes back to the member's list
 
 
 class AccessUpdate(StrictModel):

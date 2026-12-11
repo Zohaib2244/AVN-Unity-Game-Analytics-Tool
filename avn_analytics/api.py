@@ -616,7 +616,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         base = settings.public_ingest_url or None
         return {
             "token": connect.token_view(),
-            "endpoint": f"{base}/v1/connect" if base else None,
+            "endpoint": f"{base}/v1/provision" if base else None,
             "push": {
                 "ntfy": connect.push_on,
                 "actions": connect.push_on and bool(settings.public_ingest_url),
@@ -632,9 +632,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     @admin_api.post("/v1/connect/token", status_code=201)
     def connect_token_make(response: Response, principal: TeamAdmin):
-        """Make the token, or replace it: the old one stops working. The text is shown once."""
+        """Make the token, or replace it: the old one stops working."""
         response.headers["Cache-Control"] = "no-store"
         return connect.issue_token(principal)
+
+    @admin_api.get("/v1/connect/token")
+    def connect_token_text(response: Response, principal: TeamAdmin):
+        """The active token's text, for the admin's Show and Copy. Never part of a list read."""
+        response.headers["Cache-Control"] = "no-store"
+        return connect.token_text(principal)
 
     @admin_api.post("/v1/connect/secret/rotate")
     def connect_secret_rotate(response: Response, principal: TeamAdmin):
@@ -2044,6 +2050,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             person.role,
             str(person.workspace_id) if person.workspace_id else None,
             [str(g) for g in person.game_ids],
+            person.all_games,
         )
         return {"email": email}
 
@@ -2057,6 +2064,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             str(update.workspace_id) if update.workspace_id else None,
             update.role,
             [str(g) for g in update.game_ids] if update.game_ids is not None else None,
+            update.all_games,
         )
         return {"status": "saved"}
 

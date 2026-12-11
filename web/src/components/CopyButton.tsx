@@ -6,14 +6,17 @@ import { Ico } from '@/components/icons';
 import { useNotify } from '@/components/feedback';
 import { copyText } from '@/lib/store';
 
-export function CopyButton({ text, label, done }: { text: string; label: string; done: string }): ReactElement {
+/** `text` may be a function, asked only when the button is pressed (a value that is read from the server on demand). */
+export function CopyButton({ text, label, done }: { text: string | (() => Promise<string | null>); label: string; done: string }): ReactElement {
   const { toast } = useNotify();
   const reducedMotion = useReducedMotion();
   const [copied, setCopied] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const copy = async () => {
-    if (!(await copyText(text))) { toast('Select the text and copy it manually.'); return; }
+    let value: string | null;
+    try { value = typeof text === 'function' ? await text() : text; } catch { toast('Could not read it. Try again.'); return; }
+    if (value === null || !(await copyText(value))) { toast('Select the text and copy it manually.'); return; }
     setCopied(true);
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setCopied(false), 1600);

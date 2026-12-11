@@ -45,6 +45,8 @@ class Principal:
     is_admin: bool
     source: str  # access | lan | token | local
     roles: dict = field(default_factory=dict)  # workspace id -> "lead" | "member"
+    # Workspaces where this member is set to "all games" (new games included).
+    all_games: frozenset = frozenset()
 
     def role_in(self, workspace_id):
         return "admin" if self.is_admin else self.roles.get(workspace_id)
@@ -313,7 +315,7 @@ class Accounts:
             return True
         if role != "member":
             return False
-        return self._ch.granted(principal.email, game_id)
+        return workspace_id in principal.all_games or self._ch.granted(principal.email, game_id)
 
     def games_in(self, principal, workspace_id):
         """The games of one workspace that this person may open."""
@@ -322,6 +324,8 @@ class Accounts:
     def game_grants(self, principal, workspace_id):
         """The restricted set of games a workspace member can open. None means all games."""
         if principal.role_in(workspace_id) in ("admin", "lead"):
+            return None
+        if workspace_id in principal.all_games:
             return None
         return tuple(sorted(self._ch.granted_ids(principal.email)))
 
@@ -341,6 +345,11 @@ class Accounts:
             person["memberships"] = {
                 m["workspace_id"]: m["role"] for m in members if m["email"] == person["email"]
             }
+            person["all_games"] = sorted(
+                m["workspace_id"]
+                for m in members
+                if m["email"] == person["email"] and m["all_games"]
+            )
             person["game_ids"] = sorted(
                 g["game_id"] for g in grants if g["email"] == person["email"]
             )
@@ -353,15 +362,25 @@ class Accounts:
             raise HTTPException(400, "Enter a valid email address")
         return email
 
-    def add_person(self, actor, email, name, role, workspace_id, game_ids):
+    def add_person(self, actor, email, name, role, workspace_id, game_ids, all_games=False):
         email = self._clean_email(email)
-        return self._ch.add_person(actor, email, name, role, workspace_id, game_ids)
+        return self._ch.add_person(actor, email, name, role, workspace_id, game_ids, all_games)
 
     def update_person(
-        self, actor, email, name=None, admin=None, workspace_id=None, role=None, game_ids=None
+        self,
+        actor,
+        email,
+        name=None,
+        admin=None,
+        workspace_id=None,
+        role=None,
+        game_ids=None,
+        all_games=None,
     ):
         email = email.strip().lower()
-        return self._ch.update_person(actor, email, name, admin, workspace_id, role, game_ids)
+        return self._ch.update_person(
+            actor, email, name, admin, workspace_id, role, game_ids, all_games
+        )
 
     def remove_person(self, actor, email, workspace_id=None):
         """Takes someone out of one workspace, or (without one) out of the team altogether."""

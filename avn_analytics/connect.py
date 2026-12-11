@@ -1,8 +1,9 @@
 """Connect to AVN Analytics: the Unity editor plugin finds or creates a game by bundle ID and
 gets its ingest keys, so a developer never has to ask the owner for one (docs/connect.md).
 
-- One global provisioning token (`avnp_…`), made, rotated and revoked by an admin, kept as a
-  hash. It does this one call and nothing else.
+- One global provisioning token (`avnp_…`), made, rotated and revoked by an admin. Its hash
+  checks requests; its text is kept beside it (like game API keys) so an admin can copy it again,
+  and is dropped when the token is replaced or revoked. It does this one call and nothing else.
 - A game that does not exist yet is made at once, with a working key, but waits for the owner:
   its events are stored as normal while it is pending. Approving makes it a normal game in a
   workspace; denying switches its keys off (events stay) and hides it.
@@ -124,12 +125,13 @@ class Connect:
             "prefix": active["prefix"] if active else None,
             "created_at": active["created_at"] if active else None,
             "created_by": active["created_by"] if active else None,
+            "has_text": bool(active and active.get("token")),
             "earlier": len(rows) - (1 if active else 0),
         }
 
     def issue_token(self, actor):
-        """Make the token (the one before it, if any, stops working) and return its text,
-        which is shown this once: only a hash is kept."""
+        """Make the token (the one before it, if any, stops working) and return its text.
+        The text stays readable by an admin (`token_text`) until the token is replaced."""
         raw = TOKEN_PREFIX + secrets.token_urlsafe(32)
         with registry_lock:
             now = timestamp()
@@ -141,6 +143,7 @@ class Connect:
                     {
                         "id": str(uuid4()),
                         "token_hash": _digest(raw),
+                        "token": raw,
                         "prefix": raw[: len(TOKEN_PREFIX) + 4],
                         "created_at": now,
                         "created_by": getattr(actor, "email", str(actor)),
@@ -148,11 +151,17 @@ class Connect:
                         "revoked_by": "",
                     },
                     *[
-                        {**row, "revoked_at": now, "revoked_by": getattr(actor, "email", "")}
+                        {
+                            **row,
+                            "token": None,
+                            "revoked_at": now,
+                            "revoked_by": getattr(actor, "email", ""),
+                        }
                         for row in old
                     ],
                 ],
             )
+            self._drop_old_text()
         self.accounts.audit(actor, "connect.token_rotate" if rotated else "connect.token_create")
         return {"token": raw, **self.token_view()}
 
@@ -164,12 +173,35 @@ class Connect:
             self.records.write(
                 "connect_tokens",
                 [
-                    {**row, "revoked_at": timestamp(), "revoked_by": getattr(actor, "email", "")}
+                    {
+                        **row,
+                        "token": None,
+                        "revoked_at": timestamp(),
+                        "revoked_by": getattr(actor, "email", ""),
+                    }
                     for row in old
                 ],
             )
+            self._drop_old_text()
         self.accounts.audit(actor, "connect.token_revoke")
         return self.token_view()
+
+    def _drop_old_text(self):
+        """The new row versions hold no text; merge now so the old versions' text is gone from
+        the table's parts too, not only hidden from reads."""
+        try:
+            self.storage.clickhouse.writer.command("OPTIMIZE TABLE connect_tokens FINAL")
+        except Exception:  # the logical delete already happened; the merge is the tidy-up
+            logger.warning("Could not merge connect_tokens after dropping a token's text")
+
+    def token_text(self, actor):
+        """The active token's text for an admin (written to the activity log), or None for a
+        token made before the text was kept."""
+        active = next((row for row in reversed(self._tokens()) if row["revoked_at"] is None), None)
+        if active is None:
+            raise HTTPException(404, "There is no active token")
+        self.accounts.audit(actor, "connect.token_reveal")
+        return {"token": active.get("token") or None}
 
     def _check_token(self, raw):
         row = self.records.one("connect_tokens", token_hash=_digest(raw)) if raw else None
