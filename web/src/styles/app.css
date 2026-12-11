@@ -728,6 +728,9 @@ tr:hover .heat-n.on-hover, tr:focus-within .heat-n.on-hover { opacity: 1; }
 .settings-facts > div { display: grid; grid-template-columns: 140px minmax(0, 1fr); align-items: center; gap: 4px 12px; padding: 7px 16px; min-height: 38px; border-top: 1px solid var(--line); }
 .settings-section .panel-header + .settings-facts > div:first-child { border-top: 0; }
 .settings-facts dt { color: var(--muted); }
+.key-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.key-row code { min-width: 0; overflow-wrap: anywhere; }
+.key-row .link-button { flex-shrink: 0; white-space: nowrap; color: var(--muted); }
 .settings-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .settings-value { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .settings-notes dd { white-space: pre-wrap; }

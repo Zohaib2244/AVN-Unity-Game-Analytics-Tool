@@ -114,6 +114,10 @@ class Stack:
         return self.admin.get("/v1/audit", headers=AUTH).json()
 
 
+def keys_of(stack, game_id):
+    return stack.storage.records.rows("api_keys", game_id=game_id)
+
+
 def make_stack(tmp_path, monkeypatch, ingest_peer="198.51.100.7", **options):
     from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -357,8 +361,8 @@ def test_second_call_finds_the_same_games_and_keys(stack):
         assert second["platforms"][platform]["status"] == "pending"
     assert second["request_id"] is None
     assert len(stack.requests()) == 1  # no second request for games that already wait
-    keys = stack.storage.list_keys(first["platforms"]["android"]["game_id"])
-    assert [key["label"] for key in keys] == ["connect"]
+    keys = keys_of(stack, first["platforms"]["android"]["game_id"])
+    assert len(keys) == 1 and keys[0]["api_key"] == first["platforms"]["android"]["api_key"]
 
 
 def test_one_platform_only(stack):
@@ -528,7 +532,7 @@ def test_deny_switches_keys_off_and_keeps_events(stack):
     assert stack.events_in(game_id) == 2  # nothing was deleted
     assert stack.games() == []
     assert stack.admin.get(f"/v1/games/{game_id}", headers=AUTH).status_code == 404
-    assert all(key["revoked_at"] for key in stack.storage.list_keys(game_id))
+    assert all(key["revoked_at"] for key in keys_of(stack, game_id))
     # Connecting again says so, with no key.
     again = stack.call(token)
     assert again.status_code == 403
@@ -1040,13 +1044,13 @@ def test_deny_in_the_admin_process_stops_a_hot_key_in_ingest_within_a_second(sta
     assert stack.send(key, [event()]).status_code == 200
 
 
-def test_a_key_switched_off_by_hand_also_stops_in_ingest_quickly(stack):
+def test_a_key_replaced_by_hand_also_stops_in_ingest_quickly(stack):
     answer = stack.call(stack.new_token()).json()
     key = answer["platforms"]["android"]["api_key"]
     game_id = answer["platforms"]["android"]["game_id"]
     for _ in range(2):  # the first batch's own writes move the generation: the second is cached
         assert stack.send(key, [event()]).status_code == 200
-    stack.storage.game_records.delete_key(game_id, stack.storage.list_keys(game_id)[0]["id"])
+    stack.storage.replace_key(game_id)
     time.sleep(game_records.APPROVAL_CHECK_SECONDS + 0.2)
     assert stack.send(key, [event()]).status_code == 401
 
@@ -1439,166 +1443,11 @@ def ask(stack, token, bundle="com.old.game", **changes):
     return response, response.json()["platforms"]["android"]
 
 
-def test_an_admin_made_game_gets_a_key_request_not_a_key(stack):
-    token = stack.new_token()
-    game = admin_game(stack)
-    response, answer = ask(stack, token)
-    assert response.status_code == 200  # waiting is not an error
-    assert answer["game_id"] == game["id"] and answer["status"] == "awaiting_approval"
-    assert answer["api_key"] is None and answer["created"] is False
-    assert answer["request_kind"] == "key" and answer["request_id"]
-    assert "owner" in answer["message"]
-    assert response.json()["request_id"] == answer["request_id"]
-    # Nothing was given out or changed on the game.
-    assert [key["label"] for key in stack.storage.list_keys(game["id"])] == ["initial"]
-    assert stack.storage.records.one("games", id=game["id"])["approval"] == "approved"
-    (view,) = stack.requests()
-    assert view["kind"] == "key" and view["status"] == "pending" and view["name"] == "Old Game"
-    assert view["platforms"][0]["bundle_id"] == "com.old.game"
-    # The owner's push: who wants a key for which game, with the signed buttons.
-    stack.connect.wait_for_pushes()
-    ((_, payload, _),) = stack.pushes
-    assert "Dana Dev wants a key for Old Game (Android)" in payload["message"]
-    labels = [item["label"] for item in payload["actions"]]
-    assert labels == ["Open", "Approve", "Deny"]
-    assert payload["actions"][1]["url"].startswith(f"{PUBLIC}/v1/connect/actions/{view['id']}/")
-    entry = next(item for item in stack.audit() if item["action"] == "connect.key_request")
-    assert entry["detail"].startswith("Old Game (android)")
-
-
-def test_asking_again_reuses_the_open_key_request_and_sends_no_second_push(stack):
-    token = stack.new_token()
-    admin_game(stack)
-    _, first = ask(stack, token)
-    for _ in range(3):
-        _, again = ask(stack, token)
-        assert again["status"] == "awaiting_approval" and again["request_id"] == first["request_id"]
-    # Even from another machine or person.
-    _, other = ask(
-        stack,
-        token,
-        requested_by={"name": "Eve Other", "email": "eve@example.com", "machine": "EVE-PC"},
-    )
-    assert other["request_id"] == first["request_id"]
-    assert len(stack.requests()) == 1
-    stack.connect.wait_for_pushes()
-    assert len(stack.pushes) == 1
-
-
-def test_approving_a_key_request_gives_the_next_connect_the_connect_key(stack):
-    token = stack.new_token()
-    game = admin_game(stack)
-    _, waiting = ask(stack, token)
-    approved = stack.admin.post(
-        f"/v1/connect/requests/{waiting['request_id']}/approve", headers=AUTH
-    )
-    assert approved.status_code == 200 and approved.json()["status"] == "approved"
-    _, answer = ask(stack, token)
-    assert answer["status"] == "approved" and answer["api_key"]
-    assert answer["api_key"] != game["key"]["api_key"] and answer["created"] is False
-    assert ask(stack, token)[1]["api_key"] == answer["api_key"]  # the same key every time
-    labels = sorted(key["label"] for key in stack.storage.list_keys(game["id"]))
-    assert labels == ["connect", "initial"]
-    assert stack.send(answer["api_key"], [event()]).status_code == 200
-    # The game itself is as it was, and no second request was made.
-    assert stack.storage.records.one("games", id=game["id"])["approval"] == "approved"
-    assert len(stack.requests()) == 1
-    entry = next(item for item in stack.audit() if item["action"] == "connect.key_approve")
-    assert entry
-
-
-def test_a_key_request_can_be_approved_from_the_phone_link(stack):
-    token = stack.new_token()
-    admin_game(stack)
-    _, waiting = ask(stack, token)
-    assert action(stack, waiting["request_id"], "approve").json()["result"] == "done"
-    assert ask(stack, token)[1]["api_key"]
-    assert stack.requests()[0]["decided_via"] == "ntfy"
-
-
-def test_denying_a_key_request_leaves_the_game_and_its_keys_alone(stack):
-    token = stack.new_token()
-    game = admin_game(stack)
-    _, waiting = ask(stack, token)
-    denied = stack.admin.post(f"/v1/connect/requests/{waiting['request_id']}/deny", headers=AUTH)
-    assert denied.status_code == 200 and denied.json()["status"] == "denied"
-    response, answer = ask(stack, token)
-    assert response.status_code == 403  # every platform is denied
-    assert answer["status"] == "denied" and answer["api_key"] is None and answer["message"]
-    assert response.json()["detail"]
-    # The admin's own key still works, the game is listed, nothing was revoked.
-    assert stack.send(game["key"]["api_key"], [event()]).status_code == 200
-    assert [item["id"] for item in stack.games()] == [game["id"]]
-    assert all(key["revoked_at"] is None for key in stack.storage.list_keys(game["id"]))
-    stack.connect.wait_for_pushes()
-    assert len(stack.pushes) == 1  # asking again after a no doesn't ask the owner again
-    # The owner can change their mind.
-    assert (
-        stack.admin.post(
-            f"/v1/connect/requests/{waiting['request_id']}/approve", headers=AUTH
-        ).status_code
-        == 200
-    )
-    assert ask(stack, token)[1]["api_key"]
-
-
-def test_a_key_request_cannot_be_edited_or_given_an_icon_or_a_workspace(stack):
-    token = stack.new_token()
-    game = admin_game(stack)
-    _, waiting = ask(stack, token)
-    request_id = waiting["request_id"]
-    assert (
-        stack.admin.patch(
-            f"/v1/connect/requests/{request_id}", headers=AUTH, json={"name": "Renamed"}
-        ).status_code
-        == 409
-    )
-    icon = stack.admin.put(
-        f"/v1/connect/requests/{request_id}/icon",
-        headers={**AUTH, "Content-Type": "image/png"},
-        content=png(32, 32),
-    )
-    assert icon.status_code == 409
-    other = stack.admin.post("/v1/workspaces", headers=AUTH, json={"name": "Elsewhere"}).json()
-    stack.admin.post(
-        f"/v1/connect/requests/{request_id}/approve",
-        headers=AUTH,
-        json={"workspace_id": other["id"]},
-    )
-    moved = stack.storage.records.one("games", id=game["id"])
-    assert moved["name"] == "Old Game" and moved["workspace_id"] != other["id"]
-    assert not (stack.settings.data_dir / "icons" / f"{game['id']}.png").exists()
-
-
-def test_a_mixed_call_gives_new_games_their_key_and_asks_for_the_old_one(stack):
-    token = stack.new_token()
-    admin_game(stack, bundle="com.old.game", platform="android")
-    answer = stack.call(
-        token, body(android_bundle_id="com.old.game", ios_bundle_id="com.new.iosgame")
-    )
-    assert answer.status_code == 200
-    platforms = answer.json()["platforms"]
-    assert (
-        platforms["android"]["status"] == "awaiting_approval"
-        and not platforms["android"]["api_key"]
-    )
-    assert platforms["ios"]["status"] == "pending" and platforms["ios"]["api_key"]
-    assert platforms["ios"]["created"] is True and platforms["ios"]["request_kind"] == "game"
-    assert {view["kind"] for view in stack.requests()} == {"game", "key"}
-    stack.connect.wait_for_pushes()
-    assert len(stack.pushes) == 2  # one for the new game, one for the key
-
-
 def test_the_icon_never_touches_a_game_an_admin_made(stack):
     token = stack.new_token()
     game = admin_game(stack)
-    _, waiting = ask(stack, token, icon=b64(png(32, 32)))
+    response, answer = ask(stack, token, icon=b64(png(32, 32)))
     icon_file = stack.settings.data_dir / "icons" / f"{game['id']}.png"
-    assert not icon_file.exists()
-    assert stack.storage.records.one("games", id=game["id"])["icon_updated_at"] is None
-    # Not even once the owner has said yes.
-    stack.admin.post(f"/v1/connect/requests/{waiting['request_id']}/approve", headers=AUTH)
-    response, answer = ask(stack, token, icon=b64(png(48, 48)))
     assert answer["api_key"] and response.json()["icon"] == "kept"
     assert not icon_file.exists()
     assert stack.storage.records.one("games", id=game["id"])["icon_updated_at"] is None
@@ -1608,6 +1457,283 @@ def test_the_icon_never_touches_a_game_an_admin_made(stack):
     assert (
         stack.settings.data_dir / "icons" / f"{made['platforms']['android']['game_id']}.png"
     ).exists()
+
+
+def counts(stack):
+    stack.connect.wait_for_pushes()
+    records = stack.storage.records
+    return {
+        "games": len(records.rows("games")),
+        "keys": len(records.rows("api_keys")),
+        "requests": len(records.rows("connect_requests")),
+        "audit": len(stack.audit()),
+        "pushes": len(stack.pushes),
+        "icons": len(list((stack.settings.data_dir / "icons").iterdir())),
+    }
+
+
+def test_an_admin_made_game_gets_its_key_with_no_request_and_no_alert(stack):
+    token = stack.new_token()
+    game = admin_game(stack)
+    before = counts(stack)
+    response, answer = ask(stack, token)
+    assert response.status_code == 200
+    assert answer["game_id"] == game["id"] and answer["status"] == "approved"
+    assert answer["api_key"] == game["key"]["api_key"] and answer["created"] is False
+    assert answer["request_id"] is None and answer["request_kind"] is None
+    assert response.json()["request_id"] is None and "dry_run" not in response.json()
+    stack.connect.wait_for_pushes()
+    after = counts(stack)
+    assert after["requests"] == before["requests"] and after["pushes"] == before["pushes"] == 0
+    assert after["keys"] == before["keys"] and stack.requests() == []
+    assert stack.send(answer["api_key"], [event()]).status_code == 200
+
+
+def test_two_machines_get_the_same_key(stack):
+    token = stack.new_token()
+    admin_game(stack)
+    _, first = ask(stack, token)
+    _, other = ask(
+        stack,
+        token,
+        requested_by={"name": "Eve Other", "email": "eve@example.com", "machine": "EVE-PC"},
+    )
+    assert first["api_key"] and other["api_key"] == first["api_key"]
+    assert len(keys_of(stack, first["game_id"])) == 1
+
+
+def test_a_pending_game_gets_its_key(stack):
+    token = stack.new_token()
+    first = stack.call(token, body(ios_bundle_id=None)).json()["platforms"]["android"]
+    again = stack.call(token, body(ios_bundle_id=None)).json()["platforms"]["android"]
+    assert first["status"] == again["status"] == "pending"
+    assert again["api_key"] == first["api_key"] and again["created"] is False
+
+
+def test_denied_and_archived_games_get_no_key(stack):
+    token = stack.new_token()
+    made = stack.call(token, body(ios_bundle_id=None)).json()["platforms"]["android"]
+    stack.admin.post(f"/v1/connect/requests/{made['request_id']}/deny", headers=AUTH)
+    response, answer = ask(stack, token, "com.panda.puzzle")
+    assert response.status_code == 403
+    assert answer["status"] == "denied" and answer["api_key"] is None
+    archived = admin_game(stack, name="Shelved", bundle="com.shelved.game")
+    stack.admin.patch(f"/v1/games/{archived['id']}", headers=AUTH, json={"archived": True})
+    response, answer = ask(stack, token, "com.shelved.game")
+    assert response.status_code == 403
+    assert answer["status"] == "archived" and answer["api_key"] is None
+
+
+def test_a_mixed_call_gives_every_found_game_its_key_and_makes_the_new_one(stack):
+    token = stack.new_token()
+    old = admin_game(stack, bundle="com.old.game", platform="android")
+    answer = stack.call(
+        token, body(android_bundle_id="com.old.game", ios_bundle_id="com.new.iosgame")
+    )
+    assert answer.status_code == 200
+    platforms = answer.json()["platforms"]
+    assert platforms["android"]["status"] == "approved"
+    assert platforms["android"]["api_key"] == old["key"]["api_key"]
+    assert platforms["ios"]["status"] == "pending" and platforms["ios"]["api_key"]
+    assert platforms["ios"]["created"] is True and platforms["ios"]["request_kind"] == "game"
+    assert [view["kind"] for view in stack.requests()] == ["game"]
+    stack.connect.wait_for_pushes()
+    assert len(stack.pushes) == 1
+
+
+def test_a_game_with_two_active_keys_answers_with_the_newest(stack):
+    token = stack.new_token()
+    game = admin_game(stack)
+    newer = stack.storage.game_records._new_key(game["id"], "whatever")
+    _, answer = ask(stack, token)
+    assert answer["api_key"] == newer["api_key"] != game["key"]["api_key"]
+    assert len(keys_of(stack, game["id"])) == 2  # nothing is revoked or made
+    shown = stack.admin.get(f"/v1/games/{game['id']}/key", headers=AUTH).json()
+    assert shown["api_key"] == newer["api_key"]
+    # Any working key still ingests.
+    assert stack.send(game["key"]["api_key"], [event()]).status_code == 200
+
+
+def test_connect_makes_a_key_only_for_a_game_without_a_working_one(stack):
+    token = stack.new_token()
+    game = admin_game(stack)
+    old = keys_of(stack, game["id"])[0]
+    stack.storage.records.write("api_keys", [{**old, "revoked_at": "2026-01-01T00:00:00.000000Z"}])
+    _, answer = ask(stack, token)
+    assert answer["api_key"] and answer["api_key"] != game["key"]["api_key"]
+    assert ask(stack, token)[1]["api_key"] == answer["api_key"]
+    assert len(keys_of(stack, game["id"])) == 2
+
+
+def test_replacing_the_key_switches_the_old_one_off_and_connect_follows(stack):
+    token = stack.new_token()
+    game = admin_game(stack)
+    old = game["key"]["api_key"]
+    assert stack.send(old, [event()]).status_code == 200
+    replaced = stack.admin.post(f"/v1/games/{game['id']}/key/replace", headers=AUTH)
+    assert replaced.status_code == 200
+    new = replaced.json()["api_key"]
+    assert new != old and replaced.json()["revoked"] == 1
+    time.sleep(game_records.APPROVAL_CHECK_SECONDS + 0.2)
+    assert stack.send(old, [event()]).status_code == 401
+    assert stack.send(new, [event()]).status_code == 200
+    _, answer = ask(stack, token)
+    assert answer["api_key"] == new
+    assert [key["api_key"] for key in keys_of(stack, game["id"]) if not key["revoked_at"]] == [new]
+    assert any(item["action"] == "key.replace" for item in stack.audit())
+
+
+def test_there_is_no_route_to_add_a_second_key(stack):
+    game = admin_game(stack)
+    base = f"/v1/games/{game['id']}"
+    for path in ("/keys", "/key"):
+        for method in ("post", "put", "delete"):
+            response = stack.admin.request(method, base + path, headers=AUTH, json={"label": "2"})
+            assert response.status_code in (404, 405), (method, path)
+    assert stack.admin.get(base + "/keys", headers=AUTH).status_code == 404
+    assert len(keys_of(stack, game["id"])) == 1
+
+
+# ---- dry run
+
+
+def test_dry_run_writes_nothing_and_says_new_for_an_unknown_bundle_id(stack):
+    token = stack.new_token()
+    before = counts(stack)
+    response = stack.call(token, body(dry_run=True))
+    assert response.status_code == 200
+    answer = response.json()
+    assert answer["dry_run"] is True and answer["request_id"] is None
+    for platform, bundle in (("android", "com.panda.puzzle"), ("ios", "com.panda.puzzle")):
+        entry = answer["platforms"][platform]
+        assert entry["status"] == "new" and entry["api_key"] is None
+        assert entry["game_id"] is None and entry["bundle_id"] == bundle
+        assert entry["created"] is False and entry["message"]
+    stack.connect.wait_for_pushes()
+    assert counts(stack) == before
+    assert stack.requests() == [] and stack.games() == []
+
+
+def test_dry_run_answers_the_real_state_of_known_games_without_a_key(stack):
+    token = stack.new_token()
+    real = stack.call(token, body(ios_bundle_id=None)).json()["platforms"]["android"]
+    hand = admin_game(stack, bundle="com.old.game")
+    denied = stack.call(
+        token, body(android_bundle_id="com.denied.game", ios_bundle_id=None)
+    ).json()["platforms"]["android"]
+    stack.admin.post(f"/v1/connect/requests/{denied['request_id']}/deny", headers=AUTH)
+    before = counts(stack)
+    asked = stack.call(
+        token,
+        body(android_bundle_id="com.panda.puzzle", ios_bundle_id="com.new.iosgame", dry_run=True),
+    ).json()
+    assert asked["dry_run"] is True
+    assert asked["platforms"]["android"]["status"] == "pending"
+    assert asked["platforms"]["android"]["game_id"] == real["game_id"]
+    assert asked["platforms"]["ios"]["status"] == "new"
+    for bundle, status in (("com.old.game", "approved"), ("com.denied.game", "denied")):
+        sent = body(android_bundle_id=bundle, ios_bundle_id=None, dry_run=True)
+        response = stack.call(token, sent)
+        entry = response.json()["platforms"]["android"]
+        assert entry["status"] == status and entry["api_key"] is None
+        assert response.json()["dry_run"] is True
+        assert response.status_code == (200 if status == "approved" else 403)
+        if status == "approved":
+            assert entry["game_id"] == hand["id"]
+    stack.admin.patch(f"/v1/games/{hand['id']}", headers=AUTH, json={"archived": True})
+    entry = stack.call(
+        token, body(android_bundle_id="com.old.game", ios_bundle_id=None, dry_run=True)
+    ).json()["platforms"]["android"]
+    assert entry["status"] == "archived" and entry["api_key"] is None
+    after = counts(stack)
+    assert {k: after[k] for k in ("games", "keys", "requests", "pushes")} == {
+        k: before[k] for k in ("games", "keys", "requests", "pushes")
+    }
+
+
+def test_dry_run_does_not_touch_the_audit_log_icon_or_the_waiting_cap(tmp_path, monkeypatch):
+    for stack in make_stack(tmp_path, monkeypatch, connect_max_pending=1):
+        token = stack.new_token()
+        stack.call(token, body(ios_bundle_id=None))
+        before = counts(stack)
+        response = stack.call(
+            token,
+            body(
+                android_bundle_id="com.other.game",
+                ios_bundle_id=None,
+                dry_run=True,
+                icon=b64(png(32, 32)),
+            ),
+        )
+        assert response.status_code == 200 and "icon" not in response.json()
+        assert response.json()["platforms"]["android"]["status"] == "new"
+        assert counts(stack) == before
+        # The real call is refused by the cap, as ever.
+        real = stack.call(token, body(android_bundle_id="com.other.game", ios_bundle_id=None))
+        assert real.status_code == 429
+
+
+# ---- old key requests
+
+
+def old_key_request(stack, token, game, status="pending"):
+    stack.call(token, body(android_bundle_id="com.seed.game", ios_bundle_id=None))
+    seed = next(
+        view for view in stack.requests() if view["platforms"][0]["bundle_id"] == "com.seed.game"
+    )
+    row = stack.storage.records.one("connect_requests", id=seed["id"])
+    request_id = str(uuid4())
+    stack.storage.records.write(
+        "connect_requests",
+        [
+            {
+                **row,
+                "id": request_id,
+                "kind": "key",
+                "status": status,
+                "android_game_id": game["id"],
+                "ios_game_id": None,
+            }
+        ],
+    )
+    return request_id
+
+
+def test_old_open_key_requests_are_closed_without_an_alert(stack):
+    token = stack.new_token()
+    game = admin_game(stack)
+    waiting = old_key_request(stack, token, game)
+    decided = old_key_request(stack, token, game, status="approved")
+    stack.connect.wait_for_pushes()
+    pushes = len(stack.pushes)
+    assert stack.connect.pending_count() == 1  # the seed game's own request only
+    assert stack.connect.close_key_requests() == 1
+    row = stack.storage.records.one("connect_requests", id=waiting)
+    assert row["status"] == "closed" and row["decided_via"].startswith("Each game has one key")
+    assert row["decided_at"] and row["decided_by"] == "system"
+    assert stack.storage.records.one("connect_requests", id=decided)["status"] == "approved"
+    assert stack.connect.close_key_requests() == 0  # again: nothing left
+    assert len(stack.pushes) == pushes
+    # The Requests page lists neither as waiting (or at all), and the badge ignores them.
+    assert all(view["kind"] != "key" for view in stack.requests())
+    assert stack.connect.pending_count() == 1
+    # A closed request can't be decided.
+    for decision in ("approve", "deny"):
+        assert (
+            stack.admin.post(f"/v1/connect/requests/{waiting}/{decision}", headers=AUTH).status_code
+            == 409
+        )
+    # The game gets its key from connect as before.
+    assert ask(stack, token)[1]["api_key"] == game["key"]["api_key"]
+
+
+def test_the_servers_start_closes_old_key_requests(stack):
+    token = stack.new_token()
+    game = admin_game(stack)
+    waiting = old_key_request(stack, token, game)
+    with TestClient(create_app(stack.settings), client=("198.51.100.8", 6000)):
+        pass
+    assert stack.storage.records.one("connect_requests", id=waiting)["status"] == "closed"
 
 
 def test_a_game_made_through_connect_keeps_getting_its_key_at_once(stack):
@@ -1620,42 +1746,6 @@ def test_a_game_made_through_connect_keeps_getting_its_key_at_once(stack):
     approved = stack.call(token, body(ios_bundle_id=None)).json()["platforms"]["android"]
     assert approved["status"] == "approved" and approved["api_key"] == first["api_key"]
     assert [view["kind"] for view in stack.requests()] == ["game"]  # no key request
-
-
-def test_key_requests_count_toward_the_waiting_cap_and_the_badge(tmp_path, monkeypatch):
-    for stack in make_stack(tmp_path, monkeypatch, connect_max_pending=2):
-        token = stack.new_token()
-        for index in range(3):
-            admin_game(stack, name=f"Old {index}", bundle=f"com.old.g{index}")
-        assert ask(stack, token, "com.old.g0")[1]["status"] == "awaiting_approval"
-        assert ask(stack, token, "com.old.g1")[1]["status"] == "awaiting_approval"
-        refused = stack.call(token, body(ios_bundle_id=None, android_bundle_id="com.old.g2"))
-        assert refused.status_code == 429
-        assert len(stack.requests()) == 2
-        # An open request is still answered while the cap is full.
-        assert ask(stack, token, "com.old.g0")[1]["status"] == "awaiting_approval"
-        mine = stack.admin.get("/v1/me", headers=stack.as_user(BOSS)).json()
-        assert mine["pending_requests"] == 2
-
-
-def test_a_workspace_delete_closes_a_key_request_for_a_deleted_game(stack):
-    token = stack.new_token()
-    other = stack.admin.post("/v1/workspaces", headers=AUTH, json={"name": "Spare"}).json()["id"]
-    game = admin_game(stack)
-    home = stack.storage.records.one("games", id=game["id"])["workspace_id"]
-    name = next(
-        w["name"] for w in stack.admin.get("/v1/workspaces", headers=AUTH).json() if w["id"] == home
-    )
-    ask(stack, token)
-    gone = stack.admin.delete(
-        f"/v1/workspaces/{home}",
-        headers=AUTH,
-        params={"confirm": name, "delete_games": "true"},
-    )
-    assert gone.status_code == 200, gone.text
-    (view,) = stack.requests()
-    assert view["status"] == "denied" and view["decided_via"] == "workspace deleted"
-    assert other
 
 
 # ---- members with "all games"

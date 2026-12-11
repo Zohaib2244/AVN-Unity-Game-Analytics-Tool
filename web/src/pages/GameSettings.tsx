@@ -9,7 +9,7 @@ import { errorStatus, useRead, write } from '@/api';
 import { useSession } from '@/app/session';
 import { gamePath, gameURL } from '@/lib/games';
 import { displayDate, fileSize, number, platformLabel } from '@/lib/format';
-import type { AccessPerson, EnvironmentFix, EnvironmentFixes, EnvironmentSeen, Game, GameDetail } from '@/lib/types';
+import type { AccessPerson, ApiKey, EnvironmentFix, EnvironmentFixes, EnvironmentSeen, Game, GameDetail } from '@/lib/types';
 import { AccessPicker } from '@/components/AccessPicker';
 import { Activity } from '@/components/Activity';
 import { ConfirmDialog, DialogShell, Heading, LoadError, QueryRegion, Skeleton, useNotify, type ToastAction } from '@/components/feedback';
@@ -24,14 +24,47 @@ import { VersionDataPanel } from './VersionData';
 const WRONG = ['development', 'test', 'debug'];
 
 /* ─── Delete: permanent, so it asks for the bundle ID (feedback.md "Undo vs confirm") ─── */
-export function DeleteGameDialog({ game, open, onClose, onConfirm, busy }: { game: Pick<GameDetail, 'name' | 'bundle_id' | 'keys_total' | 'events'>; open: boolean; onClose: () => void; onConfirm: () => void; busy?: boolean }): ReactElement {
+export function DeleteGameDialog({ game, open, onClose, onConfirm, busy }: { game: Pick<GameDetail, 'name' | 'bundle_id' | 'events'>; open: boolean; onClose: () => void; onConfirm: () => void; busy?: boolean }): ReactElement {
   return (
     <ConfirmDelete open={open} onClose={onClose} onConfirm={onConfirm} name={game.bundle_id} title={`Delete ${game.name}?`} confirmLabel="Delete game" busy={busy}
       consequences={[
-        `The game and its ${number(game.keys_total)} API key${game.keys_total === 1 ? '' : 's'}. Shipped builds using them will stop sending data.`,
+        'The game and its API key. Shipped builds using the key will stop sending data.',
         `The server keeps ${number(game.events)} events for manual recovery.`,
         'If you only want to pause collection, archive the game instead.',
       ]} />
+  );
+}
+
+/* ─── The game's one API key: masked, Show and Copy; replacing it asks for the bundle ID ─── */
+const maskKey = (key: string): string => `${key.slice(0, 12)}…${key.slice(-4)}`;
+
+export function ApiKeyPanel({ game }: { game: Game }): ReactElement {
+  const query = useRead<ApiKey>(`${gameURL(game)}/key`);
+  const [shown, setShown] = useState(false);
+  const key = query.data;
+  return (
+    <section className="panel settings-section">
+      <div className="panel-header"><h2>API key</h2></div>
+      <dl className="settings-facts">
+        <div><dt title="Games send events with this key in the X-API-Key header.">Key</dt>
+          <dd className="key-row">{key ? (
+            <>
+              <code>{shown ? key.api_key : maskKey(key.api_key)}</code>
+              <button type="button" className="link-button small" aria-pressed={shown} onClick={() => setShown(!shown)}>{shown ? 'Hide' : 'Show'}</button>
+              <CopyButton text={key.api_key} label="Copy key" done="Key copied." />
+            </>
+          ) : query.isError ? 'No working key' : '…'}</dd></div>
+        {key ? <div><dt>Created</dt><dd>{displayDate(key.created_at)}</dd></div> : null}
+      </dl>
+    </section>
+  );
+}
+
+export function ReplaceKeyDialog({ game, open, onClose, onConfirm, busy }: { game: Pick<Game, 'name' | 'bundle_id'>; open: boolean; onClose: () => void; onConfirm: () => void; busy?: boolean }): ReactElement {
+  return (
+    <ConfirmDelete open={open} onClose={onClose} onConfirm={onConfirm} name={game.bundle_id} busy={busy}
+      title={`Replace the key of ${game.name}?`} confirmLabel="Replace key"
+      consequences={['The current key. It stops working at once: builds already shipped with it stop sending events until they are updated with the new key.']} />
   );
 }
 
@@ -171,6 +204,8 @@ export function GameSettingsPage({ game }: { game: Game }): ReactElement {
   const [editing, setEditing] = useState(false);
   const [moving, setMoving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [replacingKey, setReplacingKey] = useState(false);
+  const [keyBusy, setKeyBusy] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [target, setTarget] = useState(() => me.workspaces.find((item) => item.id !== workspace)?.id || '');
   const variants = variantsOf(game);
@@ -245,10 +280,10 @@ export function GameSettingsPage({ game }: { game: Game }): ReactElement {
               <div><dt title="Send batches with an API key in the X-API-Key header.">Endpoint</dt><dd className="copy-row"><code>POST {overview.ingest_url}</code><CopyButton text={overview.ingest_url} label="Copy endpoint" done="Endpoint copied." /></dd></div>
               {detail.sdk_version || detail.plugin_version ? <div><dt title={detail.sdk_seen_at ? `Last reported ${displayDate(detail.sdk_seen_at)}` : undefined}>SDK</dt><dd>{[detail.sdk_version, detail.plugin_version ? `plugin ${detail.plugin_version}` : ''].filter(Boolean).join(' · ')}</dd></div> : null}
               <div><dt>Game ID</dt><dd className="copy-row"><code>{detail.id}</code><CopyButton text={detail.id} label="Copy game ID" done="Game ID copied." /></dd></div>
-              <div><dt>API keys</dt><dd className="settings-value"><span>{number(detail.keys_active)} active · {number(detail.keys_total)} created</span><Link className="button" to={gamePath(game, 'keys')}><Ico name="key" size={15} /> Manage API keys</Link></dd></div>
             </dl>
             {/^https:\/\/(?!localhost|127\.)/.test(overview.ingest_url) ? null : <p className="help settings-note">Set <code>AVN_PUBLIC_INGEST_URL</code> to show the public endpoint.</p>}
           </section>
+          <ApiKeyPanel game={game} />
           {manage ? <AccessPanel game={game} /> : null}
           <section className="panel settings-section">
             <div className="panel-header"><h2>Data collection</h2></div>
@@ -284,6 +319,7 @@ export function GameSettingsPage({ game }: { game: Game }): ReactElement {
               <div className="panel-header"><h2>Danger zone</h2></div>
               <div className="panel-body">
                 <div className="danger-row"><p>{archived ? 'Resume collection and accept queued events.' : 'Pause collection. You can restore the game at any time.'}</p><button type="button" className="button" onClick={() => void (archived ? restore() : archive())}>{archived ? 'Restore game' : 'Archive game'}</button></div>
+                <div className="danger-row"><p>Make a new key. Builds with the old one stop sending.</p><button type="button" className="button danger" onClick={() => setReplacingKey(true)}>Replace key</button></div>
                 <div className="danger-row"><p>Remove the game and its keys. The server keeps its events.</p><button type="button" className="button danger" onClick={() => setDeleting(true)}>Delete game</button></div>
               </div>
             </section>
@@ -297,6 +333,11 @@ export function GameSettingsPage({ game }: { game: Game }): ReactElement {
               await refresh();
               await navigate({ to: gamePath(game, 'settings') });
             }} />
+          <ReplaceKeyDialog game={detail} open={replacingKey} busy={keyBusy} onClose={() => { if (!keyBusy) setReplacingKey(false); }}
+            onConfirm={() => void (async () => {
+              setKeyBusy(true);
+              try { await write(`${path}/key/replace`, { method: 'POST' }); setReplacingKey(false); toast('Key replaced. Builds with the old key have stopped sending events.'); } catch (error) { toastError(error); } finally { setKeyBusy(false); }
+            })()} />
           <DeleteGameDialog game={detail} open={deleting} onClose={() => { if (!deleteBusy) setDeleting(false); }} onConfirm={() => void remove()} busy={deleteBusy} />
         </>
       );

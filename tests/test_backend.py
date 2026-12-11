@@ -145,27 +145,42 @@ def test_deduplication_isolation_and_export(backend):
     assert "level" in dictionary
 
 
-def test_key_rotation_and_deletion(backend):
+def test_replace_key_and_no_second_key(backend):
     admin, ingest, _ = backend
     game = register(admin)
-    response = admin.post(f"/v1/games/{game['id']}/keys", headers=AUTH, json={"label": "v2"})
-    assert response.status_code == 201
+    assert (
+        admin.get(f"/v1/games/{game['id']}/key", headers=AUTH).json()["api_key"]
+        == (game["key"]["api_key"])
+    )
+    response = admin.post(f"/v1/games/{game['id']}/key/replace", headers=AUTH)
+    assert response.status_code == 200
     new_key = response.json()
-    assert (
-        admin.delete(f"/v1/games/{game['id']}/keys/{game['key']['id']}", headers=AUTH).status_code
-        == 204
-    )
-    assert (
-        admin.delete(f"/v1/games/{game['id']}/keys/{game['key']['id']}", headers=AUTH).status_code
-        == 404
-    )
-    remaining = admin.get(f"/v1/games/{game['id']}/keys", headers=AUTH).json()
-    assert [key["id"] for key in remaining] == [new_key["id"]]
+    assert new_key["api_key"] != game["key"]["api_key"]
     assert send(ingest, game, [event()]).status_code == 401
     assert send(ingest, {**game, "key": new_key}, [event()]).status_code == 200
-    listing = admin.get(f"/v1/games/{game['id']}/keys", headers=AUTH)
+    listing = admin.get(f"/v1/games/{game['id']}/key", headers=AUTH)
     assert "key_hash" not in listing.text
-    assert listing.json()[0]["api_key"] == new_key["api_key"]
+    assert listing.json()["api_key"] == new_key["api_key"]
+    assert listing.json()["id"] == new_key["id"]
+    audit = admin.get("/v1/audit", headers=AUTH).json()
+    assert any(item["action"] == "key.replace" for item in audit)
+
+
+def test_there_is_no_route_to_add_or_delete_a_key(backend):
+    admin, _, _ = backend
+    game = register(admin)
+    key_id = game["key"]["id"]
+    for method, path, kwargs in (
+        ("post", "/keys", {"json": {"label": "v2"}}),
+        ("get", "/keys", {}),
+        ("delete", f"/keys/{key_id}", {}),
+        ("post", "/key", {"json": {"label": "v2"}}),
+        ("delete", "/key", {}),
+    ):
+        response = getattr(admin, method)(f"/v1/games/{game['id']}{path}", headers=AUTH, **kwargs)
+        assert response.status_code in (404, 405), (method, path, response.status_code)
+    one = [route for route in admin.app.routes if "/keys" in getattr(route, "path", "")]
+    assert not [route for route in one if "{game_id}" in route.path]
 
 
 @pytest.mark.parametrize(
@@ -509,7 +524,7 @@ def test_game_crud_archive_and_delete(backend, monkeypatch):
     assert send(ingest, game, [event()]).status_code == 200
 
     details = admin.get(f"/v1/games/{game['id']}").json()
-    assert details["events"] == 1 and details["keys_active"] == 1 and details["storage_bytes"] > 0
+    assert details["events"] == 1 and details["storage_bytes"] > 0
     assert details["archived_at"] is None and details["notes"] == ""
 
     updated = admin.patch(
@@ -1280,23 +1295,13 @@ def test_workspaces_and_roles(team):
     ]
     assert games(lead, home).status_code == 404
     assert client.get(f"/v1/games/{home_game['id']}", headers=lead).status_code == 404
-    assert client.get(f"/v1/games/{home_game['id']}/keys", headers=lead).status_code == 404
+    assert client.get(f"/v1/games/{home_game['id']}/key", headers=lead).status_code == 404
     assert [g["id"] for g in games(lead, work).json()] == [work_game["id"]]
     assert client.get("/v1/workspaces", headers=lead).json()[0]["role"] == "lead"
     # dev: a member at work, a lead at home
-    assert client.get(f"/v1/games/{work_game['id']}/keys", headers=dev).status_code == 200
-    assert (
-        client.post(
-            f"/v1/games/{work_game['id']}/keys", headers=dev, json={"label": "k"}
-        ).status_code
-        == 403
-    )
-    assert (
-        client.post(
-            f"/v1/games/{home_game['id']}/keys", headers=dev, json={"label": "k"}
-        ).status_code
-        == 201
-    )
+    assert client.get(f"/v1/games/{work_game['id']}/key", headers=dev).status_code == 200
+    assert client.post(f"/v1/games/{work_game['id']}/key/replace", headers=dev).status_code == 403
+    assert client.post(f"/v1/games/{home_game['id']}/key/replace", headers=dev).status_code == 200
     # a member sees only granted games; a lead only manages their own workspace
     assert friend and games(friend, home).json() == []
     assert client.get(f"/v1/games/{home_game['id']}", headers=friend).status_code == 404

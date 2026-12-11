@@ -235,7 +235,6 @@ class Storage:
         )[0]
         size = self.events_bytes(game_id)
         definitions = len(self.records.rows("dictionary", game_id=game_id))
-        rows = self.list_keys(game_id)
         sdk = self.records.one("game_sdk", game_id=game_id) or {}
         return {
             **game,
@@ -244,8 +243,6 @@ class Storage:
             "plugin_version": sdk.get("plugin_version") or None,
             "sdk_seen_at": sdk.get("seen_at"),
             "definitions": definitions,
-            "keys_total": len(rows),
-            "keys_active": sum(row["revoked_at"] is None for row in rows),
             "storage_bytes": size,
             "analytics_thresholds": self.analytics_thresholds(game_id),
         }
@@ -277,14 +274,11 @@ class Storage:
 
     # ---- API keys
 
-    def create_key(self, game_id, label):
-        return self.game_records.create_key(game_id, label)
+    def game_key(self, game_id):
+        return self.game_records.game_key(game_id)
 
-    def list_keys(self, game_id):
-        return self.game_records.list_keys(game_id)
-
-    def delete_key(self, game_id, key_id):
-        return self.game_records.delete_key(game_id, key_id)
+    def replace_key(self, game_id):
+        return self.game_records.replace_key(game_id)
 
     def authorize_ingest(self, raw_key, *, counted=True):
         return self.game_records.authorize_ingest(raw_key, counted=counted)

@@ -53,7 +53,7 @@ export const GAME_SECTIONS = [
   ['overview', 'grid', 'Overview'], ['levels', 'pad', 'Levels'], ['players', 'users', 'Players'], ['sessions', 'pulse', 'Sessions'],
   ['ads', 'flame', 'Ads'], ['acquisition', 'up', 'Acquisition'], ['performance', 'alert', 'Performance'],
   ['exports', 'down', 'Exports'], ['dictionary', 'book', 'Event dictionary'], ['event-setup', 'link', 'Event setup'], ['live', 'pulse', 'Live events'],
-  ['keys', 'key', 'API keys'], ['settings', 'sliders', 'Game settings'],
+  ['settings', 'sliders', 'Game settings'],
 ] as const;
 export type Section = (typeof GAME_SECTIONS)[number][0];
 export const SECTION_TITLES: Record<string, string> = Object.fromEntries(GAME_SECTIONS.map(([key, , label]) => [key, label]));

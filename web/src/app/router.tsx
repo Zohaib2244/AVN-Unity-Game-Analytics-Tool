@@ -25,9 +25,9 @@ const workspaces = createRoute({ getParentRoute: () => rootRoute, path: '/worksp
 const status = createRoute({ getParentRoute: () => rootRoute, path: '/status', component: pageAt('/status').Page, validateSearch: search });
 const usage = createRoute({ getParentRoute: () => rootRoute, path: '/usage', component: pageAt('/usage').Page, validateSearch: search });
 const settings = createRoute({ getParentRoute: () => rootRoute, path: '/settings', component: pageAt('/settings').Page });
-// Old workspace-level pages (/keys?game=…) open inside the game now; the redirect is finished in GameSection
+// Old workspace-level pages open inside the game now (/keys?game=… lands on its settings, where the key is); the redirect is finished in GameSection
 // once the games are known, so here they only keep their query.
-const legacy = LEGACY_PAGES.map((path) => createRoute({ getParentRoute: () => rootRoute, path, validateSearch: search, beforeLoad: ({ search: query }) => { throw redirect({ to: '/games/$gameId/$section', params: { gameId: query.game || '-', section: path.slice(1) }, search: Object.fromEntries(Object.entries(query).filter(([key]) => key !== 'game')) }); } }));
+const legacy = LEGACY_PAGES.map((path) => createRoute({ getParentRoute: () => rootRoute, path, validateSearch: search, beforeLoad: ({ search: query }) => { throw redirect({ to: '/games/$gameId/$section', params: { gameId: query.game || '-', section: path === '/keys' ? 'settings' : path.slice(1) }, search: Object.fromEntries(Object.entries(query).filter(([key]) => key !== 'game')) }); } }));
 
 const routeTree = rootRoute.addChildren([home, games, newGame, gameHome, gameSection, team, requests, agentAccess, workspaces, status, usage, settings, ...legacy]);
 // A page that fails to draw says so inside the shell, so the sidebar and the rest of the app keep working.

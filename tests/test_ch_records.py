@@ -99,7 +99,7 @@ def test_game_delete_retry_finishes_after_key_tombstones(records_storage, monkey
         stop_before(patch, storage.records, "games")
         with pytest.raises(InterruptedWrite):
             storage.delete_game(game["id"], game["bundle_id"])
-    assert storage.list_keys(game["id"]) == []
+    assert storage.records.rows("api_keys", game_id=game["id"]) == []
     assert storage.delete_game(game["id"], game["bundle_id"])["status"] == "deleted"
     assert storage.list_games() == []
 
@@ -437,17 +437,17 @@ def test_ingest_authorization_reuses_a_recent_lookup(records_storage, monkeypatc
     assert lookups == []
 
 
-def test_a_key_deleted_in_the_same_process_is_refused_at_once(records_storage):
+def test_a_key_replaced_in_the_same_process_is_refused_at_once(records_storage):
     game = records_storage.register_game(game_create())
     raw_key = game["key"]["api_key"]
     records_storage.authorize_ingest(raw_key)
-    records_storage.delete_key(game["id"], game["key"]["id"])
+    records_storage.replace_key(game["id"])
     with pytest.raises(HTTPException) as error:
         records_storage.authorize_ingest(raw_key)
     assert error.value.status_code == 401
 
 
-def test_a_key_deleted_by_another_process_is_refused_at_the_next_shared_check(
+def test_a_key_replaced_by_another_process_is_refused_at_the_next_shared_check(
     records_storage, clickhouse, monkeypatch
 ):
     """The 30 s cache is kept, but another process's key change (it bumps the shared approval
@@ -463,7 +463,7 @@ def test_a_key_deleted_by_another_process_is_refused_at_the_next_shared_check(
     records_storage.authorize_ingest(raw_key)  # cached; the shared value was read just now
 
     admin = Storage(records_storage.settings, clickhouse=clickhouse)  # the admin app's process
-    admin.delete_key(game["id"], game["key"]["id"])
+    admin.replace_key(game["id"])
 
     now[0] += game_records.APPROVAL_CHECK_SECONDS / 2  # not looked at again yet
     assert records_storage.authorize_ingest(raw_key) == game["id"]

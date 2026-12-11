@@ -58,7 +58,7 @@ export function NewGamePage(): ReactElement {
           {error ? <FormError error={error} /> : null}
           <div className="form-actions"><Link to="/" className="button">Cancel</Link><button className="button primary" type="submit" disabled={busy || registered} aria-busy={busy || undefined}>{registered ? 'Game registered' : busy ? 'Working…' : <>Register game <Ico name="arrow" size={14} /></>}</button></div>
         </form>
-        <aside className="aside-card"><Ico name="game" size={25} /><h3>A space of its own</h3><p>Every game gets a separate event database and its own collection keys.</p><ul><li>Duplicates are handled automatically</li><li>Keys can be rotated at any time</li><li>Your raw data stays on your server</li></ul><p className="small">After registration, copy your new API key. It’s shown only once.</p></aside>
+        <aside className="aside-card"><Ico name="game" size={25} /><h3>A space of its own</h3><p>Every game gets a separate event database and its own collection key.</p><ul><li>Duplicates are handled automatically</li><li>The key can be replaced at any time</li><li>Your raw data stays on your server</li></ul><p className="small">After registration, copy your API key.</p></aside>
       </div>
       <ShowKeyDialog shown={shown} onClose={() => setShown(null)} />
     </>

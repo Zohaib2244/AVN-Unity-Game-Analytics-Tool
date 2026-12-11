@@ -56,8 +56,6 @@ export type GameDetail = Game & {
   plugin_version?: string | null;
   sdk_seen_at?: string | null;
   event_names: number | null;
-  keys_active: number;
-  keys_total: number;
   storage_bytes: number;
   first_event: string | null;
   definitions: number;
@@ -68,7 +66,8 @@ export type DayCount = { day: string; events: number };
 export type Health = { total: number; days: DayCount[] };
 
 /* ─── Game management (API keys, environment fixes, per-game access) ─── */
-export type ApiKey = { id: string; label: string; prefix: string; api_key?: string | null; created_at: string; revoked_at?: string | null };
+/** A game's one collection key (`GET /v1/games/{id}/key`). */
+export type ApiKey = { id: string; prefix: string; api_key: string; created_at: string };
 export type EnvironmentSeen = { environment: string; app_version: string | null; build: string | null; players: number; events: number; fix?: string | null };
 export type EnvironmentFix = { id: string; from_environment: string; to_environment: string; app_version: string | null; build: string | null };
 export type EnvironmentFixes = { seen: EnvironmentSeen[]; fixes: EnvironmentFix[] };
@@ -532,8 +531,6 @@ export type ConnectPlatform = { platform: string; game_id: string; bundle_id: st
 export type ConnectRequest = {
   id: string;
   status: 'pending' | 'approved' | 'denied';
-  /** A new game the plugin made, or the plugin asking for a key to a game an admin made. */
-  kind: 'game' | 'key';
   created_at: string;
   decided_at: string | null;
   decided_by: string;

@@ -14,7 +14,7 @@ let drill: { level: number; group: string; last_action?: string } | null = null;
 export const showDrill = (value: { level: number; group: string; last_action?: string } | null): void => { drill = value; };
 const drillShown = (level: number): { group?: string; last_action?: string } => (drill && drill.level === level ? { group: drill.group, ...(drill.last_action ? { last_action: drill.last_action } : {}) } : {});
 
-export const NB_PAGES: Record<string, string> = { overview: 'Overview', levels: 'Levels', players: 'Players', sessions: 'Sessions', exports: 'Exports', dictionary: 'Event dictionary', 'event-setup': 'Event setup', keys: 'API keys', settings: 'Game settings' };
+export const NB_PAGES: Record<string, string> = { overview: 'Overview', levels: 'Levels', players: 'Players', sessions: 'Sessions', exports: 'Exports', dictionary: 'Event dictionary', 'event-setup': 'Event setup', settings: 'Game settings' };
 
 export const NB_SUGGESTIONS: Record<string, string[]> = {
   levels: ['Which level loses the most players, and what changed in the latest version?', 'Is level 12 hard or just slow?', 'Compare the last two releases on the early levels.', 'Where should I add a hint or a reward?'],

@@ -97,7 +97,7 @@ class GameRecords:
             )
         raise HTTPException(409, "Bundle ID and platform already registered")
 
-    def register_game(self, game, workspace_id, *, approval="approved", key_label="initial"):
+    def register_game(self, game, workspace_id, *, approval="approved"):
         row = {
             "id": str(uuid4()),
             **game.model_dump(mode="json", exclude={"workspace_id"}),
@@ -110,7 +110,7 @@ class GameRecords:
             if workspace_id and not self.records.one("workspaces", id=workspace_id):
                 raise HTTPException(404, "Workspace not found")
             self._check_identity(row)
-            key = self._new_key(row["id"], key_label)
+            key = self._new_key(row["id"], "key")
             self.records.write("games", [row])
         return {**row, "key": key}
 
@@ -202,33 +202,52 @@ class GameRecords:
         self.records.write("api_keys", [row])
         return key
 
-    def create_key(self, game_id, label):
-        with registry_lock:
-            self.get_game(game_id)
-            return self._new_key(game_id, label)
+    def _active_keys(self, game_id):
+        """The game's working keys, newest first. A game has one; if it somehow has more, the
+        newest is the game's key."""
+        return sorted(
+            (
+                row
+                for row in self.records.rows("api_keys", game_id=game_id)
+                if row["revoked_at"] is None
+            ),
+            key=lambda row: (row["created_at"], row["id"]),
+            reverse=True,
+        )
 
-    def list_keys(self, game_id):
+    def game_key(self, game_id):
+        """The game's one key as the website shows it (the full text is kept, so it can be
+        copied again), or a 404 for a game with no working key (switched off, or denied)."""
         self.get_game(game_id)
-        fields = ("id", "prefix", "label", "created_at", "revoked_at", "api_key")
-        return [
-            {name: row[name] for name in fields}
-            for row in sorted(
-                self.records.rows("api_keys", game_id=game_id), key=lambda row: row["created_at"]
-            )
-        ]
+        row = next(iter(self._active_keys(game_id)), None)
+        if row is None:
+            raise HTTPException(404, "This game has no working key")
+        return {name: row[name] for name in ("id", "prefix", "created_at", "api_key")}
 
     def connect_key(self, game_id):
-        """The game's working key labelled "connect" (made by the editor plugin's connect call),
-        or a new one. Keys keep their full text, so the same key is handed out again."""
+        """The game's key for the editor plugin: its newest working key, whatever its label, or a
+        new one only if it has none (a key made before full keys were kept can't be handed out).
+        Keys keep their full text, so every call returns the same key."""
         with registry_lock:
             self.get_game(game_id)
-            for row in sorted(
-                self.records.rows("api_keys", game_id=game_id), key=lambda row: row["created_at"]
-            ):
-                if row["label"] == "connect" and row["revoked_at"] is None and row["api_key"]:
+            for row in self._active_keys(game_id):
+                if row["api_key"]:
                     return {"id": row["id"], "api_key": row["api_key"], "created": False}
-            key = self._new_key(game_id, "connect")
+            key = self._new_key(game_id, "key")
             return {"id": key["id"], "api_key": key["api_key"], "created": True}
+
+    def replace_key(self, game_id):
+        """Make a new key and switch every older working key off. Builds that ship with an old
+        key stop sending events. The new key is written first, so a failure never leaves the
+        game without one."""
+        with registry_lock:
+            self.get_game(game_id)
+            old = self._active_keys(game_id)
+            key = self._new_key(game_id, "key")
+            now = timestamp()
+            self.records.write("api_keys", [{**row, "revoked_at": now} for row in old])
+            self.bump_approval()
+            return {**key, "prefix": key["api_key"][:12], "revoked": len(old)}
 
     def active_key_ids(self, game_id):
         return [
@@ -257,14 +276,6 @@ class GameRecords:
                 if row["id"] in key_ids and row["revoked_at"] is not None
             ]
             self.records.write("api_keys", [{**row, "revoked_at": None} for row in rows])
-            self.bump_approval()
-
-    def delete_key(self, game_id, key_id):
-        with registry_lock:
-            row = self.records.one("api_keys", game_id=game_id, id=key_id)
-            if row is None:
-                raise HTTPException(404, "Key not found")
-            self.records.write("api_keys", [row], deleted=True)
             self.bump_approval()
 
     def authorize_ingest(self, raw_key, *, counted=True):

@@ -12,7 +12,7 @@ You own the data, there is no per-event cost, and there is no vendor lock-in. Th
 
 - **Drop-in Unity SDK** shaped like Firebase's `LogEvent(name, params)`, so migrating is a find-and-replace.
 - **Reliable by design**: events are written to disk first, sent in batches, retried with backoff, and deduplicated by the server. Offline play, app kills and server downtime lose nothing.
-- **ClickHouse storage shared across games with game-scoped queries**, with API keys you can issue and delete at any time.
+- **ClickHouse storage shared across games with game-scoped queries**, with one API key per game that you can replace at any time.
 - **Agent-friendly exports** for any range of up to 366 days: Parquet and gzipped JSONL, a data dictionary (`events.md`), an AI guide (`ANALYSIS.md`) and a manifest, in one ZIP. Exports can be filtered like the dashboards.
 - **Private management website**, organized game-first: pick a game (Android and iOS versions together), then see its overview (with DAU), funnels, levels, players, exports, events, mappings, keys and settings. See [Dashboards](#dashboards).
 - **Rich context on every event**: device, user, session, app version, build, platform, environment, client and server time, ordering sequence and country.
@@ -117,7 +117,7 @@ For a team, put the admin site behind [Cloudflare Access](https://developers.clo
 | View dashboards, funnels, players, exports | ✓ | ✓ | ✓ (assigned games only) |
 | Edit funnels and the event dictionary | ✓ | ✓ | ✓ |
 | See and copy API keys | ✓ | ✓ | ✓ |
-| Register, edit, archive, delete games; icons; create and delete keys | ✓ | ✓ | ✗ |
+| Register, edit, archive, delete games; icons; replace the key | ✓ | ✓ | ✗ |
 | Choose which members see a game | ✓ | ✓ | ✗ |
 | Create, rename, delete workspaces; move games between them | ✓ | ✗ | ✗ |
 | Add people, set roles, read the activity log | ✓ | ✗ | ✗ |
@@ -144,7 +144,7 @@ The website is organized around games. The home page lists your games; Android a
 | **Exports** | Download the raw events, using the same days and filters. |
 | **Event dictionary** | Every event your game has sent or defined, with counts, players, trends, descriptions, parameter types and values, activity by version/environment/country, and raw examples. Describe events in place, set story labels or hidden state, and open an event directly in Mappings. Flags identify missing descriptions, changing parameter types, quiet events and similar names. Dictionary progress is folded below the totals. |
 | **Event setup → Mappings** | Shared meanings for Retention, Levels, player stories and journeys. Pick **All versions** for shared rules or an app version for release-specific rules. A version's rules replace the shared rules for that event; other events still inherit theirs. Parameter choices and counts follow the selected version. Review suggested mappings for known event shapes, preview counts and matching parameters before saving, and see warnings for overlapping rules. **Set up events with AI agent** and **Fill with AI agent** live here. |
-| **API keys** | Create, copy and delete the game's collection keys. |
+| **API key** | Show and copy the game's one collection key, or replace it. |
 | **Game settings** | Game icon, game details, the [environment](#fixing-a-build-that-shipped-in-the-wrong-mode) each build reported, [analysis confidence](#analysis-confidence) overrides, archive (pause collection, within 30 seconds) and delete. |
 
 **Game icons:** add one when registering a game or later in Game settings. Any image works; the browser crops it to a square 256×256 PNG before uploading, and it applies to both platforms of the game. Icons are stored in `data/icons/` (a deleted game's icon is moved to `data/deleted/` with it) and fall back to the game's initials when none is set.
@@ -469,7 +469,7 @@ Treat event text as untrusted data when giving exports to AI agents.
 
 ## Connect from the Unity editor
 
-The Unity editor plugin can find or create a game by bundle ID and get its collection keys itself,
+The Unity editor plugin can find or create a game by bundle ID and get its collection key itself,
 so a developer never has to ask for one. The plugin calls `POST /v1/provision` (also served as
 `/v1/connect`) on the collection address (the same host as `/v1/events`) with one **connect token**
 in `X-AVN-Provision-Token`. If one address serves the website too, route `/v1/provision` and
@@ -481,12 +481,11 @@ as for `/v1/events`. The whole contract is in [docs/connect.md](docs/connect.md)
   games.
 - **Find or create.** Each store is its own game here. A game that doesn't exist is made at once,
   **pending approval**, in `AVN_CONNECT_WORKSPACE` (the first workspace by default), with a working
-  key: its events are stored as normal while it waits; the same game, found again, returns the same
-  `connect` key. A game an admin made by hand gets **no key** from the plugin: it makes a **key
-  request** (once per game, however often it asks) that you approve or deny like any other request,
-  and only after an approval does its next call return the game's `connect` key. Approving or
-  denying a key request never changes the game. The plugin's icon is only ever applied to games it
-  made.
+  key: its events are stored as normal while it waits. **Each game has exactly one key**, and
+  connect hands it out for any game it finds, approved or pending, including one an admin made by
+  hand (every call, from any machine, returns the same key). Denied and archived games get none.
+  The plugin's icon is only ever applied to games it made. `"dry_run": true` in the request answers
+  what a real call would, writing nothing at all (docs/connect.md).
 - **Checking that events arrive.** `GET /v1/events` on the collection address with the game's
   `X-API-Key` answers the newest event's time, name, platform and app version and the number of events
   received in the last hour (nothing else), for the plugin's "is my game sending data?" check. Same key
@@ -534,8 +533,8 @@ curl --fail-with-body http://127.0.0.1:8100/v1/events \
 | Operation | Endpoint |
 | --- | --- |
 | List / register games | `GET` / `POST /v1/games` (`?workspace=<id>`, `workspace_id` in the body) |
-| List / issue keys | `GET` / `POST /v1/games/{id}/keys` |
-| Delete key | `DELETE /v1/games/{id}/keys/{key_id}` |
+| Read the game's key | `GET /v1/games/{id}/key` |
+| Replace the key (the old one stops working) | `POST /v1/games/{id}/key/replace` |
 | Set / read / remove game icon | `PUT` (raw PNG body, 16–1024 px, up to 512 KB) / `GET` / `DELETE /v1/games/{id}/icon` |
 | Define / read event dictionary | `PUT /v1/games/{id}/dictionary/{event}`, `GET /v1/games/{id}/dictionary` |
 | Fill the dictionary with an AI agent | `POST /v1/games/{id}/dictionary/import/prepare` with `{"options": {...}}` returns the `avn-events.json` template and the agent prompt; `POST /v1/games/{id}/dictionary/import` with `{"file": {...}}` is a dry run, and the same body plus the returned `preview` applies exactly what was previewed (optional `options` override the file's, `exclude` lists events, or single texts as `event/description` and `event/param:name`, to leave out); `GET …/dictionary/imports`, `POST …/dictionary/imports/{batch}/undo`, `GET …/dictionary/drafts`, `POST …/dictionary/{event}/confirm`. See [Fill the dictionary with an AI agent](#fill-the-dictionary-with-an-ai-agent) |
@@ -583,7 +582,7 @@ counts and timings.
 
 - With team access on, every admin endpoint checks the caller's role and game access on the server; hiding buttons in the website is only a convenience.
 - The API key ships inside the game build, so treat it as an **identifier, not a secret**. Protect the endpoint with rate limits (120 requests per key per minute by default) and body limits, and add edge rate limiting.
-- Keys are random 256-bit values. Authorization checks a SHA-256 hash, but the dashboard also keeps each new key's full value in the registry so it can be copied again later, so anyone with access to the dashboard or to the ClickHouse app-record tables can read the keys. Keys created before this was added have only a hash and cannot be copied; create a new key if you need one. Deleting a key removes it entirely, and a deleted key is rejected with 401. Events belong to the game, not to the key, so deleting a key never touches collected data.
+- Keys are random 256-bit values. Authorization checks a SHA-256 hash, but the dashboard also keeps each new key's full value in the registry so it can be copied again later, so anyone with access to the dashboard or to the ClickHouse app-record tables can read the keys. A key made before this was added has only a hash and cannot be copied; **Replace key** makes one that can. Each game has one key: replacing it switches the old one off (it is rejected with 401, so builds that shipped with it stop sending events). Events belong to the game, not to the key, so replacing a key never touches collected data.
 - Only `POST /v1/events` should be reachable publicly. The management website and admin API stay on a private port, protected by an admin token or by whatever sits in front of it (a VPN, SSH forwarding, or an access gateway such as Cloudflare Access).
 - Use random installation IDs, not hardware identifiers, and update your store privacy disclosures if you collect device, user or country data.
 
@@ -710,7 +709,7 @@ cd web && npm run dev # live reload on http://127.0.0.1:5190 while editing the w
 
 The website lives in `web/`: React + TypeScript + Vite on [AVN Style](https://github.com/Zohaib2244/AVN-Style)'s `@avn/ui` components (the `avn-ux` rules with the `avn-family` look), TanStack Query and Router, Motion. `npm run build` writes it to `avn_analytics/static/`, which FastAPI serves; the Dockerfile does this in a Node stage, so a deployment needs no Node on the server.
 
-The tests cover duplicate retries, concurrent writes, game isolation, key deletion, validation and limits, funnels, players, stories and journeys, levels and the players behind them, retention and time zones, DAU, environment filters and fixes, filtered exports, workspaces and roles, NutBot's tools, rate limiting across instances, export periods and timezones, storage failures, dictionary output, country handling and data-directory relocation. The website's own tests (Vitest) cover the request contract, the filter and condition models, the timeline, levels and funnel maths and the dialogs; `tests/test_conditions.py` runs the browser's condition matcher and the server's SQL over the same events.
+The tests cover duplicate retries, concurrent writes, game isolation, key replacement, validation and limits, funnels, players, stories and journeys, levels and the players behind them, retention and time zones, DAU, environment filters and fixes, filtered exports, workspaces and roles, NutBot's tools, rate limiting across instances, export periods and timezones, storage failures, dictionary output, country handling and data-directory relocation. The website's own tests (Vitest) cover the request contract, the filter and condition models, the timeline, levels and funnel maths and the dialogs; `tests/test_conditions.py` runs the browser's condition matcher and the server's SQL over the same events.
 
 For an owner-run release and deployment on a configured server, use
 `scripts/deploy.sh --release` (optionally followed by `minor`, `major` or an explicit tag).

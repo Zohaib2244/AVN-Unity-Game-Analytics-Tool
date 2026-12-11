@@ -31,7 +31,7 @@ describe('context chips', () => {
     expect(scopeLine(chips, new Set())).toMatch(/^Same filters as the page · .+ · 1\.2\.0, Germany \(DE\) \+2$/);
     expect(scopeLine(chips, new Set(['filters']))).toMatch(/^Same filters as the page · /);
     expect(scopeLine(chips, new Set(['range', 'filters']))).toBe('No page filters applied');
-    expect(scopeLine(contextChips({ game, section: 'keys', filters: null }), new Set())).toBe('No page filters applied');
+    expect(scopeLine(contextChips({ game, section: 'settings', filters: null }), new Set())).toBe('No page filters applied');
     const withPlayer = contextChips({ game, section: 'players', filters: null, player: 'player-0123456789abcdefghij' });
     expect(scopeLine(withPlayer, new Set())).toBe('No page filters applied · Player player-0…efghij');
     expect(scopeLine(withPlayer, new Set(['player']))).toBe('No page filters applied');

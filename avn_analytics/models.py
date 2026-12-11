@@ -243,6 +243,8 @@ class ConnectBody(BaseModel):
     plugin_version: Annotated[PlainText, Field(max_length=64)] = ""
     sdk_version: Annotated[PlainText, Field(max_length=64)] = ""
     icon: str | None = None  # a PNG, base64; checked by hand so a bad icon never blocks a connect
+    # Ask what a real call would answer, and write nothing at all.
+    dry_run: bool = False
 
     @model_validator(mode="after")
     def need_a_bundle_id(self):
@@ -260,10 +262,6 @@ class ConnectEdit(StrictModel):
 
 class ConnectDecision(StrictModel):
     workspace_id: UUID | None = None  # approve into this workspace instead of the request's
-
-
-class KeyCreate(StrictModel):
-    label: Annotated[str, Field(min_length=1, max_length=128)] = "default"
 
 
 # The comparisons every event rule offers (funnel steps, player rules, mappings); the site lists the

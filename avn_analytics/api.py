@@ -105,7 +105,6 @@ from .models import (
     ImportRequest,
     JourneyPlayersQuery,
     JourneyQuery,
-    KeyCreate,
     MappingPreview,
     McpKeyCreate,
     McpKeyUpdate,
@@ -253,6 +252,16 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             except Exception:
                 logger.exception("Usage log step failed")
 
+    def close_old_key_requests():
+        """Each game has one key and Connect hands it out: requests for a key that are still
+        open are closed (idempotent, no alert)."""
+        try:
+            closed = connect.close_key_requests()
+            if closed:
+                logger.info("Closed %d old key request(s)", closed)
+        except Exception:
+            logger.exception("Could not close the old key requests")
+
     @asynccontextmanager
     async def lifespan(app):
         with ExitStack() as connections:
@@ -263,6 +272,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             if admin:
                 materialize.install_record_control(storage)
                 accounts.initialize()
+                close_old_key_requests()
                 nutbot.initialize()
                 mcp_keys.initialize()
                 try:
@@ -279,6 +289,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
                     await flusher
                     await asyncio.to_thread(storage.usage.drain)
             else:
+                close_old_key_requests()
                 yield
 
     def current(request: Request) -> Principal:
@@ -319,7 +330,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     app = FastAPI(
         title="AVN Analytics Admin" if admin else "AVN Analytics Ingest",
-        version="0.2.7",
+        version="0.2.8",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
@@ -1010,22 +1021,17 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             path, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"}
         )
 
-    @admin_api.get("/v1/games/{game_id}/keys")
-    def list_keys(game_id: UUID, response: Response):
+    @admin_api.get("/v1/games/{game_id}/key")
+    def game_key(game_id: UUID, response: Response):
         response.headers["Cache-Control"] = "no-store"
-        return storage.list_keys(str(game_id))
+        return storage.game_key(str(game_id))
 
-    @admin_api.post("/v1/games/{game_id}/keys", status_code=201)
-    def create_key(game_id: UUID, key: KeyCreate, response: Response, principal: Manager):
+    @admin_api.post("/v1/games/{game_id}/key/replace")
+    def replace_key(game_id: UUID, response: Response, principal: Manager):
         response.headers["Cache-Control"] = "no-store"
-        created = storage.create_key(str(game_id), key.label)
-        accounts.audit(principal, "key.create", str(game_id), key.label)
+        created = storage.replace_key(str(game_id))
+        accounts.audit(principal, "key.replace", str(game_id), created["prefix"])
         return created
-
-    @admin_api.delete("/v1/games/{game_id}/keys/{key_id}", status_code=204)
-    def delete_key(game_id: UUID, key_id: UUID, principal: Manager):
-        storage.delete_key(str(game_id), str(key_id))
-        accounts.audit(principal, "key.delete", str(game_id), str(key_id))
 
     @admin_api.put("/v1/games/{game_id}/dictionary/{name}")
     def set_definition(game_id: UUID, name: Name, definition: EventDefinition, principal: Current):

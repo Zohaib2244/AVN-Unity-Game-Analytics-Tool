@@ -18,7 +18,7 @@ import { RequestsPage } from './Requests';
 afterEach(() => { cleanup(); state.value = undefined; state.path = undefined; state.writes = []; state.reads = []; });
 
 const request = (changes: Partial<ConnectRequest>): ConnectRequest => ({
-  id: 'r1', status: 'pending', kind: 'game', created_at: '2026-12-01T10:00:00Z', decided_at: null, decided_by: '', decided_via: '', name: 'Puzzle Panda', company_name: 'Panda Games',
+  id: 'r1', status: 'pending', created_at: '2026-12-01T10:00:00Z', decided_at: null, decided_by: '', decided_via: '', name: 'Puzzle Panda', company_name: 'Panda Games',
   requester: { name: 'Dana Dev', email: '', machine: 'DANA-PC', from: '' }, versions: { app: '1.2.0', unity: '6000.0', plugin: '0.4.0', sdk: '2.1.0' },
   workspace_id: 'w1', workspace: 'Default', events: 12, icon_version: null,
   platforms: [{ platform: 'android', game_id: 'g1', bundle_id: 'com.panda.puzzle', name: 'Puzzle Panda', approval: 'pending', events: 12 }], ...changes,
@@ -54,18 +54,6 @@ describe('Requests', () => {
     // A denied one can still be approved or edited, but not denied again.
     expect(Array.from(rows[1]!.querySelectorAll('button')).map((button) => button.textContent)).toEqual(['Approve', 'Edit']);
     expect(rows[1]).toHaveTextContent('phone');
-  });
-
-  it('marks a key request for an existing game and offers no edit', () => {
-    session.value = { ...session.value, me: { can_manage_team: true, workspaces: [{ id: 'w1', name: 'Default' }] } };
-    state.value = connect([request({}), request({ id: 'r3', kind: 'key', name: 'Old Game', events: 0 })]);
-    render(<ToastProvider><RequestsPage /></ToastProvider>);
-    const rows = screen.getAllByRole('row').slice(1);
-    expect(rows[0]).toHaveTextContent('New game');
-    expect(rows[1]).toHaveTextContent('Key for existing game');
-    expect(rows[1]).toHaveTextContent('Plugin has no key yet');
-    expect(rows[1]).not.toHaveTextContent('events received');
-    expect(Array.from(rows[1]!.querySelectorAll('button')).map((button) => button.textContent)).toEqual(['Approve', 'Deny']);
   });
 
   it('says so when there are none', () => {

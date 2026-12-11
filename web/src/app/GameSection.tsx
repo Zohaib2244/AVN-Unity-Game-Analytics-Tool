@@ -39,12 +39,11 @@ const DictionaryPage = page(() => import('@/pages/Dictionary'), 'DictionaryPage'
 const EventSetupPage = page(() => import('@/pages/EventSetup'), 'EventSetupPage');
 const LiveEventsPage = page(() => import('@/pages/LiveEvents'), 'LiveEventsPage');
 const PerformancePage = page(() => import('@/pages/Performance'), 'PerformancePage');
-const KeysPage = page(() => import('@/pages/Keys'), 'KeysPage');
 const GameSettingsPage = page(() => import('@/pages/GameSettings'), 'GameSettingsPage');
 
 const PAGES: Record<Section, PageComponent> = {
   overview: GameOverviewPage, levels: LevelsPage, players: PlayersPage, sessions: SessionsPage, ads: AdsPage, acquisition: AcquisitionPage, performance: PerformancePage, exports: ExportsPage,
-  dictionary: DictionaryPage, 'event-setup': EventSetupPage, live: LiveEventsPage, keys: KeysPage, settings: GameSettingsPage,
+  dictionary: DictionaryPage, 'event-setup': EventSetupPage, live: LiveEventsPage, settings: GameSettingsPage,
 };
 
 /** The game and section of the current address, or null outside a game. Used by the shell and pages. */

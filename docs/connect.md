@@ -4,16 +4,19 @@
 so a developer never has to ask the owner for one. It is on the **collection** app (the same host as
 `POST /v1/events`), not the admin site.
 
-Two cases, depending on who made the game:
+**Each game has exactly one key** (a game is one store: one key for Android, one for iOS), and
+this call hands it out:
 
-- **A game that doesn't exist yet, or one this API made earlier:** made at once, pending approval,
-  with a working key (events are stored while it waits).
-- **A game an admin made by hand:** the plugin gets **no key**. It makes a *key request* for the
-  owner, who approves or denies it (phone alert and the Requests page). The answer is
-  `awaiting_approval` until then; once approved, the next call returns the game's `connect` key.
+- **A game that doesn't exist yet:** made at once, pending approval, with its key (events are stored
+  while it waits), and a request for the owner.
+- **A game that exists** (made by this API, or by an admin by hand; approved or pending): the same
+  call returns its key, whoever asks and from whichever machine. No request, no alert.
+- **A denied or archived game:** no key.
+
+To ask first and write nothing, send `"dry_run": true` (see [Dry run](#dry-run)).
 
 Contents: [Request](#request) · [Response](#response) · [Statuses](#statuses-and-errors) ·
-[Keys](#how-keys-are-handled) · [Icon](#icon) · [Rate limits](#rate-limits) · [Checking events](#checking-that-events-arrive) · [Versions in batches](#sdk-and-plugin-versions-in-batches)
+[Dry run](#dry-run) · [Keys](#how-keys-are-handled) · [Icon](#icon) · [Rate limits](#rate-limits) · [Checking events](#checking-that-events-arrive) · [Versions in batches](#sdk-and-plugin-versions-in-batches)
 
 ## Request
 
@@ -62,6 +65,7 @@ revoked token is `401 {"detail": "Invalid provisioning token"}`.
 | `ios_bundle_id` | optional, `^[A-Za-z0-9][A-Za-z0-9\-]*(\.[A-Za-z0-9][A-Za-z0-9\-]*)+$`, 3–255 |
 | `app_version`, `unity_version`, `plugin_version`, `sdk_version` | optional, up to 64 each |
 | `icon` | optional, a PNG as base64 (see [Icon](#icon)) |
+| `dry_run` | optional boolean, default `false`: answer what a real call would, and write nothing (see [Dry run](#dry-run)) |
 
 At least one of `android_bundle_id` and `ios_bundle_id` is required. Unknown fields are ignored, so
 a newer plugin works against an older server. Text has control characters removed. A request that
@@ -93,14 +97,14 @@ doesn't validate is `400 {"detail": "Invalid request", "errors": [{"loc": […],
 }
 ```
 
-- `status`: `approved`, `pending`, `awaiting_approval` or `denied` (also `archived`, see below).
+- `status`: `approved`, `pending`, `denied` or `archived`; in a [dry run](#dry-run) also `new`.
 - `api_key`: send events with it as `X-API-Key` to `ingest_url`. `null` when there is no usable key
-  (`awaiting_approval`, `denied`, `archived`).
+  (`denied`, `archived`, and always in a dry run).
 - `created`: `true` when this call made the game.
-- `request_id` / `request_kind`: the owner's request this entry belongs to. `request_kind` is `game`
-  (a new game; set on the entries this call made) or `key` (a key request for a game an admin made,
-  also returned again while it is open or decided). Both are `null` when there is no request. The
-  top-level `request_id` is the first request this call made, else `null`.
+- `request_id` / `request_kind`: the owner's request for a game this call made (`request_kind` is
+  `"game"`); `null` otherwise. The top-level `request_id` is the request this call made, else `null`.
+- `dry_run` (top level, only in a dry run): `true`. An older server ignores the field and answers
+  as a real call, without it.
 - `icon` (only when an icon was sent): `stored`, `kept` (nothing was changed) or `rejected`, with
   `icon_error` saying why. A bad icon never stops the connect.
 - Each platform is its own game here, so `android` and `ios` have different `game_id`s and keys.
@@ -109,18 +113,14 @@ doesn't validate is `400 {"detail": "Invalid request", "errors": [{"loc": […],
 
 | Case | Answer |
 | --- | --- |
-| Game made through connect, approved | `status: "approved"`, its `connect` key. No request is made |
-| Game made through connect, waiting | `status: "pending"`, a key; no second request |
-| Game an admin made, no key request yet | one **key request** is made for that game (one phone alert), `status: "awaiting_approval"`, `api_key: null`, `request_kind: "key"` |
-| Game an admin made, key request open | the same request again: `status: "awaiting_approval"`, no key, no second request or alert, whoever asks |
-| Game an admin made, key request approved | `status: "approved"` and the game's `connect` key (made, labelled `connect`, if it has none; the same key every time). The game's own keys and settings are untouched |
-| Game an admin made, key request denied | `status: "denied"`, `api_key: null`, no new request. The owner can still approve it later |
-| Game doesn't exist | created in the configured workspace, `status: "pending"`, a key, a request for the owner (and a phone alert) |
-| Game was denied by the owner | `status: "denied"`, `api_key: null`, `message` says why. If **every** asked store is denied or archived the HTTP status is `403` (body as above plus `detail`); if only some are, `200`. Waiting for the owner (`awaiting_approval`) is not an error: it is a `200` |
-| Game is archived | `status: "archived"`, `api_key: null` (its keys would be refused) |
+| Game made through connect, or by an admin; approved | `status: "approved"`, its key. No request is made |
+| Game made through connect, waiting | `status: "pending"`, its key; no second request |
+| Game doesn't exist | created in the configured workspace, `status: "pending"`, its key, a request for the owner (and a phone alert) |
+| Game was denied by the owner | `status: "denied"`, `api_key: null`, `message` says why. If **every** asked store is denied or archived the HTTP status is `403` (body as above plus `detail`); if only some are, `200` |
+| Game is archived | `status: "archived"`, `api_key: null` (its key would be refused) |
 | Wrong or missing token | `401 {"detail": "Invalid provisioning token"}` |
 | Too many calls | `429` with `Retry-After` (seconds); see Rate limits |
-| Too many requests already waiting | `429 {"detail": "Too many requests are waiting for the owner's decision…"}` (`AVN_CONNECT_MAX_PENDING`, 20 by default). Nothing is made: no game, key or alert. A game that already exists still gets its key |
+| Too many requests already waiting | `429 {"detail": "Too many requests are waiting for the owner's decision…"}` (`AVN_CONNECT_MAX_PENDING`, 20 by default). Nothing is made: no game, key or alert. A game that already exists still gets its key; a dry run is never refused for it |
 | Too-large body | `413` (the body limit is `AVN_MAX_BODY_BYTES`, 1 MiB by default) |
 | Storage down | `503` with `Retry-After`: try again |
 
@@ -134,14 +134,33 @@ seconds, but a deny, approve, revoked or deleted key made in the admin process b
 value that collection reads at most once a second. So a deny stops a key within about a second (and
 approving switches it back on as fast), without a registry read for every batch.
 
+## Dry run
+
+`"dry_run": true` asks what a real call would answer and **writes nothing**: no game, key, request,
+alert, icon or activity-log row. Each store answers the status it would have: `approved` or
+`pending` for a game that is found, `new` for "would be created" (`game_id` is `null`),
+`denied` or `archived`. `api_key` is always `null`. The answer carries a top-level `"dry_run": true`,
+so a plugin can tell that the server understood it (an older server ignores the field and answers a
+real call: if `dry_run` is missing, a real call was made). As for a real call, the HTTP status is `403` when no store
+is usable (all denied or archived). The waiting-requests cap is not applied to a dry run, so a real
+call that follows can still be refused with `429`.
+
+A plugin calls it first and asks the developer ("No game with iOS ID X yet. Create one?") before the
+real call.
+
 ## How keys are handled
 
-Collection keys keep their full text on the server (that is how the website's *Copy key* works), so
-connect hands out **the same key every time**: the first call for a game makes a key labelled
-`connect` (a game made by the call gets it as its first key); later calls, from any machine, return it. A
-call never makes a key it doesn't need. A key switched off by the owner is replaced by a fresh
-`connect` key on the next call, unless the game is denied. The format is unchanged: `avn_` and 43
-URL-safe characters.
+Each game has **one key**, made with the game and kept. Collection keys keep their full text on the
+server (that is how the website's *Copy key* works), so connect hands out **the same key every time**,
+from any machine: the game's working key, whatever it is labelled. A call never makes a key it doesn't need; it makes a new key only
+for a game that has none working (for example one made before full keys were kept). Should a game
+somehow have more than one working key, the newest is the one handed out (every working key still
+accepts events). The format is `avn_` and 43 URL-safe characters.
+
+An admin or lead can **Replace key** on the game's API key page (`POST /v1/games/{id}/key/replace`):
+a new key is made, the old one is switched off at once (builds that shipped with it stop sending
+events, answered `401`), and the change is logged. Connect then returns the new key. There is no way
+to add a second key or to delete the key.
 
 ## Icon
 
@@ -150,7 +169,7 @@ pixels on each side, a whole file (every chunk's CRC checked, nothing after the 
 doesn't re-encode or resize it; send it square at 256–512 pixels. It is stored only for games made
 through connect (the ones this call creates, and games it made earlier that have none yet), and
 shown on the owner's Requests page. It never overwrites an icon that exists, and **it is never
-applied to a game an admin made**, whether or not its key request was approved.
+applied to a game an admin made**.
 
 ## Rate limits
 
@@ -215,10 +234,11 @@ a short string is dropped, never a `400`.
 
 ## The owner's side
 
-Admins see requests on the **Requests** page (waiting ones first, history kept; each is marked *New
-game* or *Key for existing game*), and can **Approve**, **Edit** (name, bundle IDs, workspace, icon;
-new games only) or **Deny**. A key request has no Edit, and deciding it never touches the game or
-its keys. With `AVN_CONNECT_NTFY_URL` set, each
+Admins see requests on the **Requests** page (waiting ones first, history kept), and can
+**Approve**, **Edit** (name, bundle IDs, workspace, icon) or **Deny**. Key requests of earlier
+versions (a plugin asking for a key to an admin-made game) no longer exist: at startup the ones
+still waiting are closed (status `closed`, reason "Each game has one key now; Connect hands it
+out", no alert) and they are not listed. With `AVN_CONNECT_NTFY_URL` set, each
 new request also pushes to ntfy with **Open**, **Approve** and **Deny** buttons; the last two POST
 to signed, single-request, single-action links on the collection address that work for
 `AVN_CONNECT_ACTION_DAYS` (7) days:

@@ -7,9 +7,10 @@ gets its ingest keys, so a developer never has to ask the owner for one (docs/co
 - A game that does not exist yet is made at once, with a working key, but waits for the owner:
   its events are stored as normal while it is pending. Approving makes it a normal game in a
   workspace; denying switches its keys off (events stay) and hides it.
-- A game an admin made by hand is not the plugin's to take a key for. The plugin asks (a "key
-  request", linked to that game): the owner approves or denies it, and approving never changes the
-  game itself. After an approval the plugin's next call gets the game's `connect` key.
+- A game has exactly one key, and connect hands it out for any game it finds (approved or
+  pending; not denied or archived), including one an admin made by hand. There are no key
+  requests any more; old open ones are closed at startup (`close_key_requests`).
+- `dry_run` answers what a real call would, writing nothing.
 - Every new request pushes a notification (ntfy) with Open, Approve and Deny buttons. Approve and
   Deny are signed, short-lived links to the public ingest app, valid for that one request.
 
@@ -43,6 +44,8 @@ logger = logging.getLogger(__name__)
 PLATFORMS = ("android", "ios")
 TOKEN_PREFIX = "avnp_"
 ACTIONS = {"approve": "approved", "deny": "denied"}
+KEY_REQUESTS_CLOSED = "Each game has one key now; Connect hands it out"
+OLD_KEY_REQUEST = "Key requests no longer exist: " + KEY_REQUESTS_CLOSED
 NTFY_TIMEOUT_SECONDS = 5
 ACTION_FAILURES_PER_MINUTE = 10  # wrong links per address; right ones are never counted
 SIGNATURE = re.compile(r"[0-9a-fA-F]{64}")
@@ -253,34 +256,38 @@ class Connect:
         return None
 
     def connect(self, body, *, ip, base_url):
-        """The whole call, after `authenticate`; (HTTP status, JSON answer)."""
+        """The whole call, after `authenticate`; (HTTP status, JSON answer). With `dry_run`
+        nothing is written: no game, key, request, alert, icon or audit row."""
+        dry = body.dry_run
         who = body.requested_by
         by = f"{who.name}" + (f" on {who.machine}" if who.machine else "")
-        icon, icon_error = decode_icon(body.icon) if body.icon else (None, None)
+        icon, icon_error = decode_icon(body.icon) if body.icon and not dry else (None, None)
         results, created, icon_state = {}, [], ("rejected" if icon_error else None)
-        asked = []  # new key requests, as (game, request id)
         with registry_lock:
             wanted = [
                 (platform, getattr(body, f"{platform}_bundle_id"))
                 for platform in PLATFORMS
                 if getattr(body, f"{platform}_bundle_id")
             ]
-            made, key_requests = self._request_index()
-            plan = {}
-            for platform, bundle_id in wanted:
-                game = self._find(platform, bundle_id)
-                plan[platform] = (game, self._needs_request(game, made, key_requests))
-            if any(game is None or needs for game, needs in plan.values()):
-                if self.pending_count() >= self.settings.connect_max_pending:
-                    raise HTTPException(
-                        429,
-                        "Too many requests are waiting for the owner's decision. Ask them to "
-                        "approve or deny some, then connect again. Nothing was created.",
-                    )
+            made = self._made_ids()
+            plan = {platform: self._find(platform, bundle_id) for platform, bundle_id in wanted}
+            if (
+                not dry
+                and any(game is None for game in plan.values())
+                and self.pending_count() >= self.settings.connect_max_pending
+            ):
+                raise HTTPException(
+                    429,
+                    "Too many requests are waiting for the owner's decision. Ask them to "
+                    "approve or deny some, then connect again. Nothing was created.",
+                )
             workspace_id = None
             for platform, bundle_id in wanted:
-                game, _ = plan[platform]
-                request_for, request_kind = None, None
+                game = plan[platform]
+                if game is None and dry:
+                    results[platform] = self._new_result(body, platform, bundle_id)
+                    continue
+                request_kind, key, is_new = None, None, False
                 if game is None:
                     workspace_id = workspace_id or self._workspace()
                     name = body.product_names.get(platform) or body.product_name
@@ -288,34 +295,25 @@ class Connect:
                         GameCreate(name=name, bundle_id=bundle_id, platform=platform),
                         workspace_id,
                         approval="pending",
-                        key_label="connect",
                     )
                     key = {"api_key": game["key"]["api_key"], "created": True}
                     created.append(game)
                     made.add(str(game["id"]))
-                    action, is_new, request_kind = "connect.request", True, "game"
+                    action, is_new = "connect.request", True
                 else:
-                    key, is_new = None, False
                     action = "connect.key"
+                if str(game["id"]) in made:
+                    request_kind = "game"
                 state = game["approval"]
                 if game["archived_at"] is not None and state == "approved":
                     state = "archived"
-                if str(game["id"]) in made:
-                    request_kind = request_kind or "game"
-                elif state == "approved":
-                    # Made by an admin, not through connect: only the owner can give a key.
-                    state, key, request_for, new_key_request = self._key_state(
-                        game, key_requests, body, ip
-                    )
-                    request_kind = "key"
-                    if new_key_request:
-                        action = "connect.key_request"
-                        asked.append((game, request_for))
-                if state in ("approved", "pending"):
+                if state in ("approved", "pending") and not dry:
                     key = key or self.storage.game_records.connect_key(game["id"])
                 results[platform] = self._result(game, state, key, is_new)
-                results[platform]["request_id"] = request_for
+                results[platform]["request_id"] = None
                 results[platform]["request_kind"] = request_kind
+                if dry:
+                    continue
                 self.accounts.audit(
                     f"connect:{who.name}"[:120],
                     action,
@@ -342,65 +340,74 @@ class Connect:
         for result in results.values():
             if result["created"]:
                 result["request_id"] = request_id
-        new_ids = ([request_id] if request_id else []) + [rid for _, rid in asked]
         answer = {
             "platforms": results,
             "ingest_url": (self.settings.public_ingest_url or base_url.rstrip("/")) + "/v1/events",
             "api_key_header": "X-API-Key",
-            "request_id": new_ids[0] if new_ids else None,
+            "request_id": request_id,
         }
+        if dry:
+            answer["dry_run"] = True
         if icon_state:
             answer["icon"] = icon_state
         if icon_error:
             answer["icon_error"] = icon_error
-        for new_id in new_ids:
-            self._push(new_id)
-        if not any(
-            item["api_key"] or item["status"] == "awaiting_approval" for item in results.values()
-        ):
+        if request_id:
+            self._push(request_id)
+        if not any(item["status"] in ("approved", "pending", "new") for item in results.values()):
             blocked = next(iter(results.values()))
             answer["detail"] = blocked["message"]
             return 403, answer
         return 200, answer
 
-    def _request_index(self):
-        """(IDs of games made through connect, the latest key request per game)."""
-        made, key_requests = set(), {}
-        for row in sorted(self.records.rows("connect_requests"), key=lambda r: r["created_at"]):
+    def _made_ids(self):
+        """The IDs of games made through connect (they have a request of their own)."""
+        made = set()
+        for row in self.records.rows("connect_requests"):
+            if row["kind"] == "key":
+                continue
             for platform in PLATFORMS:
-                game_id = row[f"{platform}_game_id"]
-                if not game_id:
-                    continue
-                if row["kind"] == "key":
-                    key_requests[str(game_id)] = row
-                else:
-                    made.add(str(game_id))
-        return made, key_requests
+                if row[f"{platform}_game_id"]:
+                    made.add(str(row[f"{platform}_game_id"]))
+        return made
+
+    def close_key_requests(self):
+        """Each game has one key now and connect hands it out, so a key request still waiting
+        for the owner has nothing left to decide: close it (no alert). Safe to run again; the
+        number closed."""
+        with registry_lock:
+            now = timestamp()
+            rows = [
+                {
+                    **row,
+                    "status": "closed",
+                    "decided_at": now,
+                    "decided_by": "system",
+                    "decided_via": KEY_REQUESTS_CLOSED,
+                }
+                for row in self.records.rows("connect_requests", status="pending")
+                if row["kind"] == "key"
+            ]
+            if rows:
+                self.records.write("connect_requests", rows)
+                self.accounts.audit("system", "connect.key_requests_close", None, str(len(rows)))
+            return len(rows)
 
     @staticmethod
-    def _needs_request(game, made, key_requests):
-        """Will this call have to make a key request for an admin-made game?"""
-        return (
-            game is not None
-            and game["approval"] == "approved"
-            and game["archived_at"] is None
-            and str(game["id"]) not in made
-            and str(game["id"]) not in key_requests
-        )
-
-    def _key_state(self, game, key_requests, body, ip):
-        """(state, key, request id, newly asked) for an admin-made game: no key until the owner
-        approved a key request, and one open request per game however often it is asked."""
-        row = key_requests.get(str(game["id"]))
-        if row is None:
-            request_id = self._write_request(body, [game], ip, kind="key")
-            key_requests[str(game["id"])] = {"id": request_id, "status": "pending"}
-            return "awaiting_approval", None, request_id, True
-        if row["status"] == "approved":
-            return "approved", None, str(row["id"]), False
-        if row["status"] == "denied":
-            return "denied", None, str(row["id"]), False
-        return "awaiting_approval", None, str(row["id"]), False
+    def _new_result(body, platform, bundle_id):
+        """A dry run's answer for a bundle ID no game has yet."""
+        return {
+            "game_id": None,
+            "name": body.product_names.get(platform) or body.product_name,
+            "bundle_id": bundle_id,
+            "status": "new",
+            "api_key": None,
+            "created": False,
+            "message": "No game has this bundle ID yet. Connecting would create it, waiting for "
+            "the owner's approval.",
+            "request_id": None,
+            "request_kind": None,
+        }
 
     @staticmethod
     def _result(game, state, key, is_new):
@@ -410,8 +417,6 @@ class Connect:
             "stored while you wait.",
             "denied": "The owner turned this game down. Ask them before connecting it again.",
             "archived": "This game is archived. Ask the owner to bring it back.",
-            "awaiting_approval": "This game already exists. The owner has been asked to give "
-            "you a key; connect again once they have approved it.",
         }
         return {
             "game_id": game["id"],
@@ -423,7 +428,7 @@ class Connect:
             "message": messages[state],
         }
 
-    def _write_request(self, body, created, ip, kind="game"):
+    def _write_request(self, body, created, ip):
         by_platform = {game["platform"]: game["id"] for game in created}
         request_id = str(uuid4())
         self.records.write(
@@ -433,7 +438,7 @@ class Connect:
                     "id": request_id,
                     "created_at": timestamp(),
                     "status": "pending",
-                    "kind": kind,
+                    "kind": "game",
                     "requester_name": body.requested_by.name,
                     "requester_email": body.requested_by.email or "",
                     "machine": body.requested_by.machine,
@@ -476,12 +481,14 @@ class Connect:
         return found
 
     def pending_count(self):
-        return len(self.records.rows("connect_requests", status="pending"))
+        rows = self.records.rows("connect_requests", status="pending")
+        return sum(row["kind"] != "key" for row in rows)
 
     def list_requests(self, limit=200):
         # Waiting requests first, then the rest; newest first in each.
+        # Old key requests (closed, or decided before keys were simplified) are not listed.
         rows = sorted(
-            self.records.rows("connect_requests"),
+            (row for row in self.records.rows("connect_requests") if row["kind"] != "key"),
             key=lambda row: (row["status"] == "pending", row["created_at"]),
             reverse=True,
         )[:limit]
@@ -490,7 +497,7 @@ class Connect:
         pending_games = [
             request[f"{platform}_game_id"]
             for request in rows
-            if request["status"] == "pending" and request["kind"] == "game"
+            if request["status"] == "pending"
             for platform in PLATFORMS
             if request[f"{platform}_game_id"] in games
         ]
@@ -607,15 +614,15 @@ class Connect:
                 raise HTTPException(409, f"This request is already {status}")
             if status == "denied" and request["status"] != "pending":
                 raise HTTPException(409, "Only a request waiting for a decision can be denied")
+            if request["kind"] == "key":
+                raise HTTPException(409, OLD_KEY_REQUEST)
             games = self._games(request)
-            # A key request is only a yes or no to a key: the game it names is never touched.
-            key_request = request["kind"] == "key"
-            touched = {} if key_request else games
+            touched = games
             records = self.storage.game_records
             earlier = json.loads(request["revoked_keys"] or "[]")
             chosen = {}
             if status == "approved":
-                target = str(workspace_id) if workspace_id and not key_request else None
+                target = str(workspace_id) if workspace_id else None
                 if target and not self.records.one("workspaces", id=target):
                     raise HTTPException(404, "Workspace not found")
                 for platform, game in touched.items():
@@ -658,7 +665,7 @@ class Connect:
         names = ", ".join(f"{game['bundle_id']} ({platform})" for platform, game in games.items())
         self.accounts.audit(
             actor,
-            f"connect.key_{decision}" if key_request else f"connect.{decision}",
+            f"connect.{decision}",
             first["id"] if first else None,
             f"{first['name'] if first else request['product_name']} · {names} · via {via}",
         )
@@ -669,10 +676,7 @@ class Connect:
         with registry_lock:
             request = self._get(request_id)
             if request["kind"] == "key":
-                raise HTTPException(
-                    409,
-                    "This asks for a key to an existing game: change the game in its settings",
-                )
+                raise HTTPException(409, OLD_KEY_REQUEST)
             if request["status"] == "approved":
                 raise HTTPException(409, "It is approved: change it in the game's settings")
             games = self._games(request)
@@ -714,10 +718,7 @@ class Connect:
             raise HTTPException(415, problem)
         request = self._get(request_id)
         if request["kind"] == "key":
-            raise HTTPException(
-                409,
-                "This asks for a key to an existing game: set its icon in its settings",
-            )
+            raise HTTPException(409, OLD_KEY_REQUEST)
         games = self._games(request)
         if not games:
             raise HTTPException(404, "This request's games are gone")
@@ -820,22 +821,12 @@ class Connect:
     def push_payload(self, request_id):
         view = self.view(request_id)
         who = view["requester"]
-        if view["kind"] == "key":
-            item = view["platforms"][0] if view["platforms"] else None
-            lines = [
-                f"{who['name']} wants a key for {view['name']}"
-                + (f" ({item['platform'].title()})" if item else ""),
-                *([f"{item['platform'].title()}: {item['bundle_id']}"] if item else []),
-                *([f"On {who['machine']}"] if who["machine"] else []),
-                "The game is yours already; nothing changes until you approve.",
-            ]
-        else:
-            lines = [
-                f"{view['name']}" + (f" · {view['company_name']}" if view["company_name"] else ""),
-                *[f"{item['platform'].title()}: {item['bundle_id']}" for item in view["platforms"]],
-                f"From {who['name']}" + (f" on {who['machine']}" if who["machine"] else ""),
-                "Its keys work already; nothing is lost while it waits.",
-            ]
+        lines = [
+            f"{view['name']}" + (f" · {view['company_name']}" if view["company_name"] else ""),
+            *[f"{item['platform'].title()}: {item['bundle_id']}" for item in view["platforms"]],
+            f"From {who['name']}" + (f" on {who['machine']}" if who["machine"] else ""),
+            "Its keys work already; nothing is lost while it waits.",
+        ]
         actions = []
         if self.settings.connect_admin_url:
             actions.append(
@@ -857,9 +848,7 @@ class Connect:
                     }
                 )
         payload = {
-            "title": (
-                "A plugin wants a key" if view["kind"] == "key" else "New game wants to connect"
-            ),
+            "title": "New game wants to connect",
             "message": "\n".join(lines),
             "priority": 4,
             "tags": ["video_game"],
