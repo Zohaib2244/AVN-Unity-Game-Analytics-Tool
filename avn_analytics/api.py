@@ -3,9 +3,12 @@ import faulthandler
 import json
 import logging
 import signal
+import threading
+import time
 import zlib
 from contextlib import ExitStack, aclosing, asynccontextmanager
 from datetime import UTC, date, datetime, timedelta, timezone
+from math import ceil
 from threading import BoundedSemaphore
 from typing import Annotated, Literal
 from uuid import UUID
@@ -316,7 +319,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
 
     app = FastAPI(
         title="AVN Analytics Admin" if admin else "AVN Analytics Ingest",
-        version="0.2.6",
+        version="0.2.7",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
@@ -403,6 +406,33 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         def authorize(request: Request, x_api_key: Annotated[str | None, Header()] = None):
             request.state.game_id = storage.authorize_ingest(x_api_key)
             return request.state.game_id
+
+        # The editor plugin's "is my game sending data?" check, on the path the proxy already routes
+        # to this app. The same key check as POST; its own limit (one a second per key), not the
+        # key's batch budget. Never on the admin app (GET /v1/events is not defined there).
+        status_calls = {}
+        status_lock = threading.Lock()
+        app.state.status_calls = status_calls
+
+        def status_authorize(request: Request, x_api_key: Annotated[str | None, Header()] = None):
+            game_id = storage.authorize_ingest(x_api_key, counted=False)
+            now = time.monotonic()
+            with status_lock:
+                wait = 1 - (now - status_calls.get(game_id, -10))
+                if wait > 0:
+                    raise HTTPException(
+                        429, "Rate limit exceeded", headers={"Retry-After": str(max(1, ceil(wait)))}
+                    )
+                if len(status_calls) > 10_000:
+                    status_calls.clear()
+                status_calls[game_id] = now
+            return game_id
+
+        @app.get("/v1/events")
+        def events_status(game_id: Annotated[str, Depends(status_authorize)]):
+            return JSONResponse(
+                storage.events_status(game_id), headers={"Cache-Control": "no-store"}
+            )
 
         @app.post("/v1/events")
         def ingest(

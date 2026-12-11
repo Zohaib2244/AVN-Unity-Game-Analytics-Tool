@@ -101,6 +101,10 @@ def declared_environments(batch: Batch):
     return environments
 
 
+STATUS_DAYS = 7  # events_status looks back this far for the newest event
+STATUS_CACHE_SECONDS = 5
+
+
 class Storage:
     def __init__(self, settings: Settings, *, clickhouse=None):
         self.settings = settings
@@ -112,6 +116,8 @@ class Storage:
         self._levels_mapped = set()  # games whose standard level mappings were already looked at
         self._sdk_seen = {}  # game ID -> (sdk, plugin, when written) for note_sdk
         self._sdk_lock = threading.Lock()
+        self._status = {}  # game ID -> (monotonic time, answer) for events_status
+        self._status_lock = threading.Lock()
         if clickhouse is not None:
             self.bind(clickhouse)
 
@@ -280,8 +286,46 @@ class Storage:
     def delete_key(self, game_id, key_id):
         return self.game_records.delete_key(game_id, key_id)
 
-    def authorize_ingest(self, raw_key):
-        return self.game_records.authorize_ingest(raw_key)
+    def authorize_ingest(self, raw_key, *, counted=True):
+        return self.game_records.authorize_ingest(raw_key, counted=counted)
+
+    def events_status(self, game_id, now=None):
+        """Is the game sending? Its newest event by receipt time within STATUS_DAYS, and how many
+        arrived in the last hour. One bounded query per game per STATUS_CACHE_SECONDS."""
+        now = now or datetime.now(UTC)
+        with self._status_lock:
+            cached = self._status.get(game_id)
+            if cached and time.monotonic() - cached[0] < STATUS_CACHE_SECONDS:
+                return cached[1]
+        floor = now - timedelta(days=STATUS_DAYS)
+        # The table is ordered by (game, client date): the client date bounds the read to a short
+        # range, a week wider than the receipt window so a queued batch still shows.
+        row = self.records.query(
+            """SELECT maxOrNull(server_time) AS at, argMax(name, server_time) AS name,
+                      argMax(platform, server_time) AS platform,
+                      argMax(app_version, server_time) AS app_version,
+                      uniqExactIf(event_id, server_time >= toDateTime64(%s, 6, 'UTC')) AS recent
+               FROM events
+               WHERE game_id = %s AND event_date >= toDate(%s)
+                 AND server_time >= toDateTime64(%s, 6, 'UTC')""",
+            [
+                timestamp(now - timedelta(hours=1)),
+                game_id,
+                (floor - timedelta(days=STATUS_DAYS)).date().isoformat(),
+                timestamp(floor),
+            ],
+        )[0]
+        newest = row["at"]
+        answer = {
+            "last_event_at": newest or None,  # already the registry's timestamp text
+            "last_event_name": row["name"] if newest else None,
+            "last_platform": (row["platform"] or None) if newest else None,
+            "last_app_version": (row["app_version"] or None) if newest else None,
+            "events_last_hour": int(row["recent"] or 0),
+        }
+        with self._status_lock:
+            self._status[game_id] = (time.monotonic(), answer)
+        return answer
 
     # ---- events
 

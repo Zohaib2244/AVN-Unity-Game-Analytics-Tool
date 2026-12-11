@@ -13,7 +13,7 @@ Two cases, depending on who made the game:
   `awaiting_approval` until then; once approved, the next call returns the game's `connect` key.
 
 Contents: [Request](#request) · [Response](#response) · [Statuses](#statuses-and-errors) ·
-[Keys](#how-keys-are-handled) · [Icon](#icon) · [Rate limits](#rate-limits) · [Versions in batches](#sdk-and-plugin-versions-in-batches)
+[Keys](#how-keys-are-handled) · [Icon](#icon) · [Rate limits](#rate-limits) · [Checking events](#checking-that-events-arrive) · [Versions in batches](#sdk-and-plugin-versions-in-batches)
 
 ## Request
 
@@ -163,6 +163,41 @@ applied to a game an admin made**, whether or not its key request was approved.
 
 The token is checked before the body is read, so a caller without it costs one lookup and gets
 `401` whatever it sent.
+
+## Checking that events arrive
+
+After Connect, the plugin can show the developer whether the game is really sending data. It calls the
+collection app with the game's key, on the same path as the batches:
+
+```
+GET {collection address}/v1/events
+X-API-Key: <the game's key>
+```
+
+```json
+{
+  "last_event_at": "2026-12-11T05:38:32.161173+00:00",
+  "last_event_name": "level_complete",
+  "last_platform": "android",
+  "last_app_version": "1.2.0",
+  "events_last_hour": 42
+}
+```
+
+- The key check is the one `POST /v1/events` makes: a missing, wrong, revoked, denied or archived key
+  is the same `401`; a pending game's key works. Nothing else is returned (no game list, no players),
+  and the admin app has no such route.
+- The `last_*` fields describe the game's newest event **by receipt time** (one of them when a batch
+  arrived together). `events_last_hour` counts events received in the last 60 minutes. Every
+  environment counts, editor and development builds included. A game with no event in the last 7 days
+  answers `null` fields and `0`.
+- The read is bounded: events received in the last 7 days whose own (client) time is also within 14
+  days of now, so an event from a device with a very wrong clock is not seen. The answer is kept for 5
+  seconds per game.
+- One call per second per key; more get `429` with `Retry-After`. These calls do not use the key's
+  `AVN_REQUESTS_PER_MINUTE` budget for batches.
+- A proxy that routes `/v1/events` to the collection app by path needs no change: it already sends this
+  method there.
 
 ## Bundle IDs
 

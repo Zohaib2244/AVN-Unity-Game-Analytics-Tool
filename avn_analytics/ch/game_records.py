@@ -267,11 +267,15 @@ class GameRecords:
             self.records.write("api_keys", [row], deleted=True)
             self.bump_approval()
 
-    def authorize_ingest(self, raw_key):
+    def authorize_ingest(self, raw_key, *, counted=True):
+        """The game ID for a working key. `counted=False` (the status read, which has its own
+        limit) leaves the key's minute budget for batches alone."""
         if not raw_key or len(raw_key) > 128:
             raise HTTPException(401, "Invalid API key")
         digest = hashlib.sha256(raw_key.encode()).hexdigest()
         key_id, game_id = self._authorized_key(digest)
+        if not counted:
+            return game_id
         with registry_lock:
             current_time = time.time()
             window = int(current_time // 60)

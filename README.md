@@ -487,6 +487,11 @@ as for `/v1/events`. The whole contract is in [docs/connect.md](docs/connect.md)
   and only after an approval does its next call return the game's `connect` key. Approving or
   denying a key request never changes the game. The plugin's icon is only ever applied to games it
   made.
+- **Checking that events arrive.** `GET /v1/events` on the collection address with the game's
+  `X-API-Key` answers the newest event's time, name, platform and app version and the number of events
+  received in the last hour (nothing else), for the plugin's "is my game sending data?" check. Same key
+  check as `POST /v1/events`, one call a second per key, never on the admin app
+  ([docs/connect.md](docs/connect.md#checking-that-events-arrive)).
 - **Requests.** Admins (only) see every request on the **Requests** page, waiting ones first, with who
   asked, from which machine, the bundle IDs, versions and icon. **Approve** makes a normal game in a
   workspace (the request's, or the one chosen in **Edit**). **Deny** switches the game's keys off (the
