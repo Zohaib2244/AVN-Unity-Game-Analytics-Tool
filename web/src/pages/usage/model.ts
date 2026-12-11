@@ -46,6 +46,7 @@ export const routeNames: Record<string, string> = {
   '/v1/audit': 'Team · Audit log',
   '/v1/mcp-keys': 'Agent access · Keys',
   '/v1/connect': 'Requests',
+  '/v1/connect/token': 'Requests · Connect token',
   '/v1/connect/requests/{request_id}/icon': 'Requests · Icon',
   '/v1/db-health': 'Server status · Databases',
   '/v1/admin/analytics-worker': 'Settings · Analytics worker',
