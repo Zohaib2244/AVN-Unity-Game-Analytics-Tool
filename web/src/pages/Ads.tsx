@@ -16,6 +16,8 @@ import { Heading, Metric, QueryRegion, Skeleton } from '@/components/feedback';
 import { InstallSourcePicker, installParams, useInstallSource } from '@/components/InstallSource';
 import { DoraScene } from '@/components/flavour';
 import { money, share, words } from './ads/model';
+import { Against } from '@/components/Against';
+import { percentChange, pointChange, previousRange } from './overview/headline';
 
 export function AdsPage({ game }: { game: Game }): ReactElement {
   const navigate = useNavigate({ from: '/games/$gameId/$section' });
@@ -37,6 +39,11 @@ export function AdsPage({ game }: { game: Game }): ReactElement {
   const creativesPath = `${base}/creatives?${query}`;
   const networks = useRead<AdRevenue>(totalsPath);
   const states = useRead<AdStates>(adPath(scope, 'states'));
+  // The same days again, just before, for the change under each number.
+  const earlier = filterQuery({ ...filters, range: { ...filters.range, ...previousRange(filters.range) } });
+  for (const [key, value] of installParams(install)) earlier.append(key, value);
+  const totalsBefore = useRead<AdRevenue>(`${base}/revenue?${earlier}&group_by=network`).data;
+  const statesBefore = useRead<AdStates>(adPath({ game, query: earlier }, 'states')).data;
   const placements = useRead<AdPlacements>(placementsPath);
   const creatives = useRead<AdCreatives>(creativesPath);
 
@@ -47,7 +54,7 @@ export function AdsPage({ game }: { game: Game }): ReactElement {
         <InstallSourcePicker game={game} filters={filters} value={install} onChange={setInstall} />
       </FilterBar>
       <QueryRegion query={networks} path={totalsPath} skeleton={<Skeleton kind="stats" />}>
-        {(totals) => (totals.available ? <KeyNumbers totals={totals} states={states.data} /> : <div className="empty-scene"><DoraScene /><p>{totals.note ?? 'No ad events in these days.'}</p></div>)}
+        {(totals) => (totals.available ? <KeyNumbers totals={totals} states={states.data} totalsBefore={totalsBefore} statesBefore={statesBefore} /> : <div className="empty-scene"><DoraScene /><p>{totals.note ?? 'No ad events in these days.'}</p></div>)}
       </QueryRegion>
       {networks.data?.available === false ? null : (
         <>
@@ -72,15 +79,20 @@ export function AdsPage({ game }: { game: Game }): ReactElement {
   );
 }
 
-function KeyNumbers({ totals, states }: { totals: AdRevenue; states: AdStates | undefined }): ReactElement {
+function KeyNumbers({ totals, states, totalsBefore, statesBefore }: { totals: AdRevenue; states: AdStates | undefined; totalsBefore?: AdRevenue; statesBefore?: AdStates }): ReactElement {
   const total = states?.available ? states.total : null;
   const players = totals.active_players;
+  const before = totalsBefore?.available ? totalsBefore : null;
+  const totalBefore = statesBefore?.available ? statesBefore.total : null;
+  const perPlayer = total && players ? total.shown / players : null;
+  const perPlayerBefore = totalBefore && before?.active_players ? totalBefore.shown / before.active_players : null;
+  const shownShare = (from: typeof total) => (from?.asked ? (100 * from.shown) / from.asked : null);
   return (
     <div className="kpis">
-      <Metric label="Ad revenue" value={money(totals.total_revenue)} note={total ? `${number(total.players)} players saw ads` : ''} />
-      <Metric label="Revenue per player" value={money(totals.revenue_per_active_player)} note={`of ${number(players)} active players`} />
-      <Metric label="Ads per player" value={total && players ? (total.shown / players).toFixed(1) : '—'} note={total ? `${number(total.shown)} shown ÷ ${number(players)} players` : ''} />
-      <Metric label="Shown of asked" value={total?.asked ? <Share part={total.shown} whole={total.asked} unit="ads" /> : '—'} note={total?.asked ? `of ${number(total.asked)} times the game asked` : 'the game sends no ad requests'} />
+      <Metric label="Ad revenue" value={money(totals.total_revenue)} note={<>{total ? `${number(total.players)} players saw ads · ` : ''}<Against change={percentChange(totals.total_revenue, before?.total_revenue ?? null)} unit="%" /></>} />
+      <Metric label="Revenue per player" value={money(totals.revenue_per_active_player)} note={<>of {number(players)} active players · <Against change={percentChange(totals.revenue_per_active_player, before?.revenue_per_active_player ?? null)} unit="%" /></>} />
+      <Metric label="Ads per player" value={perPlayer == null ? '—' : perPlayer.toFixed(1)} note={total ? <>{number(total.shown)} shown · <Against change={percentChange(perPlayer, perPlayerBefore)} unit="%" /></> : ''} />
+      <Metric label="Shown of asked" value={total?.asked ? <Share part={total.shown} whole={total.asked} unit="ads" /> : '—'} note={total?.asked ? <>of {number(total.asked)} times the game asked · <Against change={pointChange(shownShare(total), shownShare(totalBefore))} unit=" pts" /></> : 'the game sends no ad requests'} />
     </div>
   );
 }
@@ -121,7 +133,7 @@ function Creatives({ data }: { data: AdCreatives }): ReactElement {
           </table>
         </div>
       ) : <p className="help panel-body">No creative was shown {data.minimum_shows} times or more yet, so none can be judged.</p>}
-      <p className="foot-note">Usually {share(usual)} of shows end the session · {number(data.creatives_judged ?? 0)} of {number(data.creatives ?? 0)} creatives shown {data.minimum_shows}+ times are judged · players whose last events never arrived count as having left, so compare with the usual share.</p>
+      <p className="foot-note">Usually {share(usual)} of shows end the session · {number(data.creatives_judged ?? 0)} of {number(data.creatives ?? 0)} creatives shown {data.minimum_shows}+ times are judged · players whose last events never arrived count as having left, so compare with the usual share. Linked to leaving, not proven to cause it.</p>
     </>
   );
 }

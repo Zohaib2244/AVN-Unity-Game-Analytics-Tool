@@ -19,7 +19,8 @@ import { useMappingLook } from './overview/MappingNotice';
 import { StandardNotice } from './event-setup/StandardNotice';
 import { PinnedReports } from './overview/Pinned';
 import { SetupChecklist, useFacts } from './overview/Setup';
-import { dailyAverage, fromFirstData, percentChange, pointChange, previousRange, releaseMarks, type Change } from './overview/headline';
+import { dailyAverage, fromFirstData, percentChange, pointChange, previousRange, releaseMarks } from './overview/headline';
+import { Against } from '@/components/Against';
 import { dailySeries, toggleValue } from './overview/maths';
 import { RememberedDetails } from '@/components/Disclosure';
 import type { History } from './history/model';
@@ -28,13 +29,6 @@ const MEASURES: Array<{ value: OverviewMeasure; label: string }> = [{ value: 'pl
 /** Phones deliver late, so today and yesterday can still gain events. */
 const mayChange = (lastDay: string): boolean => lastDay >= addDays(new Date().toISOString().slice(0, 10), -1);
 const TABS = (['country', 'app_version', 'platform'] satisfies Dimension[]).map((key) => ({ value: key as Dimension, label: DIMENSION_LABELS[key].replace('Device platform', 'Platform').replace('App version', 'Version') }));
-
-/** "Up 12% on the 30 days before": colour never says it alone. */
-function Against({ change, unit }: { change: Change | null; unit: '%' | ' pts' }): ReactElement {
-  if (!change) return <span className="muted">Nothing earlier to compare</span>;
-  if (change.direction === 'same') return <span>Same as before</span>;
-  return <span className={`d ${change.direction}`}>{change.direction === 'up' ? 'Up' : 'Down'} {change.amount}{unit}</span>;
-}
 
 export function GameOverviewPage({ game }: { game: Game }): ReactElement {
   const [state, onChange] = useFilters(game, true);
