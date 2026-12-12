@@ -1,6 +1,7 @@
 """Remote Config: the draft, publishing, what a game is served, roles and health."""
 
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -315,3 +316,10 @@ def test_roles_decide_who_may_publish_and_switch_features(team):  # noqa: F811
     ai = {"ai_mode": "propose"}
     assert client.put(f"{base}/settings", headers=lead, json=ai).status_code == 403
     assert client.put(f"{base}/settings", headers=boss, json=ai).status_code == 200
+
+
+def test_compose_hands_the_switch_to_both_apps():
+    compose = (Path(__file__).parents[1] / "compose.yaml").read_text()
+    ingest, admin = compose.split("\n  ingest:\n")[1].split("\n  admin:\n")
+    assert "AVN_REMOTE_CONFIG: ${AVN_REMOTE_CONFIG:-false}" in ingest
+    assert "AVN_REMOTE_CONFIG: ${AVN_REMOTE_CONFIG:-false}" in admin
