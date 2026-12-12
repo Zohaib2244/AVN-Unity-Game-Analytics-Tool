@@ -21,13 +21,19 @@ from .experiment_models import (
     VariableRequestIn,
     VariableSpec,
 )
+from .readcache import AdminRoute
 
 
 def add_routes(api, storage, Current, Manager):  # noqa: N803 - FastAPI dependency types
     def gate(game_id: UUID):
         features.require(storage, str(game_id))
 
-    router = APIRouter(prefix="/v1/games/{game_id}/remote-config", dependencies=[Depends(gate)])
+    # AdminRoute: a change to the config clears the game's cached reads, like any other write.
+    router = APIRouter(
+        prefix="/v1/games/{game_id}/remote-config",
+        dependencies=[Depends(gate)],
+        route_class=AdminRoute,
+    )
 
     @router.get("")
     def config_overview(game_id: UUID, principal: Current):

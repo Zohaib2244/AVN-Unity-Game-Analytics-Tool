@@ -96,9 +96,13 @@ def set_enabled(storage, game_id, feature, on, actor):
     return {"feature": feature, "enabled": bool(on)}
 
 
-def for_game(storage, game_id):
-    """What the website needs to show or hide a game's pages."""
-    return {name: enabled(storage, game_id, name) for name in FEATURES}
+def mark(storage, game):
+    """Add what the website needs to show a game's extra pages. A game with nothing switched on
+    keeps its answer as it was."""
+    on = {name: True for name in FEATURES if enabled(storage, game["id"], name)}
+    if on:
+        game["features"] = on
+    return game
 
 
 def rollout(storage, game_id):

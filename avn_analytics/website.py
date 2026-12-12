@@ -17,7 +17,7 @@ def overview(storage, allowed=None, timezone_offset_minutes=0, *, totals=True, c
 
     games = [game for game in storage.list_games() if allowed is None or game["id"] in allowed]
     for game in games:
-        game["features"] = features.for_game(storage, game["id"])
+        features.mark(storage, game)
     offset = timedelta(minutes=timezone_offset_minutes)
     local_now = datetime.now(UTC) + offset
     local_midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)

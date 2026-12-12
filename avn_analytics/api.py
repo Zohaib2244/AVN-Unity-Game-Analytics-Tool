@@ -942,10 +942,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     @admin_api.get("/v1/games")
     def list_games(scope: GameListScope):
         usage.mark("registry")
-        return [
-            {**game, "features": features.for_game(storage, game["id"])}
-            for game in accounts.visible_games(*scope)
-        ]
+        return [features.mark(storage, dict(game)) for game in accounts.visible_games(*scope)]
 
     @admin_api.get("/v1/experimental")
     def experimental_features(principal: TeamAdmin):
