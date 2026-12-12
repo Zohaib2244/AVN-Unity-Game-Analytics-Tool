@@ -50,10 +50,10 @@ export const workspaceName = (workspaces: WorkspaceMembership[], workspace: stri
 
 /** Sidebar sections of a game, in order; the icon names are from @avn/ui. */
 export const GAME_SECTIONS = [
-  ['overview', 'grid', 'Overview'], ['levels', 'pad', 'Levels'], ['players', 'users', 'Players'], ['sessions', 'pulse', 'Sessions'],
+  ['overview', 'grid', 'Overview'], ['retention', 'refresh', 'Retention'], ['levels', 'pad', 'Levels'], ['players', 'users', 'Players'], ['sessions', 'pulse', 'Sessions'],
   ['ads', 'flame', 'Ads'], ['acquisition', 'up', 'Acquisition'], ['performance', 'alert', 'Performance'],
-  ['exports', 'down', 'Exports'], ['dictionary', 'book', 'Event dictionary'], ['event-setup', 'link', 'Event setup'], ['live', 'pulse', 'Live events'],
   ['history', 'checklist', 'History'],
+  ['live', 'pulse', 'Live events'], ['dictionary', 'book', 'Event dictionary'], ['event-setup', 'link', 'Event setup'], ['exports', 'down', 'Exports'],
   ['config', 'tool', 'Config'],
   ['settings', 'sliders', 'Game settings'],
 ] as const;
@@ -61,8 +61,8 @@ export type Section = (typeof GAME_SECTIONS)[number][0];
 export const SECTION_TITLES: Record<string, string> = Object.fromEntries(GAME_SECTIONS.map(([key, , label]) => [key, label]));
 export const isSection = (value: string): value is Section => GAME_SECTIONS.some(([key]) => key === value);
 
-/** Old addresses: Retention moved into Levels, Mappings into Event setup; removed pages open the Overview. */
-export const MOVED_SECTIONS: Record<string, Section> = { retention: 'levels', mappings: 'event-setup', funnels: 'overview', stay: 'overview', risk: 'overview' };
+/** Old addresses: Mappings moved into Event setup; removed pages open the Overview. */
+export const MOVED_SECTIONS: Record<string, Section> = { mappings: 'event-setup', funnels: 'overview', stay: 'overview', risk: 'overview' };
 /** Old workspace-level pages that now live inside a game (?game=…). */
 export const LEGACY_PAGES = ['/keys', '/exports', '/dictionary', '/players'];
 

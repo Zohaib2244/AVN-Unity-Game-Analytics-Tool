@@ -17,7 +17,7 @@ import { gamePath } from '@/lib/games';
 import type { Game, LevelChart, LevelDifficulty, LevelRow, LevelsResult } from '@/lib/types';
 import { clampPage, fetchSizeOf, levelDrillGroup, levelPageOffsets, loadMoreLabel, pageSizeOf, shownRows, type LevelNavigation, type LevelPageSize, type LevelScope, type LevelSort } from './levelMath';
 import { difficultyPath, drillPagePath, levelPositionPath, levelRangesPath, levelRowsPath } from './levelPaths';
-import { HeatValue } from './LevelHeat';
+import { FewValue, HeatValue } from './LevelHeat';
 import { LevelDisplayMenu } from './LevelDisplayMenu';
 import { LevelAnswer, LevelSummary } from './LevelSummary';
 import { cleanDisplay, displayKey, heatOf, type LevelDisplay } from './levelDisplay';
@@ -34,7 +34,9 @@ function DropCell({ game, row, display, excludeReturners }: { game: Game; row: L
   const netText = net > 0 ? `net gain +${number(net)}` : net < 0 ? `net loss ${number(Math.abs(net))}` : 'no net change';
   return (
     <Link to={gamePath(game, 'levels')} search={{ level: String(row.level) }} className="level-drop-button" title={`${excludeReturners ? 'No return observed · ' : ''}${number(transition.total_drop)} players started this level but have no later start of level ${transition.next_level} by the end of these dates · ${netText} (filtered starter totals, includes players entering midway)`}>
-      <HeatValue value={transition.drop_percent ?? 0} threshold={display.dropFlag} style={display.style} counts={display.counts} count={number(transition.total_drop)} title={`${number(transition.total_drop)} of ${number(row.started)} did not start level ${transition.next_level}`} />
+      {row.low_sample
+        ? <FewValue part={transition.total_drop} whole={row.started} title={`${number(transition.total_drop)} of ${number(row.started)} did not start level ${transition.next_level}`} />
+        : <HeatValue value={transition.drop_percent ?? 0} threshold={display.dropFlag} style={display.style} counts={display.counts} count={number(transition.total_drop)} title={`${number(transition.total_drop)} of ${number(row.started)} did not start level ${transition.next_level}`} />}
     </Link>
   );
 }
@@ -46,7 +48,9 @@ function FailQuitCell({ game, row, display, excludeReturners }: { game: Game; ro
   if (!transition.failed) return <span className="muted" title="Nobody failed this level in these days.">—</span>;
   return (
     <Link to={gamePath(game, 'levels')} search={{ level: String(row.level), group: 'failed_left' }} className="level-drop-button" title={`${number(transition.failed_left)} of ${number(transition.failed)} players who failed level ${row.level} did not pass it or play on. ${excludeReturners ? 'All counts use the selected player group.' : `${number(transition.failed_kept_playing)} failed and kept playing.`}`}>
-      <HeatValue value={transition.fail_drop_percent ?? 0} threshold={display.quitFlag} style={display.style} counts={display.counts} count={`${number(transition.failed_left)}/${number(transition.failed)}`} title={`${number(transition.failed_left)} of ${number(transition.failed)} who failed then left`} />
+      {row.low_sample
+        ? <FewValue part={transition.failed_left ?? 0} whole={transition.failed} title={`${number(transition.failed_left)} of ${number(transition.failed)} who failed then left`} />
+        : <HeatValue value={transition.fail_drop_percent ?? 0} threshold={display.quitFlag} style={display.style} counts={display.counts} count={`${number(transition.failed_left)}/${number(transition.failed)}`} title={`${number(transition.failed_left)} of ${number(transition.failed)} who failed then left`} />}
     </Link>
   );
 }

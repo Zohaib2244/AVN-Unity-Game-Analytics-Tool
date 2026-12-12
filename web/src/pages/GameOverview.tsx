@@ -1,13 +1,13 @@
-// A game's home: the briefing overview. Setup checklist, what changed, key numbers, activity per day
-// beside "Needs a look", sections at a glance, daily active users and who's playing.
+// A game's home: is it healthy compared with the period before? Four numbers with their change, activity
+// per day with releases marked beside "Needs a look", who's playing, and the rest behind a fold.
 import { useEffect, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { Link } from '@tanstack/react-router';
 import { Freshness, Segmented, Tag } from '@avn/ui';
 import { freshness, markFresh, refreshAll, useRead } from '@/api';
-import { addDays, daysBetween, duration, number, percent, platformLabel } from '@/lib/format';
-import { DIMENSIONS, DIMENSION_LABELS, filterQuery, type Dimension } from '@/lib/filters';
+import { addDays, duration, number, percent } from '@/lib/format';
+import { DIMENSION_LABELS, filterQuery, type Dimension } from '@/lib/filters';
 import { gamePath, gameURL } from '@/lib/games';
-import type { Game, OverviewMeasure, OverviewSummary } from '@/lib/types';
+import type { Game, OverviewMeasure, OverviewSummary, RetentionResult } from '@/lib/types';
 import { FilterBar, useFilters } from '@/components/Filters';
 import { Heading, Metric, QueryRegion, Skeleton } from '@/components/feedback';
 import { DoraScene, NightScene } from '@/components/flavour';
@@ -18,21 +18,37 @@ import { DailyChart } from './overview/DailyChart';
 import { useMappingLook } from './overview/MappingNotice';
 import { StandardNotice } from './event-setup/StandardNotice';
 import { PinnedReports } from './overview/Pinned';
-import { SectionTiles, SetupChecklist, useFacts } from './overview/Setup';
-import { signed, toggleValue } from './overview/maths';
+import { SetupChecklist, useFacts } from './overview/Setup';
+import { dailyAverage, fromFirstData, percentChange, pointChange, previousRange, releaseMarks, type Change } from './overview/headline';
+import { dailySeries, toggleValue } from './overview/maths';
+import { RememberedDetails } from '@/components/Disclosure';
+import type { History } from './history/model';
 
-const MEASURES: Array<{ value: OverviewMeasure; label: string }> = [{ value: 'players', label: 'Players (DAU)' }, { value: 'sessions', label: 'Sessions' }, { value: 'events', label: 'Events' }];
+const MEASURES: Array<{ value: OverviewMeasure; label: string }> = [{ value: 'players', label: 'Players' }, { value: 'sessions', label: 'Sessions' }, { value: 'events', label: 'Events' }];
 /** Phones deliver late, so today and yesterday can still gain events. */
 const mayChange = (lastDay: string): boolean => lastDay >= addDays(new Date().toISOString().slice(0, 10), -1);
-const TABS = DIMENSIONS.map((key) => ({ value: key, label: DIMENSION_LABELS[key].replace('Device platform', 'Platform').replace('App version', 'Version') }));
+const TABS = (['country', 'app_version', 'platform'] satisfies Dimension[]).map((key) => ({ value: key as Dimension, label: DIMENSION_LABELS[key].replace('Device platform', 'Platform').replace('App version', 'Version') }));
+
+/** "Up 12% on the 30 days before": colour never says it alone. */
+function Against({ change, unit }: { change: Change | null; unit: '%' | ' pts' }): ReactElement {
+  if (!change) return <span className="muted">Nothing earlier to compare</span>;
+  if (change.direction === 'same') return <span>Same as before</span>;
+  return <span className={`d ${change.direction}`}>{change.direction === 'up' ? 'Up' : 'Down'} {change.amount}{unit}</span>;
+}
 
 export function GameOverviewPage({ game }: { game: Game }): ReactElement {
   const [state, onChange] = useFilters(game, true);
   const [measure, setMeasure] = useState<OverviewMeasure>('players');
-  const [dimension, setDimension] = useState<Dimension>('environment');
+  const [dimension, setDimension] = useState<Dimension>('country');
+  const before = previousRange(state.range);
+  const earlier = { ...state, range: { ...state.range, ...before } };
   const path = `${gameURL(game)}/insights/summary?${filterQuery(state)}`;
   const query = useRead<OverviewSummary>(path);
   const data = query.data;
+  const previous = useRead<OverviewSummary>(`${gameURL(game)}/insights/summary?${filterQuery(earlier)}`).data;
+  const retention = useRead<RetentionResult>(`${gameURL(game)}/insights/retention?${filterQuery(state)}`).data;
+  const retentionBefore = useRead<RetentionResult>(`${gameURL(game)}/insights/retention?${filterQuery(earlier)}`).data;
+  const history = useRead<History>(`${gameURL(game)}/history`).data;
   const facts = useFacts(game);
   const updated = useSyncExternalStore(freshness.subscribe, freshness.get, freshness.get);
   useEffect(() => { if (data) markFresh(); }, [data]);
@@ -43,35 +59,38 @@ export function GameOverviewPage({ game }: { game: Game }): ReactElement {
   const active = data?.active;
   const context = data?.context;
   const mapping = useMappingLook(game);
+  // The chart starts where the data does, so days before a launch are not drawn as empty days.
+  const started = data ? fromFirstData(dailySeries(data.days, state.range, 'events'))[0]?.day : undefined;
+  const chartRange = { from: started ?? state.range.from, to: state.range.to };
+  const releases = releaseMarks((history?.entries ?? []).flatMap((entry) => (entry.type === 'build' ? [entry] : [])), chartRange);
   const looks = data ? [
     context?.low_sample ? { kind: 'warn' as const, tag: 'Sample', title: 'Small sample', note: `${number(data.players || 0)} of ${number(context.minimum_players)} players` } : null,
     context?.anonymous_events ? { kind: 'warn' as const, tag: 'Data', title: `${number(context.anonymous_events)} event${context.anonymous_events === 1 ? '' : 's'} without a player ID`, note: 'They do not count toward players.' } : null,
   ].filter((item) => item !== null) : [];
   return (
     <>
-      <Heading title={game.name} subtitle={`${platformLabel(game.platform)} · ${game.bundle_id}`} actions={<Link className="button primary" to={gamePath(game, 'exports')}><Ico name="export" size={15} /> Export data</Link>} />
+      <Heading title={game.name} actions={<Link className="button" to={gamePath(game, 'exports')}><Ico name="export" size={15} /> Export data</Link>} />
       {game.archived_at ? <div className="archived-banner"><Ico name="lock" size={18} /><div><strong>Archived.</strong> Collection is paused for this platform.</div><Link className="button" to={gamePath(game, 'settings')}>Game settings</Link></div> : null}
       <StandardNotice game={game} />
       <FilterBar playerGroups game={game} state={state} onChange={onChange} context={data ? { ...data.context, players: data.players } : undefined} />
       {data ? <SetupChecklist game={game} data={data} facts={facts} /> : null}
-      {data?.anomalies.length ? (
-        <section>
-          <div className="strip-h"><span className="eyebrow">What changed · vs the preceding {daysBetween(state.range.from, state.range.to) + 1}-day period</span></div>
-          <div className="insights overview-changes">
-            {data.anomalies.map((item) => <div key={item.metric} className="insight"><Tag kind="plain" dot>{item.direction === 'down' ? 'Down' : 'Up'}</Tag><b>{item.label} {signed(item.change_percent, percent)}</b><span className="s">{number(item.previous)} → {number(item.current)}</span></div>)}
-          </div>
-        </section>
-      ) : null}
       <PinnedReports game={game} />
       <QueryRegion query={query} path={path} skeleton={<Skeleton kind="stats" />}>
         {(summary) => {
-          const playtime = summary.playtime;
+          const perPlayer = (from?: OverviewSummary) => (from?.playtime.players ? from.playtime.play_seconds / from.playtime.players : null);
+          const average = (from: OverviewSummary | undefined, range: { from: string; to: string }) => (from ? dailyAverage(dailySeries(from.days, range, 'players')) : null);
+          const daily = average(summary, state.range);
+          const back = retention?.aggregate['1'];
+          const small = !!back && back.cohort_players < (retention?.context.minimum_players ?? 0);
+          // A share is compared only when both periods have enough players to mean something.
+          const share = (from?: RetentionResult) => (from && from.aggregate['1'] && from.aggregate['1'].cohort_players >= from.context.minimum_players ? from.aggregate['1'].percent : null);
           return (
             <div className="kpis">
-              <Metric label="Players" value={number(summary.players)} note={`${number(summary.new_players)} new · unique player IDs`} />
-              <Metric label="Sessions" value={number(summary.sessions)} note={summary.players ? `${(summary.sessions / summary.players).toFixed(1)} per player` : 'with a player ID'} />
-              <Metric label="Average session length" value={duration(playtime.sessions ? playtime.play_seconds / playtime.sessions : null)} />
-              <Metric label="Average playtime per player" value={duration(playtime.players ? playtime.play_seconds / playtime.players : null)} />
+              <Metric label="Daily players" value={daily == null ? '—' : number(Math.round(daily))} note={<Against change={percentChange(daily, average(previous, before))} unit="%" />} />
+              <Metric label="New players" value={number(summary.new_players)} note={<Against change={percentChange(summary.new_players, previous?.new_players ?? null)} unit="%" />} />
+              <Metric label="Came back day 1" value={!back?.cohort_players ? '—' : small ? `${number(back.players)} of ${number(back.cohort_players)}` : percent(back.percent ?? 0)}
+                note={!back ? null : !back.cohort_players ? <span className="muted">No full day after a first start yet</span> : small ? <span className="muted">Too few players for a share</span> : <>{number(back.players)} of {number(back.cohort_players)} · <Against change={pointChange(share(retention), share(retentionBefore))} unit=" pts" /></>} />
+              <Metric label="Playtime per player" value={duration(perPlayer(summary))} note={<Against change={percentChange(perPlayer(summary), perPlayer(previous))} unit="%" />} />
             </div>
           );
         }}
@@ -83,7 +102,7 @@ export function GameOverviewPage({ game }: { game: Game }): ReactElement {
             <div className="quiet-actions"><Freshness updatedAt={updated} refreshing={query.isFetching} onRefresh={() => void refreshAll()} /><Segmented label="Measure" value={measure} onChange={setMeasure} options={MEASURES} /></div>
           </div>
           <div className="panel-body chart-wrap">
-            {loading ? <Skeleton kind="chart" /> : data ? (data.events ? <DailyChart days={data.days} range={state.range} measure={measure} /> : <div className="empty-scene"><NightScene /><p>No events with these filters and days.</p></div>) : null}
+            {loading ? <Skeleton kind="chart" /> : data ? (data.events ? <DailyChart days={data.days} range={chartRange} measure={measure} releases={releases} /> : <div className="empty-scene"><NightScene /><p>No events with these filters and days.</p></div>) : null}
           </div>
         </section>
         <section className="panel">
@@ -95,12 +114,15 @@ export function GameOverviewPage({ game }: { game: Game }): ReactElement {
             : <div className="empty-scene"><DoraScene /><p>Nothing needs a look in this range. Dora is asleep on the monitor.</p></div>) : null}
         </section>
       </div>
-      {data ? <SectionTiles game={game} data={data} facts={facts} /> : null}
-      {data?.events && active ? <ActiveUsers active={active} /> : null}
       <section className="panel whos-playing">
         <div className="panel-header"><h2>Who’s playing</h2><Segmented label="Break down by" value={dimension} onChange={setDimension} options={TABS} /></div>
         {loading ? <Skeleton rows={5} columns={3} /> : data ? <BreakdownTable dimension={dimension} rows={data.breakdowns[dimension] || []} total={data.players} chosen={state[dimension]} onToggle={toggle} /> : null}
       </section>
+      {data?.events && active ? (
+        <RememberedDetails storageKey="avn-overview" name="more-numbers" className="panel more-numbers" summary={<><span>More numbers</span><Ico name="chevron" size={16} /></>}>
+          <ActiveUsers active={active} />
+        </RememberedDetails>
+      ) : null}
     </>
   );
 }

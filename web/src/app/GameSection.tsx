@@ -29,6 +29,7 @@ function warm(): void {
   idle(() => { for (const load of loaders) void load().catch(() => undefined); });
 }
 const GameOverviewPage = page(() => import('@/pages/GameOverview'), 'GameOverviewPage');
+const RetentionPage = page(() => import('@/pages/Retention'), 'RetentionPage');
 const LevelsPage = page(() => import('@/pages/Levels'), 'LevelsPage');
 const PlayersPage = page(() => import('@/pages/Players'), 'PlayersPage');
 const SessionsPage = page(() => import('@/pages/Sessions'), 'SessionsPage');
@@ -44,7 +45,7 @@ const ConfigPage = page(() => import('@/pages/Config'), 'ConfigPage');
 const GameSettingsPage = page(() => import('@/pages/GameSettings'), 'GameSettingsPage');
 
 const PAGES: Record<Section, PageComponent> = {
-  overview: GameOverviewPage, levels: LevelsPage, players: PlayersPage, sessions: SessionsPage, ads: AdsPage, acquisition: AcquisitionPage, performance: PerformancePage, exports: ExportsPage,
+  overview: GameOverviewPage, retention: RetentionPage, levels: LevelsPage, players: PlayersPage, sessions: SessionsPage, ads: AdsPage, acquisition: AcquisitionPage, performance: PerformancePage, exports: ExportsPage,
   dictionary: DictionaryPage, 'event-setup': EventSetupPage, live: LiveEventsPage, history: HistoryPage, config: ConfigPage, settings: GameSettingsPage,
 };
 

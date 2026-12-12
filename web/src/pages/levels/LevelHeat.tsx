@@ -6,6 +6,11 @@ import type { CSSProperties, ReactElement, ReactNode } from 'react';
 import { percentFixed as percent } from '@/lib/format';
 import { barScale, heatOf, showCount, type CountsShown, type DropStyle } from './levelDisplay';
 
+/** Too few players for a percentage to mean anything: the two counts, plain, with no tint and no flag. */
+export const FewValue = ({ part, whole, title }: { part: number; whole: number; title: string }): ReactElement => (
+  <span className="heat heat-few" title={`${title} · small sample, so no flag`}>{part} of {whole}</span>
+);
+
 export function HeatValue({ value, threshold, style, counts, count, title }: { value: number; threshold: number; style: DropStyle; counts: CountsShown; count: ReactNode; title: string; icon?: boolean }): ReactElement {
   const { over, heat, points } = heatOf(value, threshold);
   const shown = showCount(counts, over);

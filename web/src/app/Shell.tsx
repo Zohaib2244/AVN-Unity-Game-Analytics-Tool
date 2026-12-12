@@ -28,8 +28,8 @@ const navItems = (from: Section, to?: Section) => {
   return GAME_SECTIONS.slice(at(from), to ? at(to) : undefined).map(([id, icon, label]) => ({ id, icon: icon as IconName, label }));
 };
 const NAV_GROUPS: NavGroup[] = [
-  { label: 'Analyze', items: navItems('overview', 'exports') },
-  { label: 'Data', items: navItems('exports', 'config') },
+  { label: 'Analyze', items: navItems('overview', 'live') },
+  { label: 'Data', items: navItems('live', 'config') },
   { label: 'Tune', collapsible: true, defaultClosed: true, items: navItems('config', 'settings') },
   { label: 'Manage', collapsible: true, defaultClosed: true, items: navItems('settings') },
 ];

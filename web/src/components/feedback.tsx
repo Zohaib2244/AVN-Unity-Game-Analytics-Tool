@@ -198,8 +198,15 @@ export { ConfirmDelete, DialogShell };
 
 /* ─── Definitions: dotted labels that explain how a number is counted ─── */
 export const DEFINITIONS: Record<string, [string, string]> = {
+  'Came back day 1': ['Of the players whose first session start fell on a day in the range, the share who started a session again exactly one day later. With a build filtered it is their first day on that build.', 'From session starts'],
+  'Came back day 3': ['Of the players whose first session start fell on a day in the range, the share who started a session again exactly 3 days later. With a build filtered it is their first day on that build.', 'From session starts'],
+  'Came back day 7': ['Of the players whose first session start fell on a day in the range, the share who started a session again exactly 7 days later. With a build filtered it is their first day on that build.', 'From session starts'],
+  'Daily players': ['Distinct players per day, averaged from the first day with data to the end of the range.', ''],
+  'New players': ['Players seen for the first time in the range.', ''],
+  'Playtime per player': ['Time in the game from finished sessions, divided by the players who had one.', 'Open sessions are left out'],
   Players: ['Distinct players in the range. A player is their user_id, or their device_id when there is none.', 'Editor and development data left out unless you include it'],
   Sessions: ['A session starts when the game opens, or when it comes back after 30 or more minutes away. It counts once, on the day it started.', 'From the SDK'],
+  'Sessions per player': ['Sessions in the range divided by the players who had one.', 'From the SDK'],
   'Median length': ['The middle length of the finished sessions: time in the game, without time away.', 'Open sessions are left out'],
   'Average closed session length': ['The average length of the finished sessions. A few very long ones move it a lot, so read it beside the median.', 'Open sessions are left out'],
   'Time away in ads': ['Of all the time players spent away inside a session, the share that was for an ad.', ''],

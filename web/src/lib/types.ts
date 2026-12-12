@@ -135,6 +135,14 @@ export type OverviewSummary = {
   top_events: OverviewTopEvent[]; anomalies: OverviewAnomaly[];
 };
 
+/** GET insights/retention: players by the day of their first session start, and who started one again N days later. */
+export type RetentionShare = { players: number; cohort_players: number; percent: number | null };
+export type RetentionCohort = { day: string; players: number; low_sample: boolean; retained: Record<string, { players: number; percent: number } | null> };
+export type RetentionResult = {
+  days: number[]; cohorts: RetentionCohort[]; aggregate: Record<string, RetentionShare>;
+  context: { identified_players: number; anonymous_events: number; minimum_players: number; low_sample: boolean; latest_complete_day: string; mapped_event_names: string[] };
+};
+
 /* ─── NutBot (the assistant; see src/pages/nutbot) ─── */
 /** One effort (thought level) a model offers, as the agent names it. */
 export type NutBotEffort = { value: string; name: string };

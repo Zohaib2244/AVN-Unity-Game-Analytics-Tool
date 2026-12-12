@@ -1,5 +1,6 @@
-// How long sessions are, how they ended, why players left and whether the numbers can be trusted.
-// Summary first: key numbers, then length per day beside how sessions ended, then the detail tables.
+// How long people play, how sessions ended, why players left and whether the numbers can be trusted.
+// Summary first: three numbers, length per day beside how sessions ended, one detail table with a switch,
+// then the previous-run reasons and data quality behind folds.
 // One session is one row on the server (session_state.py), so nothing here counts raw session_end events.
 import { Share } from '@/components/Share';
 import { useState, type ReactElement } from 'react';
@@ -12,6 +13,7 @@ import type { Game, SessionReport } from '@/lib/types';
 import { FilterBar, useFilters } from '@/components/Filters';
 import { Heading, Metric, QueryRegion, Skeleton } from '@/components/feedback';
 import { NightScene } from '@/components/flavour';
+import { RememberedDetails } from '@/components/Disclosure';
 import { DayChart } from './overview/DailyChart';
 import { fillDays } from './overview/maths';
 import { adLabel, BarTable, ENDINGS, importanceLabel, leaveLabel, reasonLabel, share, type TrendMeasure, TRENDS, trendValues } from './sessions/model';
@@ -41,10 +43,9 @@ function Report({ report, trend, onTrend, range }: { report: SessionReport; tren
   const stillOpen = [...(report.in_progress ? [{ label: 'In progress', value: report.in_progress }] : []), ...(report.waiting ? [{ label: 'May come back', value: report.waiting }] : [])];
   return (
     <>
-      <div className="kpis">
-        <Metric label="Sessions" value={number(report.sessions)} note={`${(report.sessions / Math.max(1, report.players)).toFixed(1)} per player${report.in_progress ? ` · ${number(report.in_progress)} in progress` : ''}`} />
+      <div className="kpis three">
+        <Metric label="Sessions per player" value={(report.sessions / Math.max(1, report.players)).toFixed(1)} note={`${number(report.sessions)} sessions${report.in_progress ? ` · ${number(report.in_progress)} in progress` : ''}`} />
         <Metric label="Median length" value={duration(report.median_seconds)} note={`${number(report.closed)} finished ${report.closed === 1 ? 'session' : 'sessions'}`} />
-        <Metric label="Average closed session length" value={duration(report.average_seconds)} note={`${duration(report.play_seconds)} played in total`} />
         <Metric label="Time away in ads" value={report.away_seconds ? <Share part={report.ad_away_seconds} whole={report.away_seconds} label={duration(report.ad_away_seconds)} /> : '—'} note={`of ${duration(report.away_seconds)} away`} />
       </div>
       <div className="split">
@@ -65,23 +66,41 @@ function Report({ report, trend, onTrend, range }: { report: SessionReport; tren
           {open ? <p className="help panel-body">Sessions still open leave the averages out until they finish.</p> : null}
         </section>
       </div>
-      <div className="session-grid">
-        <section className="panel"><div className="panel-header"><h2>Session length</h2></div><BarTable head="Length" unit="Sessions" rows={report.lengths.map(({ label, sessions }) => ({ label, value: sessions }))} total={report.closed} /></section>
-        <section className="panel"><div className="panel-header"><h2>Why players left the app</h2></div>{report.leaves.length ? <BarTable head="Cause" unit="Trips" rows={report.leaves.map(({ cause, trips }) => ({ label: leaveLabel(cause), value: trips }))} total={report.leaves.reduce((sum, row) => sum + row.trips, 0)} /> : <p className="help panel-body">No trips to the background in these days.</p>}</section>
-        <section className="panel"><div className="panel-header"><h2>Background trips per session</h2></div><BarTable head="Trips" unit="Sessions" rows={report.trips.map(({ label, sessions }) => ({ label, value: sessions }))} total={report.sessions} /></section>
-        <section className="panel"><div className="panel-header"><h2>Time away</h2></div><BarTable head="Away for" unit="Returns" rows={report.aways.map(({ label, sessions }) => ({ label, value: sessions }))} total={report.aways.reduce((sum, row) => sum + row.sessions, 0)} /></section>
-      </div>
+      <Detail report={report} />
       <PreviousRuns report={report} />
       <Quality report={report} />
     </>
   );
 }
 
+type DetailView = 'length' | 'trips' | 'away' | 'leaves';
+const DETAILS: Array<{ value: DetailView; label: string }> = [{ value: 'length', label: 'Length' }, { value: 'trips', label: 'Background trips' }, { value: 'away', label: 'Time away' }, { value: 'leaves', label: 'Why they left' }];
+
+/** One table at a time; each counts something different, so its column says which. */
+function Detail({ report }: { report: SessionReport }): ReactElement {
+  const [view, setView] = useState<DetailView>('length');
+  const sum = (rows: Array<{ value: number }>) => rows.reduce((total, row) => total + row.value, 0);
+  const leaves = report.leaves.map(({ cause, trips }) => ({ label: leaveLabel(cause), value: trips }));
+  const aways = report.aways.map(({ label, sessions }) => ({ label, value: sessions }));
+  const tables = {
+    length: { head: 'Length', unit: 'Sessions', rows: report.lengths.map(({ label, sessions }) => ({ label, value: sessions })), total: report.closed },
+    trips: { head: 'Trips in a session', unit: 'Sessions', rows: report.trips.map(({ label, sessions }) => ({ label, value: sessions })), total: report.sessions },
+    away: { head: 'Away for', unit: 'Returns', rows: aways, total: sum(aways) },
+    leaves: { head: 'Cause', unit: 'Trips', rows: leaves, total: sum(leaves) },
+  };
+  const chosen = tables[view];
+  return (
+    <section className="panel session-detail">
+      <div className="panel-header"><h2>In detail</h2><Segmented label="Show" value={view} onChange={setView} options={DETAILS} /></div>
+      {chosen.rows.length ? <BarTable head={chosen.head} unit={chosen.unit} rows={chosen.rows} total={chosen.total} /> : <p className="help panel-body">No trips to the background in these days.</p>}
+    </section>
+  );
+}
+
 function PreviousRuns({ report }: { report: SessionReport }): ReactElement {
   const { total, rows, formats } = report.previous_runs;
   return (
-    <section className="panel session-detail">
-      <div className="panel-header"><div><h2 title="Launches after the app stopped in the background · which ad was open · Android 11 and up">Why the previous run ended</h2></div></div>
+    <RememberedDetails storageKey="avn-sessions" name="previous" className="panel session-detail fold" summary={<span title="Launches after the app stopped in the background · which ad was open · Android 11 and up">Why the previous run ended</span>}>
       {rows.length ? (
         <div className="table-wrap">
           <table className="compact-table">
@@ -90,14 +109,13 @@ function PreviousRuns({ report }: { report: SessionReport }): ReactElement {
           </table>
         </div>
       ) : <p className="help panel-body">No launches after a background stop in these days.</p>}
-    </section>
+    </RememberedDetails>
   );
 }
 
 function Quality({ report }: { report: SessionReport }): ReactElement {
   return (
-    <section className="panel session-detail">
-      <div className="panel-header"><div><h2 title="Are sessions ending properly on each app version? The app should close more, the server guess less and ends should arrive in seconds.">Data quality</h2></div></div>
+    <RememberedDetails storageKey="avn-sessions" name="quality" className="panel session-detail fold" summary={<span title="Are sessions ending properly on each app version? The app should close more, the server guess less and ends should arrive in seconds.">Data quality</span>}>
       <div className="table-wrap">
         <table className="compact-table">
           <thead><tr><th>Platform</th><th>Version</th><th className="num">Sessions</th><th className="num">Game reported the end</th><th className="num">Server guessed</th><th className="num">End arrives after</th><th className="num">Duplicates</th><th className="num">Rejected batches</th></tr></thead>
@@ -113,6 +131,6 @@ function Quality({ report }: { report: SessionReport }): ReactElement {
         </div>
       ) : null}
       <p className="help panel-body">{report.old_way ? `${plural(report.old_way, 'session')} in these days came from app versions that measure length the old way. ` : ''}{report.ingest_counts_available ? 'Duplicates, rejected batches and delivery are counted from the day this page was added.' : 'Duplicates and rejections can’t be split by these filters.'}</p>
-    </section>
+    </RememberedDetails>
   );
 }

@@ -19,7 +19,7 @@
 .boot-ov[hidden] { display: none; }
 .boot-in { display: flex; flex-direction: column; align-items: center; gap: 16px; }
 .boot-t { font-family: var(--font-px); font-size: 22px; font-weight: 600; white-space: nowrap; animation: type .55s steps(13) .45s both; }
-.boot-s { font-family: var(--font-mono); font-size: 11px; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); animation: fade .3s .95s both; }
+.boot-s { font-family: var(--font-mono); font-size: 12px; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); animation: fade .3s .95s both; }
 @keyframes type { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
 @keyframes bootout { to { opacity: 0; visibility: hidden; } }
 .scene { display: block; width: 100%; max-width: 250px; height: auto; margin: 4px auto 0; }
