@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from test_backend import AUTH, TOKEN, register
+from test_backend import AUTH, TOKEN, event, register, send
 
 from avn_analytics import features, releases, remote_config
 from avn_analytics.api import create_app
@@ -151,3 +151,103 @@ def test_the_timeline_joins_builds_release_notes_config_and_notes(apps):
     assert admin.delete(f"{notes}/{added.json()['id']}", headers=AUTH).status_code == 204
     assert admin.delete(f"{notes}/{added.json()['id']}", headers=AUTH).status_code == 404
     assert not [e for e in history(admin, game)["entries"] if e["type"] == "note"]
+
+
+def test_timeline_compares_only_seen_builds_in_receipt_order(apps):
+    admin, ingest = apps
+    game = register(admin)
+    headers = plugin(admin)
+    play(ingest, game, "9.0", "1", 40)
+    stopped = [f"stopped_{n:02}" for n in range(32)]
+    sent = [
+        event(name=name, app_version="9.0", build="1", device_id=device)
+        for name in stopped + ["returns"]
+        for device in ("9.0-0", "9.0-1")
+    ]
+    sent += [event(name="too_rare", app_version="9.0", build="1", device_id="9.0-0")]
+    assert send(ingest, game, sent).is_success
+    assert release(ingest, headers, app_version="preview", build="0").is_success
+    play(ingest, game, "tiny", "1", 2, name="added_00")
+    play(ingest, game, "development", "1", 25, name="added_01", environment="Development")
+    play(ingest, game, "1.0", "2", 20)
+    added = [f"added_{n:02}" for n in range(32)]
+    sent = [event(name=name, app_version="1.0", build="2", device_id="1.0-0") for name in added]
+    assert send(ingest, game, sent).is_success
+    play(ingest, game, "1.0", "3", 19)
+    play(ingest, game, "1.0", "3", 3, name="returns")
+    play(ingest, game, "9.0", "1", 1)  # An older build can still be active.
+
+    found = history(admin, game)
+    assert found["small_builds_left_out"] == 1
+    builds = {
+        (entry["app_version"], entry["build"]): entry
+        for entry in found["entries"]
+        if entry["type"] == "build"
+    }
+    assert set(builds) == {("9.0", "1"), ("1.0", "2"), ("1.0", "3"), ("preview", "0")}
+    assert builds["1.0", "2"]["events_added"] == added[:30]
+    assert builds["1.0", "2"]["events_stopped"] == stopped[:30]
+    for key in (("9.0", "1"), ("preview", "0"), ("1.0", "3")):
+        assert {"events_added", "events_stopped"}.isdisjoint(builds[key])
+
+
+def test_dictionary_history_groups_distinct_names_and_keeps_latest_utc_time(apps):
+    admin, ingest = apps
+    game = register(admin)
+    other = register(admin, "com.avn.other")
+    play(ingest, game, "1.0", "1", 5)
+    play(ingest, game, "1.1", "2", 5)
+    state = admin.app.state
+    today = datetime.now(UTC)
+    last = today.replace(hour=23, minute=59, second=50, microsecond=0)
+    day = last - timedelta(hours=4)
+    fields = []
+
+    def audit(at, action, detail, *, actor="editor@example.test", gid=game["id"]):
+        fields.append(
+            {
+                "id": len(fields) + 1,
+                "at": at.isoformat(),
+                "actor": actor,
+                "action": f"dictionary.{action}",
+                "game_id": gid,
+                "detail": detail,
+            }
+        )
+
+    names = [f"EVENT_{n:02}" for n in range(23)]
+    for name in reversed(names):
+        audit(day, "set", name)
+    audit(last, "set", names[0])
+    audit(last - timedelta(days=1), "set", "YESTERDAY")
+    audit(day, "set", "DIFFERENT_ACTOR", actor="lead@example.test")
+    audit(day, "set", "OTHER_GAME", gid=other["id"])
+    audit(day, "delete", "REMOVED")
+    audit(day, "confirm", "CONFIRMED")
+    audit(day, "mapping", "MAPPED")
+    audit(day, "import", "23 events")
+    audit(last - timedelta(seconds=1), "import", "another batch")
+    audit(day, "import_undo", str(uuid4()))
+    audit(today + timedelta(microseconds=1), "confirm", "IN_COMPARISON")
+    state.storage.records.write("audit_log", fields)
+
+    found = [entry for entry in history(admin, game)["entries"] if entry["type"] == "dictionary"]
+    assert found[0] == {
+        "type": "dictionary",
+        "at": last.isoformat(timespec="microseconds"),
+        "actor": "editor@example.test",
+        "action": "edited",
+        "names": names[:20],
+        "more": 3,
+    }
+    assert sorted((entry["action"], entry["names"], entry["more"]) for entry in found[1:]) == [
+        ("confirmed", ["CONFIRMED", "IN_COMPARISON"], 0),
+        ("edited", ["DIFFERENT_ACTOR"], 0),
+        ("edited", ["YESTERDAY"], 0),
+        ("import_undone", [], 0),
+        ("imported", [], 0),
+        ("mapped", ["MAPPED"], 0),
+        ("removed", ["REMOVED"], 0),
+    ]
+    changed = releases.between(state.clickhouse, state.storage, game["id"], "1.0", "1.1")
+    assert changed["also_changed"] == []

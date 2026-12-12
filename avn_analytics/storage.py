@@ -431,6 +431,10 @@ class Storage:
     def get_dictionary(self, game_id):
         self.get_game(game_id)
         per_game_records.map_standard_levels(self, game_id)
+        return self.dictionary_definitions(game_id)
+
+    def dictionary_definitions(self, game_id):
+        """Read the saved definitions without writing any automatic mappings."""
         return {
             row["name"]: json.loads(row["definition"])
             for row in sorted(

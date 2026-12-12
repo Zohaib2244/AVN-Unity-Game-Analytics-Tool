@@ -42,6 +42,7 @@ from . import (
     dictionary_import,
     events,
     features,
+    game_info,
     group_library,
     highlights,
     ingest_meter,
@@ -2165,6 +2166,11 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     def game_history(game_id: UUID, principal: Current):
         usage.mark("raw")
         return releases.timeline(ch_reads(), storage, str(game_id))
+
+    @admin_api.get("/v1/games/{game_id}/about")
+    def game_about(game_id: UUID):
+        usage.mark("raw")
+        return game_info.about(ch_reads(), storage, str(game_id))
 
     @admin_api.post("/v1/games/{game_id}/history/notes", status_code=201)
     def history_note_add(game_id: UUID, body: releases.HistoryNoteIn, principal: Current):

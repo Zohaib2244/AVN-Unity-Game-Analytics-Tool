@@ -1,7 +1,7 @@
 """Shared reads and synchronous writes for the app's ClickHouse records."""
 
 import time
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from threading import Lock, RLock
 from uuid import UUID
 
@@ -80,6 +80,9 @@ def stamp():
 
 def unpack(value):
     if isinstance(value, datetime):
+        # ClickHouse Connect decodes UTC columns without a timezone by default.
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
         return timestamp(value)
     if isinstance(value, (UUID, date)):
         return str(value)

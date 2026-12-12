@@ -55,7 +55,7 @@ READ_ONLY_TOOLS = (
     "explain_conditions",
     *SYSTEM_READ_ONLY,
     *PLAYER_READ_ONLY,
-    *EXTRA_READ_ONLY,
+    *EXTRA_READ_ONLY,  # includes get_history and get_about_game
 )
 LOCAL_TOOLS = ("list_games",)
 

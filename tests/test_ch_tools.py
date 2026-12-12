@@ -298,6 +298,7 @@ def test_tools_use_clickhouse(ch_games):
         "get_sessions": {},
         "get_retention": {},
         "get_history": {},
+        "get_about_game": {},
         "get_behaviour": {},
         "compare_segments": {"dimension": "country"},
         "get_event_activity": {

@@ -56,6 +56,7 @@ export const routeNames: Record<string, string> = {
   '/v1/nutbot/limits': 'NutBot · Limits',
   '/v1/experimental': 'Experimental features',
   '/v1/games/{game_id}/history': 'History',
+  '/v1/games/{game_id}/about': 'About the game',
   '/v1/nutbot/usage': 'NutBot · Usage',
   '/v1/nutbot/skills': 'NutBot · Skills',
   '/v1/workspaces/{workspace_id}/analytics-thresholds': 'Settings · Analytics thresholds',

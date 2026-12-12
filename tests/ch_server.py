@@ -65,10 +65,21 @@ def local_server(root, *, query_memory=_QUERY_MEMORY):
     shutil.copytree(_CONFIG / "users.d", root / "users.d", dirs_exist_ok=True)
     # Tests ingest one small batch at a time: flush asynchronous inserts at once instead of
     # waiting the deployed 1.5 s for more batches to join them.
+    # The pinned Intel macOS binary's JIT can fail to resolve ___bzero.
+    compiler_settings = ""
+    if (platform.system(), platform.machine()) == ("Darwin", "x86_64"):
+        compiler_settings = """
+            <compile_expressions>0</compile_expressions>
+            <compile_aggregate_expressions>0</compile_aggregate_expressions>
+            <compile_sort_description>0</compile_sort_description>
+        """
     (root / "users.d" / "90-test.xml").write_text(
-        """<clickhouse><profiles><avn_app>
-            <async_insert_busy_timeout_max_ms>10</async_insert_busy_timeout_max_ms>
-        </avn_app></profiles></clickhouse>""",
+        f"""<clickhouse><profiles>
+            <default>{compiler_settings}</default>
+            <avn_app><async_insert_busy_timeout_max_ms>10</async_insert_busy_timeout_max_ms>
+            </avn_app>
+            <avn_read>{compiler_settings}</avn_read>
+        </profiles></clickhouse>""",
         encoding="utf-8",
     )
 

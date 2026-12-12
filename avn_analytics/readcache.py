@@ -26,7 +26,14 @@ _POST_READS = frozenset(
     for name in ("funnel", "journeys", "journeys/players", "events/activity", "player-groups")
 )
 _OTHER_READS = frozenset(
-    {"/v1/games", "/v1/overview", "/v1/games/{game_id}/health", "/v1/db-health"}
+    {
+        "/v1/games",
+        "/v1/overview",
+        "/v1/games/{game_id}/health",
+        "/v1/games/{game_id}/history",
+        "/v1/games/{game_id}/about",
+        "/v1/db-health",
+    }
 )
 _PREVIEWS = frozenset(
     {"/v1/games/{game_id}/mappings/preview", "/v1/games/{game_id}/dictionary/import/prepare"}
