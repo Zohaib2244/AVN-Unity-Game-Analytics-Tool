@@ -4,6 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/_env.sh
+# The release tests run the deploy script: the owner's deploy settings must not reach them.
+unset AVN_DEPLOY_SSH AVN_DEPLOY_REMOTE_ROOT AVNS_APPS_ROOT
 
 [ -x .venv/bin/python ] || { echo "check: no .venv, run scripts/setup.sh first" >&2; exit 2; }
 

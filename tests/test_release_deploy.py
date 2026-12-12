@@ -72,9 +72,15 @@ def sandbox(tmp_path):
         command = binaries / name
         command.write_text(f"#!{sys.executable}\n" + FAKE_COMMAND)
         command.chmod(0o755)
+    # No test may reach a real host: tests of the SSH path replace this with their own.
+    refuse = binaries / "ssh"
+    refuse.write_text('#!/bin/bash\necho "test tried to use real ssh" >&2\nexit 99\n')
+    refuse.chmod(0o755)
     calls = tmp_path / "calls.jsonl"
     environment = {
-        **os.environ,
+        # The owner's deploy settings stay out: with them these scripts act on a real server.
+        **{k: v for k, v in os.environ.items() if not k.startswith(("AVN_DEPLOY", "AVNS_"))},
+        "AVN_DEPLOY_SSH": "",
         "PATH": str(binaries) + os.pathsep + os.environ["PATH"],
         "AVNS_APPS_ROOT": str(app.parent),
         "SCRIPT_CALLS": str(calls),
@@ -236,3 +242,16 @@ def test_remote_deploy_sends_one_alert_from_the_dev_machine(sandbox):
     assert "Title: AVN Analytics v1.2.3 deployed" in sent
     assert "Authorization: Bearer test-token" in sent
     assert "test-token" not in sent.split("args ")[1]  # never on the command line
+
+
+def test_the_owners_deploy_settings_never_reach_these_scripts(monkeypatch, request):
+    monkeypatch.setenv("AVN_DEPLOY_SSH", "live-server")
+    monkeypatch.setenv("AVN_DEPLOY_REMOTE_ROOT", "/srv/live")
+    checkout, environment, _ = request.getfixturevalue("sandbox")
+    assert environment["AVN_DEPLOY_SSH"] == "" and "AVN_DEPLOY_REMOTE_ROOT" not in environment
+
+
+def test_the_gate_drops_the_deploy_settings_before_testing():
+    gate = (ROOT / "scripts" / "check.sh").read_text()
+    cleared = gate.index("unset AVN_DEPLOY_SSH AVN_DEPLOY_REMOTE_ROOT AVNS_APPS_ROOT")
+    assert cleared < gate.index("pytest -q")
