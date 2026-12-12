@@ -93,3 +93,21 @@ it('starts on About from its URL and clears the tab parameter when returning to 
   expect(history.location.href).toBe(path);
   expect(await screen.findByRole('button', { name: 'Add note' })).toBeVisible();
 });
+
+it('shows only two of a long sample value and lets long names wrap after underscores', async () => {
+  const ids = ['a', 'b', 'c'].map((letter) => letter.repeat(32));
+  const event = about.events[0]!;
+  const original = event.params;
+  event.params = [{ key: 'ATTEMPT_ID', description: '', values: ids }, { key: 'LEVEL', description: '', values: ['1', '2', '3'] }];
+  try {
+    const { user } = open(`${path}?tab=about`);
+    await user.click(await screen.findByRole('button', { name: eventName }));
+    expect(screen.getByText(ids[1]!)).toBeVisible();
+    expect(screen.queryByText(ids[2]!)).not.toBeInTheDocument();
+    expect(screen.getByText('3')).toBeVisible();
+    const name = [...document.querySelectorAll('.game-info-params th code')].find((code) => code.textContent === 'ATTEMPT_ID');
+    expect(name?.querySelectorAll('wbr')).toHaveLength(1);
+  } finally {
+    event.params = original;
+  }
+});

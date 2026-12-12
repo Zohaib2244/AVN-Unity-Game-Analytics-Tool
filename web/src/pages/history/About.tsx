@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import { Tag } from '@avn/ui';
@@ -63,7 +63,7 @@ function ConfigValues({ game, config }: { game: Game; config: Extract<AboutConfi
           <tbody>
             {config.values.map((value) => (
               <tr key={value.key}>
-                <th scope="row"><code>{value.key}</code>{value.description ? <div className="small muted">{value.description}</div> : null}</th>
+                <th scope="row"><code><Name text={value.key} /></code>{value.description ? <div className="small muted">{value.description}</div> : null}</th>
                 <td data-label="Default"><code>{valueText(value.default)}</code></td>
                 <td data-label="Type"><span>{TYPE_LABELS[value.type]}</span></td>
                 <td data-label="Applies"><span>{value.live ? 'Live' : 'At launch'}</span></td>
@@ -172,8 +172,8 @@ function EventRow({ game, item, open, onToggle, index, measure }: {
     <tbody ref={measure} data-index={index} className="game-info-event">
       <tr>
         <th scope="row">
-          <button type="button" className="game-info-event-toggle" aria-expanded={open} onClick={() => onToggle(item.name)}>
-            <Ico name="chevron" size={14} /><code>{item.name}</code>
+          <button type="button" className="game-info-event-toggle" aria-label={item.name} aria-expanded={open} onClick={() => onToggle(item.name)}>
+            <Ico name="chevron" size={14} /><code><Name text={item.name} /></code>
           </button>
           {item.count === 0 ? <div className="small muted game-info-event-status">Never received</div> : null}
         </th>
@@ -192,6 +192,16 @@ function EventRow({ game, item, open, onToggle, index, measure }: {
   );
 }
 
+/** A long name wraps after an underscore, not in the middle of a word. */
+function Name({ text }: { text: string }): ReactElement {
+  return <>{text.split('_').map((part, index) => <Fragment key={index}>{index ? <>_<wbr /></> : null}{part}</Fragment>)}</>;
+}
+
+/** Two are enough to show the shape of long values (IDs, hashes); more only bury the next parameter. */
+function samples<T>(values: T[]): T[] {
+  return values.some((value) => String(value).length > 24) ? values.slice(0, 2) : values;
+}
+
 function Parameters({ params }: { params: AboutEvent['params'] }): ReactElement {
   if (!params.length) return <div className="small muted">No parameters</div>;
   return (
@@ -200,11 +210,11 @@ function Parameters({ params }: { params: AboutEvent['params'] }): ReactElement 
       <tbody>
         {params.map((param) => (
           <tr key={param.key}>
-            <th scope="row"><code>{param.key}</code></th>
+            <th scope="row"><code><Name text={param.key} /></code></th>
             <td data-label="What it means"><span>{param.description || '—'}</span></td>
             <td data-label="Sample values">
               {param.values.length
-                ? <ul className="game-info-samples">{param.values.map((value, index) => <li key={index}><code>{valueText(value)}</code></li>)}</ul>
+                ? <ul className="game-info-samples">{samples(param.values).map((value, index) => <li key={index}><code>{valueText(value)}</code></li>)}</ul>
                 : <span>—</span>}
             </td>
           </tr>

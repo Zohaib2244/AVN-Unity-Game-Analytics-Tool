@@ -1936,11 +1936,15 @@ a.xp-key, button.xp-key { color: var(--accent-text); text-align: left; }
 .game-info-table code { padding: 0; border: 0; background: none; color: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 .game-info-table th[scope="row"] { color: var(--text); font-weight: 400; text-transform: none; }
 .game-info-table thead th, .game-info-table th.num, .game-info-table td.num { white-space: normal; }
-.game-info-event-table > thead th:nth-child(1) { width: 27%; }
-.game-info-event-table > thead th:nth-child(2) { width: 34%; }
-.game-info-event-table > thead th:nth-child(3) { width: 13%; }
+/* Only the figures use the number face: headings and the phone's row labels stay like their neighbours. */
+.game-info-table th.num, .game-info-table td.num { font-family: inherit; }
+.game-info-table td.num > * { font-family: var(--font-mono); }
+.game-info-event-table > thead th:nth-child(1) { width: 30%; }
+.game-info-event-table > thead th:nth-child(2) { width: 33%; }
+.game-info-event-table > thead th:nth-child(3) { width: 11%; }
 .game-info-values > thead th:nth-child(1) { width: 30%; }
-.game-info-values > thead th:nth-child(2) { width: 34%; }
+.game-info-values > thead th:nth-child(2) { width: 30%; }
+.game-info-values > thead th:nth-child(3) { width: 16%; }
 .game-info-params > thead th:nth-child(1) { width: 29%; }
 .game-info-params > thead th:nth-child(2) { width: 31%; }
 .game-info-event-toggle {
