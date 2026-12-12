@@ -119,7 +119,6 @@ def rollout(storage, game_id):
         "builds": len(builds),
         "last_build_seen": builds[0]["first_seen"] if builds else None,
         "running_tests": 0,
-        "ai_mode": values["ai_mode"],
         "kill": bool(values["kill"]),
     }
 

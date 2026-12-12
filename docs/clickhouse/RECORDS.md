@@ -106,6 +106,8 @@ In ClickHouse these are single tables with `game_id` first in the key.
 | `rc_settings` *fx* | remote_config.py | holdout, kill switch, AI mode … | tiny | admin (and first read inserts defaults) | `rc_settings` (070) · Replacing(v) · `(game_id, key)` | admin |
 | `rc_audit` *fx* | remote_config.py | Remote Config audit log | small | admin and worker | `rc_audit` (070) · MergeTree · `(game_id, at, id)` | admin (open question 1) |
 | `rc_requests` *fx* | remote_config.py | variable requests | tiny | admin; worker marks accepted → live | `rc_requests` (070) · Replacing(v) · `(game_id, id)` | admin (open question 1) |
+| `releases` | releases.py | release notes the editor plugin sends after a build | tiny | ingest (`POST /v1/releases`) | `releases` (130) · Replacing(v) · `(game_id, app_version, build)` | ingest |
+| `history_notes` | releases.py | notes people add to a game's history | tiny | admin | `history_notes` (130) · Replacing(v, del) · `(game_id, id)` | admin |
 | `audiences` *fx* | audiences.py | audience rules (soft delete) | tiny | admin | `audiences` (070) · Replacing(v) · `(game_id, id)` | admin |
 | `audience_members` *fx* | audiences.py | behaviour-rule members, protected players | medium | worker | `audience_members` (070) · MergeTree + generation · `(game_id, player, audience_id, generation)` | experiments pass |
 | `audience_state` *fx* | audiences.py | last computation per audience | tiny | worker; admin deletes on edit | `audience_state` (070) · Replacing(v, del) · `(game_id, audience_id)`; staleness via `rules_version`, so the admin no longer writes it | experiments pass |

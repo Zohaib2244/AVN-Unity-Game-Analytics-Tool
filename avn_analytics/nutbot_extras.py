@@ -1,6 +1,6 @@
 """NutBot's discovery and bookkeeping tools: setup, data health, guide, version comparison, saved items."""
 
-from . import game_setup, group_library, highlights, insights
+from . import game_setup, group_library, highlights, insights, releases
 from .ch.pages import compare as ch_compare
 from .ch.pages import game_setup as ch_game_setup
 from .nutbot_base import RANGE_PROPS, ToolError, _tool
@@ -56,6 +56,11 @@ EXTRA_TOOLS = [
         ["version_a", "version_b"],
     ),
     _tool(
+        "get_history",
+        "What changed in this game and when, newest first: every build players have run (first seen, players, and the release notes and commit subjects when the editor sent them), every published Remote Config version with the values before and after and why, and notes the team added (ad spend, store feature, ad network change, outage). Call it before explaining why a number moved or before comparing versions or periods. Without start and end it returns the whole history.",
+        {key: RANGE_PROPS[key] for key in ("start", "end")},
+    ),
+    _tool(
         "list_saved",
         "What the team saved for this game: funnels (the steps), player groups and named checks, timeline highlight rules, or NutBot reports (title and headline; read one in full with get_report). Reading only; use a saved funnel's steps with run_funnel.",
         {"kind": {"type": "string", "enum": list(SAVED_KINDS), "description": "What to list."}},
@@ -73,6 +78,7 @@ EXTRA_LABELS = {
     "get_data_health": "Checking the data feed",
     "get_analysis_guide": "Reading the analysis guide",
     "compare_versions": "Comparing two versions",
+    "get_history": "Reading what changed",
     "list_saved": "Reading what the team saved",
     "get_report": "Reading a saved report",
 }
@@ -108,16 +114,25 @@ class ExtraTools(SegmentedTools):
 
     def tool_compare_versions(self, run, game_id, args):
         start, end = self._range(run, args)
-        return self._read(
+        first, second = args.get("version_a"), args.get("version_b")
+        answer = self._read(
             ch_compare.versions,
             self.storage,
             game_id,
             start,
             end,
             self._filters(run, args),
-            args.get("version_a"),
-            args.get("version_b"),
+            first,
+            second,
         )
+        changed = self._read(releases.between, self.storage, game_id, first, second)
+        return {**answer, "what_changed": changed} if changed else answer
+
+    def tool_get_history(self, run, game_id, args):
+        start = end = None
+        if args.get("start") or args.get("end"):
+            start, end = self._range(run, args)
+        return self._read(releases.timeline, self.storage, game_id, start, end)
 
     def tool_list_saved(self, run, game_id, args):
         kind = args.get("kind")

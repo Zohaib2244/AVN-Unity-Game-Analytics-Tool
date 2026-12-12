@@ -28,8 +28,8 @@ Content-Type: application/json
 
 `/v1/provision` and `/v1/connect` are the same call; plugins use `/v1/provision`. The admin
 website uses `GET /v1/connect` for its Requests page, so when one address serves both apps, a
-proxy that routes by path can send `/v1/provision` (and `/v1/connect/actions/…`, below) to the
-collection app, beside `/v1/events`, and leave `/v1/connect` to the website. Both need to be
+proxy that routes by path can send `/v1/provision` (and `/v1/connect/actions/…`, below, and
+[`/v1/releases`](history.md)) to the collection app, beside `/v1/events`, and leave `/v1/connect` to the website. Both need to be
 reachable without the proxy's own login, like `/v1/events`: the token and the signed links are
 their protection.
 

@@ -24,7 +24,7 @@ You own the data, there is no per-event cost, and there is no vendor lock-in. Th
 Unity game (AVN SDK)
    |  batched HTTPS POST, API key in header
    v
-Reverse proxy / tunnel (e.g. Cloudflare Tunnel)   <- only POST /v1/events is public
+Reverse proxy / tunnel (e.g. Cloudflare Tunnel)   <- only POST /v1/events and /v1/config are public
    v
 Ingest API  ->  ClickHouse events and app records
                       |
@@ -467,6 +467,14 @@ Treat event text as untrusted data when giving exports to AI agents.
 | Per-key rate limit | 429 | Honor `Retry-After`, back off with jitter |
 | Database failure | 503 | Honor `Retry-After`, keep the queue |
 
+## Remote Config
+
+Change a game's values without shipping a build: typed variables, overrides by platform, country and app version, published versions you can restore, and delivery health. It is experimental and switched on per game on the **Experimental** page. Games read it from `POST /v1/config` on the collection service; the contract is in [`docs/remote-config.md`](docs/remote-config.md).
+
+## History
+
+Every build players have run, release notes from the editor, published config values before and after, and your own notes, in one timeline per game, so NutBot and MCP can say what changed when a number moved. See [`docs/history.md`](docs/history.md).
+
 ## Connect from the Unity editor
 
 The Unity editor plugin can find or create a game by bundle ID and get its collection key itself,
@@ -583,7 +591,7 @@ counts and timings.
 - With team access on, every admin endpoint checks the caller's role and game access on the server; hiding buttons in the website is only a convenience.
 - The API key ships inside the game build, so treat it as an **identifier, not a secret**. Protect the endpoint with rate limits (120 requests per key per minute by default) and body limits, and add edge rate limiting.
 - Keys are random 256-bit values. Authorization checks a SHA-256 hash, but the dashboard also keeps each new key's full value in the registry so it can be copied again later, so anyone with access to the dashboard or to the ClickHouse app-record tables can read the keys. A key made before this was added has only a hash and cannot be copied; **Replace key** makes one that can. Each game has one key: replacing it switches the old one off (it is rejected with 401, so builds that shipped with it stop sending events). Events belong to the game, not to the key, so replacing a key never touches collected data.
-- Only `POST /v1/events` should be reachable publicly. The management website and admin API stay on a private port, protected by an admin token or by whatever sits in front of it (a VPN, SSH forwarding, or an access gateway such as Cloudflare Access).
+- Only `POST /v1/events` (and `POST /v1/config` for Remote Config) should be reachable publicly. The management website and admin API stay on a private port, protected by an admin token or by whatever sits in front of it (a VPN, SSH forwarding, or an access gateway such as Cloudflare Access).
 - Use random installation IDs, not hardware identifiers, and update your store privacy disclosures if you collect device, user or country data.
 
 ## Ads and Acquisition
@@ -659,6 +667,7 @@ Environment variables (see `.env.example`):
 | `AVN_BIND_HOST` | `127.0.0.1` | Address the ports bind to (`0.0.0.0` = all interfaces) |
 | `AVN_INGEST_PORT` / `AVN_ADMIN_PORT` | `8100` / `8101` | Host ports |
 | `AVN_MAX_EXPORT_BYTES` | `268435456` | Largest raw export |
+| `AVN_REMOTE_CONFIG` | `false` | Turn [Remote Config](docs/remote-config.md) on for every game. Left off, an admin switches it on per game on the Experimental page |
 | `AVN_MCP` | `true` | Serve the read-only MCP server at `/mcp` (see [Read-only MCP server](#read-only-mcp-server)) |
 | `AVN_PUBLIC_MCP_URL` | none | Public address of this service, shown with each MCP key (for example `https://analytics.example.com`) |
 | `AVN_MCP_CALLS_PER_MINUTE` | `60` | Calls one MCP key may make per minute |
@@ -694,7 +703,7 @@ migration in [DEPLOYMENT.md](DEPLOYMENT.md#upgrading-from-01x).
 
 ## Public exposure (Cloudflare Tunnel example)
 
-Any reverse proxy or tunnel works if it forwards only `POST /v1/events` to the ingest port and answers 404 to everything else; example configs for Cloudflare Tunnel, Caddy and nginx are in [`DEPLOYMENT.md`](DEPLOYMENT.md). When using Cloudflare, country detection reads the `CF-IPCountry` header, which Cloudflare adds and a reverse proxy such as Caddy forwards by default. Verify that the header reaches the ingest service in your setup. Without it, `country` is stored as `null`. See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full self-hosting guide.
+Any reverse proxy or tunnel works if it forwards only `POST /v1/events` and `POST /v1/config` to the ingest port and answers 404 to everything else; example configs for Cloudflare Tunnel, Caddy and nginx are in [`DEPLOYMENT.md`](DEPLOYMENT.md). When using Cloudflare, country detection reads the `CF-IPCountry` header, which Cloudflare adds and a reverse proxy such as Caddy forwards by default. Verify that the header reaches the ingest service in your setup. Without it, `country` is stored as `null`. See [`DEPLOYMENT.md`](DEPLOYMENT.md) for a full self-hosting guide.
 
 ## Development
 

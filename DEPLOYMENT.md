@@ -82,19 +82,21 @@ curl --fail-with-body http://127.0.0.1:8100/v1/events \
 
 ## 4. Let your games reach it
 
-Games only ever call `POST https://your-domain/v1/events`. Whatever you choose must:
+Games call `POST https://your-domain/v1/events` and, when they use [Remote Config](docs/remote-config.md), `POST https://your-domain/v1/config`. Whatever you choose must:
 
 - terminate **HTTPS** (mobile platforms require it),
-- forward **only** `POST /v1/events` to `127.0.0.1:8100`, answering 404 to everything else,
+- forward **only** `POST /v1/events` and `POST /v1/config` to `127.0.0.1:8100`, answering 404 to everything else,
 - never route anything to port `8101`.
+
+If you use the editor plugin's connect button or send [release notes](docs/history.md) from builds, also forward `POST /v1/provision` and `POST /v1/releases` to the same port. The configs below leave them out.
 
 ### Option A: Cloudflare Tunnel (no open ports at home)
 
 Good for home servers behind NAT. You need a domain on Cloudflare and `cloudflared` installed.
 
-**Dashboard-managed tunnel:** in Cloudflare Zero Trust, *Networks, Tunnels*, add a **Public Hostname** to your tunnel: subdomain/domain such as `analytics.example.com`, type `HTTP`, URL `127.0.0.1:8100` (or the address of whatever proxy sits in front, see option B). A dashboard hostname forwards every path, so to keep other paths closed also put a proxy in front (option B), or add a Cloudflare WAF rule that blocks anything except `POST /v1/events`.
+**Dashboard-managed tunnel:** in Cloudflare Zero Trust, *Networks, Tunnels*, add a **Public Hostname** to your tunnel: subdomain/domain such as `analytics.example.com`, type `HTTP`, URL `127.0.0.1:8100` (or the address of whatever proxy sits in front, see option B). A dashboard hostname forwards every path, so to keep other paths closed also put a proxy in front (option B), or add a Cloudflare WAF rule that blocks anything except `POST /v1/events` and `POST /v1/config`.
 
-**Config-file tunnel:** a `config.yml` that routes only `/v1/events` to port 8100 and ends with a 404 catch-all:
+**Config-file tunnel:** a `config.yml` that routes only `/v1/events` and `/v1/config` to port 8100 and ends with a 404 catch-all:
 
 ```yaml
 tunnel: YOUR_TUNNEL_ID
@@ -102,7 +104,7 @@ credentials-file: /etc/cloudflared/YOUR_TUNNEL_ID.json
 
 ingress:
   - hostname: analytics.example.com
-    path: ^/v1/events$
+    path: ^/v1/(events|config)$
     service: http://127.0.0.1:8100
   - service: http_status:404
 ```
@@ -119,7 +121,7 @@ If `cloudflared` runs in a container, `127.0.0.1` is the container itself; use h
 analytics.example.com {
     @ingest {
         method POST
-        path /v1/events
+        path /v1/events /v1/config
     }
     handle @ingest {
         reverse_proxy 127.0.0.1:8100
@@ -141,6 +143,10 @@ server {
     client_max_body_size 1m;
 
     location = /v1/events {
+        limit_except POST { deny all; }
+        proxy_pass http://127.0.0.1:8100;
+    }
+    location = /v1/config {  # only for Remote Config
         limit_except POST { deny all; }
         proxy_pass http://127.0.0.1:8100;
     }
@@ -192,7 +198,7 @@ When you upgrade from a version without dashboards, nothing needs migrating by h
 
 Skip this if you are the only user. To let a team in, with workspaces and roles (see the [README](README.md#team-access-and-workspaces)):
 
-1. **Cloudflare Access:** in Zero Trust → Access → Applications, edit the application that protects the admin hostname and add an Allow policy for the people who should reach the site (their emails, or *Emails ending in* a company domain). Leave the separate Bypass application for `POST /v1/events` as it is, so games can still send events. Cloudflare only decides who reaches the site; the app's Team page decides what they can do.
+1. **Cloudflare Access:** in Zero Trust → Access → Applications, edit the application that protects the admin hostname and add an Allow policy for the people who should reach the site (their emails, or *Emails ending in* a company domain). Leave the separate Bypass application for `POST /v1/events` (and `/v1/config`, if games use Remote Config) as it is, so games can still reach it. A missing bypass shows as games getting Cloudflare's sign-in page instead of an answer. Cloudflare only decides who reaches the site; the app's Team page decides what they can do.
 2. **Find two values:** the team domain (Zero Trust → Settings → Custom pages, shown as `<team>.cloudflareaccess.com`) and the application's **Application Audience (AUD) Tag** (on the application's page under Access controls → Applications; the tab it lives on varies between dashboard versions, so look for the label).
 3. **Set them in `.env`:**
 
@@ -264,7 +270,7 @@ To move to a new disk: stop, `rsync -a ./data/ /new/disk/avn-data/`, set `AVN_HO
 | `docker compose up` complains about `AVN_ADMIN_TOKEN` | It is empty in `.env`. |
 | Permission errors writing `data/` | `AVN_UID`/`AVN_GID` don't match the owner of the data directory. |
 | Game gets **401** | Wrong, deleted or missing API key, or the proxy strips the `X-API-Key` header. |
-| Game gets **404/405** | Proxy only allows `POST /v1/events`; check the URL path and method. |
+| Game gets **404/405** | The proxy only allows `POST /v1/events` and `POST /v1/config`; check the URL path and method. |
 | Game gets **415** | A `Content-Encoding` other than gzip (for example a proxy re-encoding the body). An SDK talking to a server that predates gzip support falls back to plain JSON by itself. |
 | Game gets **429** | Per-key rate limit; the SDK backs off. Raise `AVN_REQUESTS_PER_MINUTE` if many players share a key. |
 | **503** responses | Check ClickHouse health, connection settings, passwords and free space in container logs. SDK clients retain batches and retry. |

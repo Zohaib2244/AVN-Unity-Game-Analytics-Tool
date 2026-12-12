@@ -36,6 +36,7 @@ TOMBSTONES = frozenset(
         "game_cost_settings",
         "game_features",
         "rc_overrides",
+        "history_notes",
     }
 )
 VERSIONED = TOMBSTONES | {
@@ -53,6 +54,7 @@ VERSIONED = TOMBSTONES | {
     "rc_variables",
     "rc_settings",
     "rc_requests",
+    "releases",
 }
 
 

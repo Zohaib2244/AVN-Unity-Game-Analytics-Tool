@@ -255,6 +255,10 @@ class Connect:
                 return row
         return None
 
+    def game_for(self, platform, bundle_id):
+        """The connected game with this bundle ID on this store, or None."""
+        return self._find(platform, bundle_id)
+
     def connect(self, body, *, ip, base_url):
         """The whole call, after `authenticate`; (HTTP status, JSON answer). With `dry_run`
         nothing is written: no game, key, request, alert, icon or audit row."""

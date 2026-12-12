@@ -19,6 +19,8 @@ export type Game = {
   anonymous_today?: number;
   /** What the game's files take on disk. */
   storage_bytes?: number;
+  /** Experimental features an admin has switched on for this game (Experimental features page). */
+  features?: { remote_config?: boolean };
 };
 
 export type WorkspaceMembership = { id: string; name: string; role: 'admin' | 'lead' | 'member' | string; /** Whether this person may use NutBot here (admins always; leads and members by the workspace's access setting). */ nutbot?: boolean; nutbot_access?: 'admins' | 'leads' | 'everyone' | string };

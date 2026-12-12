@@ -7,8 +7,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 type Finding = { rule: string; page: string; where: string; detail: string };
 
 const TOKEN = process.env.AVN_ADMIN_TOKEN || 'local-dev-token-not-a-secret-0123456789';
-const SECTIONS = ['overview', 'levels', 'players', 'sessions', 'ads', 'acquisition', 'performance', 'exports', 'dictionary', 'event-setup', 'live', 'settings'];
-const WORKSPACE_PAGES = ['/', '/games/new', '/status', '/usage', '/settings', '/team', '/workspaces', '/agent-access', '/requests'];
+const SECTIONS = ['overview', 'levels', 'players', 'sessions', 'ads', 'acquisition', 'performance', 'exports', 'dictionary', 'event-setup', 'live', 'history', 'config', 'settings'];
+const WORKSPACE_PAGES = ['/', '/games/new', '/status', '/usage', '/settings', '/team', '/workspaces', '/agent-access', '/requests', '/experimental'];
 
 test.use({ launchOptions: { args: ['--js-flags=--max-old-space-size=1536'] }, extraHTTPHeaders: { Authorization: `Bearer ${TOKEN}` }, viewport: { width: 1440, height: 900 } });
 

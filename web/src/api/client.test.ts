@@ -92,4 +92,10 @@ describe('analytical reads', () => {
     expect(analyticsRead('/v1/games/g1/insights/player-groups', { method: 'POST' })).toBe(true);
     expect(analyticsRead('/v1/games/g1/settings', { method: 'POST' })).toBe(false);
   });
+  it('treats the audience preview, the test planner and estimates as reads', () => {
+    expect(analyticsRead('/v1/games/g1/audiences/preview', { method: 'POST' })).toBe(true);
+    expect(analyticsRead('/v1/games/g1/experiments/plan', { method: 'POST' })).toBe(true);
+    expect(analyticsRead('/v1/games/g1/learnings/estimate', { method: 'POST' })).toBe(true);
+    expect(analyticsRead('/v1/games/g1/audiences', { method: 'POST' })).toBe(false);
+  });
 });

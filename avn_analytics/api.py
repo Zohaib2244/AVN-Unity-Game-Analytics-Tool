@@ -49,6 +49,7 @@ from . import (
     level_difficulty,
     materialize,
     nutbot_commands,
+    releases,
     remote_config,
     sdk_package,
     segments,
@@ -511,6 +512,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
                 body, ip=client_ip(request), base_url=str(request.base_url)
             )
             return JSONResponse(answer, status, headers={"Cache-Control": "no-store"})
+
+        # What changed in a build, sent by the editor plugin after building it (docs/history.md).
+        # The same token as connecting: the game's own key ships inside the build.
+        @app.post("/v1/releases", dependencies=[Depends(provisioning_token)])
+        def report_release(body: releases.ReleaseBody):
+            game = connect.game_for(body.platform, body.bundle_id)
+            if game is None:
+                raise HTTPException(404, "No game with this bundle ID and platform is connected")
+            return releases.record_release(storage, game["id"], body)
 
         # Approve / Deny buttons of the push notification: signed, short-lived, one request.
         @app.post("/v1/connect/actions/{request_id}/{action}/{expires}/{signature}")
@@ -2153,6 +2163,22 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             action = "analytics.start" if body.desired == "running" else "analytics.stop"
             accounts.audit(principal, action, None, f"control revision {control['revision']}")
         return materialize.describe(storage)
+
+    @admin_api.get("/v1/games/{game_id}/history")
+    def game_history(game_id: UUID, principal: Current):
+        usage.mark("raw")
+        return releases.timeline(ch_reads(), storage, str(game_id))
+
+    @admin_api.post("/v1/games/{game_id}/history/notes", status_code=201)
+    def history_note_add(game_id: UUID, body: releases.HistoryNoteIn, principal: Current):
+        return releases.add_note(storage, str(game_id), body, principal.email)
+
+    @admin_api.delete("/v1/games/{game_id}/history/notes/{note_id}", status_code=204)
+    def history_note_delete(game_id: UUID, note_id: UUID, principal: Current):
+        row = releases.note(storage, str(game_id), str(note_id))
+        if row["actor"] != principal.email:
+            manager(game_id, principal)
+        releases.delete_note(storage, str(game_id), str(note_id))
 
     add_config_routes(admin_api, storage, Current, Manager)
     app.include_router(admin_api)
