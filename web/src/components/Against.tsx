@@ -2,8 +2,15 @@
 import type { ReactElement } from 'react';
 import type { Change } from '@/pages/overview/headline';
 
-export function Against({ change, unit }: { change: Change | null; unit: '%' | ' pts' }): ReactElement {
-  if (!change) return <span className="muted">Nothing earlier to compare</span>;
-  if (change.direction === 'same') return <span>Same as before</span>;
-  return <span className={`d ${change.direction}`}>{change.direction === 'up' ? 'Up' : 'Down'} {change.amount}{unit}</span>;
+// With nothing to compare it says nothing: the page says that once, not under every number.
+export function Against({ change, unit, after }: { change: Change | null; unit: '%' | ' pts'; after?: boolean }): ReactElement | null {
+  if (!change) return null;
+  return (
+    <>
+      {after ? ' · ' : null}
+      {change.direction === 'same'
+        ? <span>Same as before</span>
+        : <span className={`d ${change.direction}`}>{change.direction === 'up' ? 'Up' : 'Down'} {change.amount}{unit}</span>}
+    </>
+  );
 }

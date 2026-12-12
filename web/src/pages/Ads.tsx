@@ -88,12 +88,15 @@ function KeyNumbers({ totals, states, totalsBefore, statesBefore }: { totals: Ad
   const perPlayerBefore = totalBefore && before?.active_players ? totalBefore.shown / before.active_players : null;
   const shownShare = (from: typeof total) => (from?.asked ? (100 * from.shown) / from.asked : null);
   return (
+    <>
     <div className="kpis">
-      <Metric label="Ad revenue" value={money(totals.total_revenue)} note={<>{total ? `${number(total.players)} players saw ads · ` : ''}<Against change={percentChange(totals.total_revenue, before?.total_revenue ?? null)} unit="%" /></>} />
-      <Metric label="Revenue per player" value={money(totals.revenue_per_active_player)} note={<>of {number(players)} active players · <Against change={percentChange(totals.revenue_per_active_player, before?.revenue_per_active_player ?? null)} unit="%" /></>} />
-      <Metric label="Ads per player" value={perPlayer == null ? '—' : perPlayer.toFixed(1)} note={total ? <>{number(total.shown)} shown · <Against change={percentChange(perPlayer, perPlayerBefore)} unit="%" /></> : ''} />
-      <Metric label="Shown of asked" value={total?.asked ? <Share part={total.shown} whole={total.asked} unit="ads" /> : '—'} note={total?.asked ? <>of {number(total.asked)} times the game asked · <Against change={pointChange(shownShare(total), shownShare(totalBefore))} unit=" pts" /></> : 'the game sends no ad requests'} />
+      <Metric label="Ad revenue" value={money(totals.total_revenue)} note={<>{total ? `${number(total.players)} players saw ads` : ''}<Against after={!!total} change={percentChange(totals.total_revenue, before?.total_revenue ?? null)} unit="%" /></>} />
+      <Metric label="Revenue per player" value={money(totals.revenue_per_active_player)} note={<>of {number(players)} active players<Against after change={percentChange(totals.revenue_per_active_player, before?.revenue_per_active_player ?? null)} unit="%" /></>} />
+      <Metric label="Ads per player" value={perPlayer == null ? '—' : perPlayer.toFixed(1)} note={total ? <>{number(total.shown)} shown<Against after change={percentChange(perPlayer, perPlayerBefore)} unit="%" /></> : ''} />
+      <Metric label="Shown of asked" value={total?.asked ? <Share part={total.shown} whole={total.asked} unit="ads" /> : '—'} note={total?.asked ? <>of {number(total.asked)} times the game asked<Against after change={pointChange(shownShare(total), shownShare(totalBefore))} unit=" pts" /></> : 'the game sends no ad requests'} />
     </div>
+    {totalsBefore && !before?.total_revenue ? <p className="help">No ad revenue in the days before these, so there is nothing to compare with.</p> : null}
+    </>
   );
 }
 

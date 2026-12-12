@@ -79,13 +79,16 @@ export function GameOverviewPage({ game }: { game: Game }): ReactElement {
           // A share is compared only when both periods have enough players to mean something.
           const share = (from?: RetentionResult) => (from && from.aggregate['1'] && from.aggregate['1'].cohort_players >= from.context.minimum_players ? from.aggregate['1'].percent : null);
           return (
+            <>
             <div className="kpis">
               <Metric label="Daily players" value={daily == null ? '—' : number(Math.round(daily))} note={<Against change={percentChange(daily, average(previous, before))} unit="%" />} />
               <Metric label="New players" value={number(summary.new_players)} note={<Against change={percentChange(summary.new_players, previous?.new_players ?? null)} unit="%" />} />
               <Metric label="Came back day 1" value={!back?.cohort_players ? '—' : small ? `${number(back.players)} of ${number(back.cohort_players)}` : percent(back.percent ?? 0)}
-                note={!back ? null : !back.cohort_players ? <span className="muted">No full day after a first start yet</span> : small ? <span className="muted">Too few players for a share</span> : <>{number(back.players)} of {number(back.cohort_players)} · <Against change={pointChange(share(retention), share(retentionBefore))} unit=" pts" /></>} />
+                note={!back ? null : !back.cohort_players ? <span className="muted">No full day after a first start yet</span> : small ? <span className="muted">Too few players for a share</span> : <>{number(back.players)} of {number(back.cohort_players)}<Against after change={pointChange(share(retention), share(retentionBefore))} unit=" pts" /></>} />
               <Metric label="Playtime per player" value={duration(perPlayer(summary))} note={<Against change={percentChange(perPlayer(summary), perPlayer(previous))} unit="%" />} />
             </div>
+            {previous && !previous.players ? <p className="help">No players in the days before these, so there is nothing to compare with.</p> : null}
+            </>
           );
         }}
       </QueryRegion>
