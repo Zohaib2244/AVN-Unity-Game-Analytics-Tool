@@ -1905,10 +1905,80 @@ a.xp-key, button.xp-key { color: var(--accent-text); text-align: left; }
 .history-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .history-text { margin-top: 4px !important; white-space: pre-line; }
 .history-changes { margin: 4px 0 0; padding-left: 18px; font-size: var(--fs-sm); color: var(--muted); }
+.history-body .history-event-changes { margin-top: 4px; font-size: var(--fs-sm); }
+.history-event-changes > .muted { margin-right: 6px; }
+.history-body a.text-link { display: inline; font-family: var(--font-mono); font-size: inherit; }
 @media (max-width: 620px) {
+  .history-tools { column-gap: 8px; }
+  .history-tools .seg { flex-wrap: wrap; }
+  .history-tools .seg button { min-width: 42px; min-height: 36px; padding-inline: 6px; }
   .history-row { grid-template-columns: auto minmax(0, 1fr) auto; }
   .history-body { grid-column: 1 / -1; }
   .history-remove { grid-column: 3; grid-row: 1; min-height: 44px; }
+}
+
+/* Game info */
+.game-info-facts {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 12px 20px;
+  margin: 0;
+  padding: 14px 16px;
+}
+.game-info-facts dt { color: var(--muted); font-size: var(--fs-sm); }
+.game-info-facts dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+.game-info-facts > div:first-child dd { color: var(--text); font-size: var(--fs-md); font-weight: 700; }
+.game-info-config-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.game-info-events { scroll-margin-top: 76px; }
+.game-info-events .search { flex-basis: 200px; }
+.game-info-table { table-layout: fixed; overflow-wrap: anywhere; }
+.game-info-table code { padding: 0; border: 0; background: none; color: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.game-info-table th[scope="row"] { color: var(--text); font-weight: 400; text-transform: none; }
+.game-info-table thead th, .game-info-table th.num, .game-info-table td.num { white-space: normal; }
+.game-info-event-table > thead th:nth-child(1) { width: 27%; }
+.game-info-event-table > thead th:nth-child(2) { width: 34%; }
+.game-info-event-table > thead th:nth-child(3) { width: 13%; }
+.game-info-values > thead th:nth-child(1) { width: 30%; }
+.game-info-values > thead th:nth-child(2) { width: 34%; }
+.game-info-params > thead th:nth-child(1) { width: 29%; }
+.game-info-params > thead th:nth-child(2) { width: 31%; }
+.game-info-event-toggle {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  color: var(--accent-text);
+  cursor: pointer;
+}
+.game-info-event-toggle svg { flex: none; align-self: flex-start; margin-top: 3px; transform: rotate(-90deg); }
+.game-info-event-toggle[aria-expanded="true"] svg { transform: none; }
+.game-info-event-toggle:hover code { text-decoration: underline; }
+.game-info-event-status { margin-left: 20px; }
+.game-info-event-detail > td { padding: 10px 16px; background: var(--nested); }
+.game-info-params { font-size: var(--fs-sm); }
+.game-info-samples { display: flex; flex-wrap: wrap; gap: 4px 6px; list-style: none; margin: 0; padding: 0; min-width: 0; }
+.game-info-samples li { min-width: 0; max-width: 100%; padding: 1px 5px; border-radius: var(--r-ctl); background: var(--panel); }
+.game-info-more { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 12px 16px; border-top: var(--bw) solid var(--line); }
+.game-info-table > .game-info-spacer > tr, .game-info-table > .game-info-spacer > tr > td { padding: 0; border: 0; }
+
+@media (max-width: 1200px) {
+  .game-info-facts { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 620px) {
+  .game-info-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .game-info-events .search { max-width: none; min-width: 0; }
+  .game-info-table .game-info-event-toggle { min-height: 44px; align-items: center; }
+  .game-info-table .game-info-event-toggle svg { align-self: center; margin-top: 0; }
+  .game-info-table.xp-stack td.num[data-label] > :first-child { justify-self: end; text-align: right; }
+  .game-info-table .game-info-event-detail { background: var(--nested); }
+  .game-info-table .game-info-params tr { padding-inline: 0; }
+  .game-info-table .game-info-params tr:first-child { border-top: 0; }
+  .game-info-table.xp-stack > .game-info-spacer > tr > td:empty { display: block; }
 }
 
 /* One surface per block. Borders only separate groups; only things that can be clicked react. */

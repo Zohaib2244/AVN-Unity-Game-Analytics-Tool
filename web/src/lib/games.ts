@@ -52,7 +52,7 @@ export const workspaceName = (workspaces: WorkspaceMembership[], workspace: stri
 export const GAME_SECTIONS = [
   ['overview', 'grid', 'Overview'], ['retention', 'refresh', 'Retention'], ['levels', 'pad', 'Levels'], ['players', 'users', 'Players'], ['sessions', 'pulse', 'Sessions'],
   ['ads', 'flame', 'Ads'], ['acquisition', 'up', 'Acquisition'], ['performance', 'alert', 'Performance'],
-  ['history', 'checklist', 'History'],
+  ['history', 'checklist', 'Game info'],
   ['live', 'pulse', 'Live events'], ['dictionary', 'book', 'Event dictionary'], ['event-setup', 'link', 'Event setup'], ['exports', 'down', 'Exports'],
   ['config', 'tool', 'Config'],
   ['settings', 'sliders', 'Game settings'],

@@ -46,10 +46,14 @@ function chooseBuild<T extends Draft>(state: T, mode: 'latest' | 'previous' | 'a
 export type FilterContext = { anonymous_events?: number; excluded_events?: number; low_sample?: boolean; players?: number; minimum_players?: number };
 
 /** Owns the filter state for a game page. Returns the active state (range resolved) and a setter. */
-export function useFilters(game: Pick<Game, 'id'>, playerGroups = false): [ActiveFilters, (update: (state: ActiveFilters) => ActiveFilters) => void] {
-  const [state, setState] = useState<ActiveFilters>(() => { const saved = filterState(game, playerGroups); return { ...saved, range: resolveRange(saved.range?.preset || '30', saved.range) }; });
-  useEffect(() => { const saved = filterState(game, playerGroups); setState({ ...saved, range: resolveRange(saved.range?.preset || '30', saved.range) }); }, [game.id, playerGroups]);
-  const update = useCallback((fn: (state: ActiveFilters) => ActiveFilters) => setState((previous) => { const next = fn(previous); saveFilters(game, next); return next; }), [game]);
+export function useFilters(game: Pick<Game, 'id'>, playerGroups = false, linkedScope?: Partial<ActiveFilters>): [ActiveFilters, (update: (state: ActiveFilters) => ActiveFilters) => void] {
+  const readFilters = useCallback((): ActiveFilters => {
+    const saved = filterState({ id: game.id }, playerGroups);
+    return { ...saved, range: resolveRange(saved.range?.preset || '30', saved.range), ...linkedScope };
+  }, [game.id, playerGroups, linkedScope]);
+  const [state, setState] = useState(readFilters);
+  useEffect(() => { setState(readFilters()); }, [readFilters]);
+  const update = useCallback((fn: (state: ActiveFilters) => ActiveFilters) => setState((previous) => { const next = fn(previous); if (!linkedScope) saveFilters(game, next); return next; }), [game, linkedScope]);
   return [state, update];
 }
 

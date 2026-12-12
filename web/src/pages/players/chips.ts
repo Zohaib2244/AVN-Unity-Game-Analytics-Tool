@@ -4,6 +4,8 @@
 
 import { sourceName } from '@/lib/sources';
 import { OP_WORDS, valuelessOp } from '@/lib/conditions';
+import type { ActiveFilters } from '@/lib/filters';
+import { daysBetween } from '@/lib/format';
 import type { EventRule } from '@/lib/types';
 
 export type SavedChipGroup = { id: string; name: string; kind: 'players'; definition: { chips: Chip[] }; updated_at: string };
@@ -152,6 +154,14 @@ export function chipsFromSearch(search: Record<string, string | undefined>): Chi
   if (search.source) return [{ kind: 'media_source', values: [search.source] }];
   if (search.install === 'paid' || search.install === 'organic' || search.install === 'none') return [{ kind: 'install_type', value: search.install }];
   return [];
+}
+
+/** An About link carries the observed days for its event and opens without saved dashboard filters. */
+export function eventLinkScope(chip?: string, from?: string, to?: string): Partial<ActiveFilters> | undefined {
+  if (!chip || chipFromJSON(chip)[0]?.kind !== 'event' || !from || !to) return;
+  const isDay = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+  if (!isDay(from) || !isDay(to) || to < from || daysBetween(from, to) > 365) return;
+  return { range: { from, to, preset: 'custom' }, hideTest: false, versionMode: 'all', environment: [], app_version: [], build: [], country: [], platform: [], exclude: {} };
 }
 
 /** Preserve the shared rule vocabulary, occurrence threshold, and negative rules during migration. */

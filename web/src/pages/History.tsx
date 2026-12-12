@@ -2,48 +2,68 @@
 // Builds come from the events and the editor plugin's release notes, config from published versions,
 // and notes are what people add by hand (ad spend, a store feature, an outage).
 import { useEffect, useState, type ReactElement } from 'react';
+import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { Button, Drawer, Segmented, Tag } from '@avn/ui';
 import { errorMessage, useRead, write } from '@/api';
 import { ConfirmDialog, Empty, Heading, QueryRegion, Skeleton, useNotify } from '@/components/feedback';
 import { Field, FormError } from '@/components/forms';
 import { Pick } from '@/components/Pick';
-import { gameURL } from '@/lib/games';
+import { number } from '@/lib/format';
+import { gamePath, gameURL } from '@/lib/games';
 import type { Game } from '@/lib/types';
 import { serverMessage } from './experiments/model';
-import { NOTE_KINDS, byDay, byLine, lines, noteMoment, shown, text, title, type Entry, type History, type NoteEntry, type NoteKind, type Shown } from './history/model';
+import { Tabs } from './experiments/parts';
+import { About } from './history/About';
+import { NOTE_KINDS, buildEventChanges, byDay, byLine, historyTab, lines, noteMoment, shown, text, title, type Entry, type History, type HistoryTab, type NoteEntry, type NoteKind, type Shown } from './history/model';
 
-const FILTERS: Array<{ value: Shown; label: string }> = [{ value: 'all', label: 'All' }, { value: 'build', label: 'Builds' }, { value: 'config', label: 'Config' }, { value: 'note', label: 'Notes' }];
+const TABS: Array<{ key: HistoryTab; title: string }> = [{ key: 'timeline', title: 'Timeline' }, { key: 'about', title: 'About' }];
+const FILTERS: Array<{ value: Shown; label: string }> = [{ value: 'all', label: 'All' }, { value: 'build', label: 'Builds' }, { value: 'config', label: 'Config' }, { value: 'event', label: 'Events' }, { value: 'note', label: 'Notes' }];
 const LINES_SHOWN = 4;
-const TAGS: Record<Entry['type'], [string, 'info' | 'ok' | 'plain' | 'new']> = { build: ['Build', 'ok'], config: ['Config', 'info'], feature: ['Config', 'info'], note: ['Note', 'plain'] };
+const TAGS: Record<Entry['type'], [string, 'info' | 'ok' | 'plain']> = { build: ['Build', 'ok'], config: ['Config', 'info'], feature: ['Config', 'info'], note: ['Note', 'plain'], dictionary: ['Events', 'plain'] };
 
 export function HistoryPage({ game }: { game: Game }): ReactElement {
+  const { tab: requestedTab, event, ...search } = useSearch({ strict: false });
+  const tab = historyTab(requestedTab);
+  const navigate = useNavigate();
+  const [filter, setFilter] = useState<Shown>('all');
+  const selectTab = (next: HistoryTab) => {
+    if (next !== tab) void navigate({ to: gamePath(game, 'history'), search: next === 'about' ? { ...search, tab: 'about' } : search, resetScroll: false });
+  };
+  return (
+    <>
+      <Heading title="Game info" />
+      <Tabs label="Views" tabs={TABS} active={tab} onChange={selectTab} />
+      <div role="tabpanel" aria-labelledby={`tab-Views-${tab}`} className="xp-tabpanel" tabIndex={0}>
+        {tab === 'about' ? <About key={event} game={game} eventName={event} /> : <Timeline game={game} filter={filter} setFilter={setFilter} />}
+      </div>
+    </>
+  );
+}
+
+function Timeline({ game, filter, setFilter }: { game: Game; filter: Shown; setFilter: (value: Shown) => void }): ReactElement {
   const path = `${gameURL(game)}/history`;
   const query = useRead<History>(path);
-  const [filter, setFilter] = useState<Shown>('all');
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<NoteEntry | null>(null);
   const { toast } = useNotify();
   return (
     <>
-      <Heading title="History" />
       <QueryRegion query={query} path={path} skeleton={<Skeleton rows={6} columns={3} />}>{(data) => {
         const days = byDay(shown(data.entries, filter));
-        const unnoted = data.entries.some((entry) => entry.type === 'build') && !data.entries.some((entry) => entry.type === 'build' && entry.built_at);
         return (
           <>
             <div className="history-tools">
               <Segmented label="Show" value={filter} onChange={(value) => setFilter(value as Shown)} options={FILTERS} />
               <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>Add note</Button>
             </div>
-            {unnoted ? <p className="help">Release notes appear here when the Unity plugin sends them after a build.</p> : null}
             {days.length ? days.map((group) => (
               <section key={group.day} className="panel history-day" aria-label={group.day}>
                 <div className="panel-header"><h2>{group.day}</h2></div>
-                <ul className="history-list">{group.entries.map((entry, index) => <Row key={index} entry={entry} onRemove={setRemoving} />)}</ul>
+                <ul className="history-list">{group.entries.map((entry) => <Row key={JSON.stringify(entry)} game={game} entry={entry} onRemove={setRemoving} />)}</ul>
               </section>
-            )) : <Empty title={data.entries.length ? 'Nothing of this kind' : 'Nothing yet'}>Builds, config changes and notes are listed here.</Empty>}
-            {data.more ? <p className="help">{data.more} older entries are not shown.</p> : null}
-            {data.small_builds_left_out ? <p className="help">{data.small_builds_left_out === 1 ? '1 build seen by fewer than 3 players is left out.' : `${data.small_builds_left_out} builds seen by fewer than 3 players are left out.`}</p> : null}
+            )) : <Empty title={data.entries.length ? 'Nothing of this kind' : 'Nothing yet'} />}
+            {data.more ? <p className="help"><span className="mono">{number(data.more)}</span> older {data.more === 1 ? 'entry' : 'entries'} left out.</p> : null}
+            {data.small_builds_left_out ? <p className="help"><span className="mono">{number(data.small_builds_left_out)}</span> {data.small_builds_left_out === 1 ? 'build' : 'builds'} left out (fewer than <span className="mono">3</span> players).</p> : null}
           </>
         );
       }}</QueryRegion>
@@ -58,22 +78,40 @@ export function HistoryPage({ game }: { game: Game }): ReactElement {
   );
 }
 
-function Row({ entry, onRemove }: { entry: Entry; onRemove: (note: NoteEntry) => void }): ReactElement {
+function EventLinks({ game, names, dictionary = false }: { game: Game; names: string[]; dictionary?: boolean }): ReactElement {
+  const to = gamePath(game, dictionary ? 'dictionary' : 'history');
+  return <>{names.map((name, index) => (
+    <span key={name}><Link className="text-link mono" to={to} search={dictionary ? { event: name } : { tab: 'about', event: name }}>{name}</Link>{index < names.length - 1 ? ', ' : ''}</span>
+  ))}</>;
+}
+
+function Row({ game, entry, onRemove }: { game: Game; entry: Entry; onRemove: (note: NoteEntry) => void }): ReactElement {
   const [all, setAll] = useState(false);
   const [word, kind] = TAGS[entry.type];
   const list = lines(entry);
   const body = text(entry);
+  const dictionary = entry.type === 'dictionary' ? entry : null;
   return (
     <li className="history-row">
-      <span className="history-time">{new Date(entry.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span>
+      <time className="history-time mono" dateTime={entry.at}>{new Date(entry.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</time>
       <span className="history-kind"><Tag kind={kind}>{entry.type === 'note' ? NOTE_KINDS[entry.kind] ?? word : word}</Tag></span>
       <div className="history-body">
-        <p className="history-title"><strong>{title(entry)}</strong><span className="muted">{byLine(entry)}</span></p>
+        <p className="history-title">
+          <span>
+            <strong>{entry.type === 'build' ? <>Version <span className="mono">{entry.app_version}{entry.build ? ` (${entry.build})` : ''}</span></> : title(entry)}</strong>
+            {dictionary?.names.length ? <>: <EventLinks game={game} names={dictionary.names} dictionary /></> : null}
+            {dictionary?.more ? <>{dictionary.names.length ? ' and ' : ': '}<span className="mono">{number(dictionary.more)}</span> more</> : null}
+          </span>
+          <span className="muted">{entry.type === 'build' && entry.players ? <><span className="mono">{number(entry.players)}</span> {entry.players === 1 ? 'player' : 'players'}</> : byLine(entry)}</span>
+        </p>
+        {entry.type === 'build' ? buildEventChanges(entry).map(({ label, names }) => (
+          <p className="history-event-changes" key={label}><span className="muted">{label}</span> <EventLinks game={game} names={names} /></p>
+        )) : null}
         {body ? <p className="history-text">{body}</p> : null}
         {list.length ? <ul className="history-changes">{(all ? list : list.slice(0, LINES_SHOWN)).map((line, index) => <li key={index}>{line}</li>)}</ul> : null}
-        {list.length > LINES_SHOWN ? <button type="button" className="link-button" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${list.length}`}</button> : null}
+        {list.length > LINES_SHOWN ? <button type="button" className="link-button" onClick={() => setAll(!all)}>{all ? 'Show fewer' : <>Show all <span className="mono">{number(list.length)}</span></>}</button> : null}
       </div>
-      {entry.type === 'note' ? <button type="button" className="link-button history-remove" aria-label={`Delete note: ${entry.title}`} onClick={() => onRemove(entry)}>Delete</button> : <span />}
+      {entry.type === 'note' ? <button type="button" className="link-button history-remove" aria-label={`Delete note: ${entry.title}`} onClick={() => onRemove(entry)}>Delete</button> : null}
     </li>
   );
 }
