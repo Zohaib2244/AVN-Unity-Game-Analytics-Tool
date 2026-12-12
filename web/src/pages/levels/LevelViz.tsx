@@ -15,7 +15,7 @@ import { levelCurve, levelLabel, zoomedLevels, zoomWindow, type LevelWindow } fr
 /** A dot on every level reads as noise once there are many levels; the line and the hovered level say enough. */
 const DOT_LIMIT = 40;
 
-export function LevelViz({ levels, dropFlag, onOpen }: { levels: LevelOverview[]; dropFlag: number; onOpen: (level: number) => void }): ReactElement | null {
+export function LevelViz({ levels, dropFlag, minimum = 0, onOpen }: { levels: LevelOverview[]; dropFlag: number; minimum?: number; onOpen: (level: number) => void }): ReactElement | null {
   // A range of levels has no page of its own: it can be pointed at, not opened.
   const open = (point: { level: number; to?: number } | undefined) => { if (point && point.to == null) onOpen(point.level); };
   const [near, setNear] = useState<number | null>(null);
@@ -30,6 +30,9 @@ export function LevelViz({ levels, dropFlag, onOpen }: { levels: LevelOverview[]
   // Where the grouped levels start, when the server grouped any.
   const firstRange = points.findIndex((point) => point.to != null);
   const hovered = near == null ? null : points[near] ?? null;
+  // The stretch at the end where every level has too few players to judge is shaded out.
+  let few = points.length;
+  while (few > 0 && points[few - 1]!.started < minimum) few -= 1;
 
   const nearest = (event: { currentTarget: SVGSVGElement; clientX: number }): number => {
     const box = event.currentTarget.getBoundingClientRect();
@@ -92,6 +95,12 @@ export function LevelViz({ levels, dropFlag, onOpen }: { levels: LevelOverview[]
             </g>
           );
         })}
+        {few < points.length ? (
+          <g aria-hidden="true">
+            <rect className="curve-few" x={points[few]!.x} width={Math.max(0, width - right - points[few]!.x)} y={0} height={curve.ticks[0]?.y ?? height} />
+            <text className="chart-axis" x={width - right - 4} y={12} textAnchor="end">under {number(minimum)} players</text>
+          </g>
+        ) : null}
         {hovered ? (
           <g className="curve-hover" aria-hidden="true">
             <line x1={hovered.x} x2={hovered.x} y1={curve.ticks[curve.ticks.length - 1]?.y ?? 0} y2={curve.ticks[0]?.y ?? height} />

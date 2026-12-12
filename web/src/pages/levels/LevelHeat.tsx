@@ -8,7 +8,7 @@ import { barScale, heatOf, showCount, type CountsShown, type DropStyle } from '.
 
 /** Too few players for a percentage to mean anything: the two counts, plain, with no tint and no flag. */
 export const FewValue = ({ part, whole, title }: { part: number; whole: number; title: string }): ReactElement => (
-  <span className="heat heat-few" title={`${title} · small sample, so no flag`}>{part} of {whole}</span>
+  <span className="heat heat-cell heat-few" title={`${title} · small sample, so no flag`}>{part} of {whole}</span>
 );
 
 export function HeatValue({ value, threshold, style, counts, count, title }: { value: number; threshold: number; style: DropStyle; counts: CountsShown; count: ReactNode; title: string; icon?: boolean }): ReactElement {

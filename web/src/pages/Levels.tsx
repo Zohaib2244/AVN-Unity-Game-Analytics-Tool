@@ -70,7 +70,11 @@ export function LevelsPage({ game }: { game: Game }): ReactElement {
   return (
     <>
       <Heading title="Levels" subtitle="Where players stop, level by level." />
-      {view !== 'groups' ? <FilterBar playerGroups game={game} state={filters} onChange={updateFilters} context={levels.data ? { anonymous_events: levels.data.context.anonymous_events } : {}} /> : null}
+      {view !== 'groups' ? (
+        <FilterBar playerGroups game={game} state={filters} onChange={updateFilters} context={levels.data ? { anonymous_events: levels.data.context.anonymous_events } : {}}>
+          <LevelScopeControls nav={nav} onChange={setNav} />
+        </FilterBar>
+      ) : null}
       <div className="levels-bar">
         <div className="range-modes route-tabs levels-views" role="group" aria-label="Levels view">
           <button type="button" aria-pressed={view === 'table'} onClick={() => chooseView('table')}>Level flow</button>
@@ -78,8 +82,6 @@ export function LevelsPage({ game }: { game: Game }): ReactElement {
           <button type="button" aria-pressed={view === 'compare'} onClick={() => chooseView('compare')}>Compare releases</button>
           <button type="button" aria-pressed={view === 'groups'} onClick={() => chooseView('groups')}>Compare player groups</button>
         </div>
-        {/* Which players the numbers count sits in one place for every view that uses it. */}
-        {view !== 'groups' ? <LevelScopeControls nav={nav} onChange={setNav} /> : null}
       </div>
       {view === 'groups' ? (
         <PlayerGroups game={game} filters={filters} onFilters={updateFilters} onOpenPlayer={openPlayer} />

@@ -1,25 +1,24 @@
-// "Level flow": one toolbar (jump to a level, the flags, sort, Display, Chart), a plain-words answer naming the
-// levels worth a look, the table of every level (a step of rows at a time, “Load more” adds the next). Chart opens players remaining by level.
+// "Level flow": a plain-words answer naming the levels worth a look, players remaining by level, then the
+// table of every level (a step of rows at a time, “Load more” adds the next) with jump, sort and Display.
 // A row or a level opens that level's page. Drops and quits are drawn against per-game flag thresholds.
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactElement } from 'react';
 import { useQueries, type UseQueryResult } from '@tanstack/react-query';
 import { defaultRangeExtractor, useVirtualizer, useWindowVirtualizer, type Range } from '@tanstack/react-virtual';
 import { Link } from '@tanstack/react-router';
 import { freshnessMs, prefetch, readFn, readKey, useRead } from '@/api';
-import { AnimatePresence, motion } from 'motion/react';
 import { Empty, QueryRegion, Skeleton, useNotify } from '@/components/feedback';
 import { Ico, type IcoName } from '@/components/icons';
 import type { ActiveFilters } from '@/lib/filters';
 import { duration, number, plural } from '@/lib/format';
 import { useStored } from '@/lib/store';
-import { POP } from '@/lib/motion';
 import { gamePath } from '@/lib/games';
 import type { Game, LevelChart, LevelDifficulty, LevelRow, LevelsResult } from '@/lib/types';
 import { clampPage, fetchSizeOf, levelDrillGroup, levelPageOffsets, loadMoreLabel, pageSizeOf, shownRows, type LevelNavigation, type LevelPageSize, type LevelScope, type LevelSort } from './levelMath';
 import { difficultyPath, drillPagePath, levelPositionPath, levelRangesPath, levelRowsPath } from './levelPaths';
 import { FewValue, HeatValue } from './LevelHeat';
 import { LevelDisplayMenu } from './LevelDisplayMenu';
-import { LevelAnswer, LevelSummary } from './LevelSummary';
+import { LevelAnswer } from './LevelSummary';
+import { LevelViz } from './LevelViz';
 import { cleanDisplay, displayKey, heatOf, type LevelDisplay } from './levelDisplay';
 import { forgetSpot, rememberSpot, returnSpot, scrollBackTo } from './levelReturn';
 
@@ -100,9 +99,8 @@ export function LevelTable({ game, filters, scope, nav, onNav, query, path, base
   const minimum = data?.context.minimum_players ?? 0;
   const [stored, setDisplay] = useStored<unknown>(displayKey(game), null);
   const display = useMemo(() => cleanDisplay(stored), [stored]);
-  const [summary, setSummary] = useState(false);
   const chartPath = levelRangesPath(base);
-  const chart = useRead<LevelChart>(chartPath, { enabled: summary });
+  const chart = useRead<LevelChart>(chartPath);
   const position = useRead<{ index: number | null }>(lookingFor == null ? null : levelPositionPath(base, lookingFor, nav.sort), { keepPrevious: false });
   const flagged = data?.drops?.reduce((count, [drop, levels]) => count + (heatOf(drop, display.dropFlag).over ? levels : 0), 0) ?? 0;
   const shown = shownRows(current, nav.pageSize, total);
@@ -212,16 +210,11 @@ export function LevelTable({ game, filters, scope, nav, onNav, query, path, base
           <label htmlFor="levels-jump" className="icon-field"><Ico name="search" size={14} /><span className="sr-only">Jump to level</span></label>
           <input id="levels-jump" type="text" inputMode="numeric" pattern="[0-9]*" required placeholder="Jump to level" title="Type a level number and press Enter" value={jumpText} onChange={(event) => setJumpText(event.target.value)} />
         </form>
-        <span className="level-flags" title="Cells over these percentages are tinted: hotter the further over. Change them in Display.">
-          <Ico name="flag" size={13} /> Flagging drops &gt; {display.dropFlag}%{columns.failquit ? ` · quits > ${display.quitFlag}%` : ''}
-          <AnimatePresence initial={false} mode="popLayout">{flagged ? <motion.b key="n" className="level-flagged" {...POP}>{flagged} flagged</motion.b> : null}</AnimatePresence>
-        </span>
         <div className="quiet-actions">
           <label className="inline-field icon-field"><Ico name="sort" size={14} /><span className="sr-only">Sort</span><select id="levels-sort" aria-label="Sort" value={nav.sort} onChange={(event) => { setPage(0); onNav({ sort: event.target.value as LevelSort }); }}>
             {SORTS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select></label>
           <LevelDisplayMenu display={display} onChange={setDisplay} />
-          <button type="button" className="btn" disabled={!data?.levels.length} onClick={() => setSummary(true)}><Ico name="chart" size={14} /> Chart</button>
         </div>
       </div>
       <QueryRegion query={query} path={path} skeleton={<Skeleton kind="table" rows={8} columns={6} />}>
@@ -232,7 +225,10 @@ export function LevelTable({ game, filters, scope, nav, onNav, query, path, base
           return (
             <>
               <LevelAnswer levels={result.levels} highlights={result.highlights} minimum={minimum} excludeReturners={nav.excludeReturners} outliers={everyone && difficulty.data?.available ? difficulty.data.levels : []} onJump={jumpTo} />
-              <LevelSummary open={summary} onClose={() => setSummary(false)} query={chart} path={chartPath} minimum={minimum} dropFlag={display.dropFlag} quitFlag={display.quitFlag} firstSession={scope === 'first_session'} excludeReturners={nav.excludeReturners} onJump={jumpTo} onOpen={onOpen} />
+              <div className="levels-chart">
+                <h2>Players remaining by level</h2>
+                {chart.data ? <LevelViz levels={chart.data.levels} dropFlag={display.dropFlag} minimum={minimum} onOpen={onOpen} /> : chart.isError ? <p className="help">The chart couldn’t load. <button type="button" className="filter-clear" onClick={() => void chart.refetch()}>Try again</button></p> : <Skeleton kind="chart" />}
+              </div>
               <div ref={box} className="table-wrap level-scroll levels-scroll" tabIndex={0} role="region" aria-label="Level results">
                 <table className="levels-grid">
                   <thead><tr><th>Level</th>
@@ -273,7 +269,7 @@ export function LevelTable({ game, filters, scope, nav, onNav, query, path, base
                 </table>
               </div>
               <div className="table-foot levels-foot">
-                <span id="levels-page-info" className="small muted" aria-live="polite">{loading ? 'Loading levels…' : shown < total ? `Showing ${number(shown)} of ${plural(total, 'level')}` : `All ${plural(total, 'level')}`}{result.context.low_sample_levels ? ` · a dot after a level means fewer than ${number(minimum)} players started it` : ''}</span>
+                <span id="levels-page-info" className="small muted" aria-live="polite">{loading ? 'Loading levels…' : shown < total ? `Showing ${number(shown)} of ${plural(total, 'level')}` : `All ${plural(total, 'level')}`}{result.context.low_sample_levels ? ` · a dot after a level means fewer than ${number(minimum)} players started it` : ''}{` · flagged over a ${display.dropFlag}% drop${columns.failquit ? ` or ${display.quitFlag}% quit` : ''}${flagged ? `: ${number(flagged)}` : ''}`}</span>
                 <div className="quiet-actions">
                   <label className="inline-field"><span className="sr-only">Levels added with each click</span><select id="levels-page-size" aria-label="Levels added with each click" value={nav.pageSize} onChange={(event) => { setPage(0); onNav({ pageSize: event.target.value as LevelPageSize }); }}>
                     {PAGE_SIZES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
