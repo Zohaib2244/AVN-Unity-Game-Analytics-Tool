@@ -244,3 +244,13 @@ def test_about_reports_catalog_caps_and_mcp_keeps_a_valid_read_only_answer(apps)
     assert not storage.dictionary_definitions(game["id"]).get("LEVEL_ANALYSIS")
     assert storage.records.one("standard_setup", game_id=game["id"], step="level_mappings") is None
     assert call(admin, secret, "get_about_game", game_id=other["id"])[0]
+
+
+def test_one_test_run_of_a_later_build_is_not_the_current_version(apps):
+    admin, ingest = apps
+    game = register(admin)
+    played = [event(app_version="1.0", build="1", user_id=f"player-{n}") for n in range(3)]
+    assert send(ingest, game, played).is_success
+    assert send(ingest, game, [event(app_version="2.0", build="2", user_id="dev")]).is_success
+    found = about(admin, game)
+    assert (found["current"]["app_version"], found["builds"]) == ("1.0", 1)

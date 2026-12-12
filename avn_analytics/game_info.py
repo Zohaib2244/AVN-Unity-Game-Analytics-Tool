@@ -2,8 +2,9 @@
 
 import json
 from collections import Counter
+from datetime import datetime
 
-from . import features, remote_config
+from . import features, releases, remote_config
 from .ch.pages import game_info as reads
 
 
@@ -42,9 +43,26 @@ def _config(storage, game_id):
     }
 
 
+def _current(clickhouse, storage, game_id):
+    """How many builds, and the newest one the Timeline shows, so one developer's test run never
+    becomes the current version. A game with only test-sized builds uses the newest of those."""
+    entries, _ = releases.build_entries(clickhouse, storage, game_id)
+    seen = [entry for entry in entries if entry["last_seen"]]
+    if not seen:
+        return reads.newest_build(clickhouse, game_id)
+    newest = max(
+        seen, key=lambda e: (datetime.fromisoformat(e["at"]), e["app_version"], e["build"])
+    )
+    return len(seen), {
+        "app_version": newest["app_version"],
+        "build": newest["build"] or None,
+        "first_seen": newest["at"],
+    }
+
+
 def about(clickhouse, storage, game_id, *, event_limit=reads.EVENT_LIMIT):
     game = storage.get_game(game_id)
-    builds, current = reads.newest_build(clickhouse, game_id)
+    builds, current = _current(clickhouse, storage, game_id)
     if current is not None:
         sdk = storage.records.one("game_sdk", game_id=game_id) or {}
         current.update({key: sdk.get(key) or None for key in ("sdk_version", "plugin_version")})

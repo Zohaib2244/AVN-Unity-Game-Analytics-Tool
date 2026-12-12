@@ -96,8 +96,9 @@ exclusions as Timeline. Unknown times and versions are `null`.
 }
 ```
 
-- `builds` counts all observed app-version and build pairs, including small builds. `current` is
-  the pair whose first receipt was most recent, or `null` if no builds have been received.
+- `current` is the newest build the Timeline shows (first received last, with at least 3 players
+  or a release record), so one test run never becomes the current version; `builds` counts the same
+  set. A game whose builds are all smaller uses all of them. `current` is `null` with no builds.
   `sdk_version` and `plugin_version` come from the latest game-wide report in `game_sdk`.
 - `config` is `{"on":false}` when Remote Config is off. If it is on and has never been
   published, `version`, `published_at` and `actor` are `null`, `paused` is false and `values` is
