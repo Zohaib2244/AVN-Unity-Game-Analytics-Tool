@@ -41,6 +41,7 @@ from . import (
     device_specs,
     dictionary_import,
     events,
+    features,
     group_library,
     highlights,
     ingest_meter,
@@ -48,6 +49,7 @@ from . import (
     level_difficulty,
     materialize,
     nutbot_commands,
+    remote_config,
     sdk_package,
     segments,
     usage,
@@ -79,7 +81,9 @@ from .ch.pages import story as ch_story
 from .ch.pages import summary as ch_summary
 from .ch.pages import versions as ch_versions
 from .config import Settings
+from .config_api import add_routes as add_config_routes
 from .connect import Connect
+from .experiment_models import ConfigRequest, FeatureSwitch
 from .exports import build_export, period_bounds
 from .mcp_keys import McpKeys
 from .mcp_server import McpServer
@@ -443,6 +447,34 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         def events_status(game_id: Annotated[str, Depends(status_authorize)]):
             return JSONResponse(
                 storage.events_status(game_id), headers={"Cache-Control": "no-store"}
+            )
+
+        config_cache = remote_config.SnapshotCache()
+        config_limiter = remote_config.PlayerLimiter()
+
+        @app.post("/v1/config")
+        def remote_config_answer(
+            body: ConfigRequest,
+            x_api_key: Annotated[str | None, Header()] = None,
+            cf_ipcountry: Annotated[str | None, Header()] = None,
+            if_none_match: Annotated[str | None, Header()] = None,
+        ):
+            game_id = storage.authorize_ingest(x_api_key, counted=False)
+            request = body.model_dump()
+            if not config_limiter.allow(game_id, remote_config.player_of(request)):
+                raise HTTPException(429, "Too many config requests", headers={"Retry-After": "60"})
+            # Off is an answer, not an error: the game drops the values it had cached.
+            if features.enabled(storage, game_id):
+                answer = remote_config.answer(
+                    storage, config_cache, game_id, request, normalize_country(cf_ipcountry)
+                )
+            else:
+                answer = remote_config.empty_answer(3600, off=True)
+            tag = remote_config.etag(answer)
+            if tag in (if_none_match, (body.have or {}).get("etag")):
+                return Response(status_code=304, headers={"ETag": tag})
+            return JSONResponse(
+                {**answer, "etag": tag}, headers={"ETag": tag, "Cache-Control": "no-store"}
             )
 
         @app.post("/v1/events")
@@ -900,7 +932,22 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     @admin_api.get("/v1/games")
     def list_games(scope: GameListScope):
         usage.mark("registry")
-        return accounts.visible_games(*scope)
+        return [
+            {**game, "features": features.for_game(storage, game["id"])}
+            for game in accounts.visible_games(*scope)
+        ]
+
+    @admin_api.get("/v1/experimental")
+    def experimental_features(principal: TeamAdmin):
+        usage.mark("registry")
+        return features.listing(storage, storage.list_games())
+
+    @admin_api.put("/v1/games/{game_id}/features/{feature}")
+    def set_feature(game_id: UUID, feature: str, body: FeatureSwitch, principal: TeamAdmin):
+        result = features.set_enabled(storage, str(game_id), feature, body.enabled, principal.email)
+        action = "feature.on" if body.enabled else "feature.off"
+        accounts.audit(principal, action, str(game_id), feature)
+        return result
 
     @admin_api.post("/v1/games", status_code=201)
     def register_game(game: GameCreate, response: Response, principal: Current):
@@ -2107,6 +2154,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             accounts.audit(principal, action, None, f"control revision {control['revision']}")
         return materialize.describe(storage)
 
+    add_config_routes(admin_api, storage, Current, Manager)
     app.include_router(admin_api)
     return app
 

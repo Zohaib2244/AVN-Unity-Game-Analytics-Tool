@@ -34,6 +34,8 @@ TOMBSTONES = frozenset(
         "campaign_costs",
         "campaign_cost_versions",
         "game_cost_settings",
+        "game_features",
+        "rc_overrides",
     }
 )
 VERSIONED = TOMBSTONES | {
@@ -48,6 +50,9 @@ VERSIONED = TOMBSTONES | {
     "analytics_worker_control",
     "analytics_worker_status",
     "campaign_cost_fetches",
+    "rc_variables",
+    "rc_settings",
+    "rc_requests",
 }
 
 

@@ -4,6 +4,7 @@ from pathlib import Path
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import features
 from .ch import event_parts
 
 ASSETS = Path(__file__).parent / "static"
@@ -15,6 +16,8 @@ def overview(storage, allowed=None, timezone_offset_minutes=0, *, totals=True, c
     from .ch.pages import games as ch_games
 
     games = [game for game in storage.list_games() if allowed is None or game["id"] in allowed]
+    for game in games:
+        game["features"] = features.for_game(storage, game["id"])
     offset = timedelta(minutes=timezone_offset_minutes)
     local_now = datetime.now(UTC) + offset
     local_midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -105,6 +108,7 @@ def add_website(app):
         "/settings",
         "/team",
         "/agent-access",
+        "/experimental",
         "/requests",
         "/workspaces",
     ):
