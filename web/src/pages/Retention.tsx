@@ -77,7 +77,7 @@ function Compare({ game, state, versions }: { game: Game; state: ActiveFilters; 
           </tbody>
         </table>
       </div>
-      <p className="foot-note">A player counts from their first day on a build, so people who updated count again on the new one.</p>
+      <p className="foot-note">Updated players count again on the new build.</p>
     </section>
   );
 }

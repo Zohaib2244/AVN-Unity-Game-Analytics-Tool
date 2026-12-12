@@ -87,7 +87,7 @@ export function GameOverviewPage({ game }: { game: Game }): ReactElement {
                 note={!back ? null : !back.cohort_players ? <span className="muted">No full day after a first start yet</span> : small ? <span className="muted">Too few players for a share</span> : <>{number(back.players)} of {number(back.cohort_players)}<Against after change={pointChange(share(retention), share(retentionBefore))} unit=" pts" /></>} />
               <Metric label="Playtime per player" value={duration(perPlayer(summary))} note={<Against change={percentChange(perPlayer(summary), perPlayer(previous))} unit="%" />} />
             </div>
-            {previous && !previous.players ? <p className="help">No players in the days before these, so there is nothing to compare with.</p> : null}
+            {previous && !previous.players ? <p className="help">No earlier players to compare with.</p> : null}
             </>
           );
         }}

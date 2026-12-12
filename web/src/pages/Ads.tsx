@@ -95,7 +95,7 @@ function KeyNumbers({ totals, states, totalsBefore, statesBefore }: { totals: Ad
       <Metric label="Ads per player" value={perPlayer == null ? '—' : perPlayer.toFixed(1)} note={total ? <>{number(total.shown)} shown<Against after change={percentChange(perPlayer, perPlayerBefore)} unit="%" /></> : ''} />
       <Metric label="Shown of asked" value={total?.asked ? <Share part={total.shown} whole={total.asked} unit="ads" /> : '—'} note={total?.asked ? <>of {number(total.asked)} times the game asked<Against after change={pointChange(shownShare(total), shownShare(totalBefore))} unit=" pts" /></> : 'the game sends no ad requests'} />
     </div>
-    {totalsBefore && !before?.total_revenue ? <p className="help">No ad revenue in the days before these, so there is nothing to compare with.</p> : null}
+    {totalsBefore && !before?.total_revenue ? <p className="help">No earlier ad revenue to compare with.</p> : null}
     </>
   );
 }
