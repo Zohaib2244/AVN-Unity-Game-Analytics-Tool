@@ -1,13 +1,12 @@
 """A game's history: what changed and when, so a change in the numbers can be matched to it.
 
-One timeline from four places:
+The timeline combines four sources.
 
-- builds: every app version and build seen in the game's events, dated by when the server first
-  received it (so it works for builds released before this existed), joined to the release
-  record the editor plugin sends after a build (notes and commit subjects);
-- config: every published Remote Config version with what it changed, and Remote Config being
-  switched on or off;
-- notes people add by hand for things outside the game (ad spend, a store feature, an outage).
+- Builds are dated by the server's first receipt of events and joined to release notes and commit
+  subjects sent by the editor plugin.
+- Remote Config history records published changes and when the feature was switched on or off.
+- Dictionary edits are grouped by UTC day, actor and action.
+- Team notes record things outside the game, such as ad spend, a store feature or an outage.
 
 `between` answers "what else changed" for a comparison of two versions.
 """
@@ -22,14 +21,23 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import remote_config
 from .ch.filters import Binder
-from .ch.pages import exact, rows, time_text
+from .ch.pages import rows, time_text
+from .ch.pages.game_info import build_event_changes, builds_seen
 from .models import timestamp
 
 MIN_PLAYERS = 3  # a build seen by fewer, with no release record, is somebody's test build
 MAX_ENTRIES = 300
 MAX_CHANGES = 100
 NOTE_KINDS = ("ads", "marketing", "store", "balance", "outage", "other")
-TEST_ENVIRONMENTS = ("editor", "development")
+DICTIONARY_ACTIONS = {
+    "dictionary.set": "edited",
+    "dictionary.delete": "removed",
+    "dictionary.confirm": "confirmed",
+    "dictionary.mapping": "mapped",
+    "dictionary.import": "imported",
+    "dictionary.import_undo": "import_undone",
+}
+MAX_DICTIONARY_NAMES = 20
 
 Plain = Annotated[str, Field(max_length=64)]
 
@@ -154,27 +162,6 @@ def _note(row):
     }
 
 
-def builds_seen(clickhouse, game_id):
-    """Every version and build the game's players have run, by when it was first received."""
-    b = Binder()
-    found = rows(
-        exact(clickhouse),
-        f"""SELECT events.app_version AS app_version, events.build AS build,
-                   uniqExactIf(events.player, events.player != '') AS players,
-                   min(events.server_time) AS first_seen, max(events.server_time) AS last_seen
-            FROM events
-            WHERE events.game_id = {b.game(game_id)} AND events.app_version != ''
-              AND lower(coalesce(events.environment, '')) NOT IN {b.texts(TEST_ENVIRONMENTS)}
-              AND lower(events.platform) NOT LIKE '%editor%'
-            GROUP BY app_version, build""",
-        b.values,
-    )
-    for row in found:
-        row["first_seen"] = time_text(row["first_seen"])
-        row["last_seen"] = time_text(row["last_seen"])
-    return found
-
-
 def _release_entry(seen, record):
     entry = {
         "type": "build",
@@ -198,7 +185,7 @@ def _release_entry(seen, record):
     return entry
 
 
-def build_entries(clickhouse, storage, game_id):
+def build_entries(clickhouse, storage, game_id, *, event_changes=False):
     records = {
         (row["app_version"], row["build"]): row
         for row in storage.records.rows("releases", game_id=str(game_id))
@@ -210,6 +197,11 @@ def build_entries(clickhouse, storage, game_id):
             quiet += 1
             continue
         entries.append(_release_entry(seen, record))
+    if event_changes:
+        received = sorted(
+            entries, key=lambda entry: (_moment(entry["at"]), entry["app_version"], entry["build"])
+        )
+        build_event_changes(clickhouse, game_id, received)
     entries += [_release_entry(None, record) for record in records.values()]
     return entries, quiet
 
@@ -254,14 +246,46 @@ def config_entries(storage, game_id):
     return entries
 
 
+def dictionary_entries(clickhouse, game_id):
+    b = Binder()
+    found = rows(
+        clickhouse,
+        f"""SELECT actor, action, max(latest) AS at, countIf(name != '') AS total,
+                   groupArraySortedIf({MAX_DICTIONARY_NAMES})(name, name != '') AS names
+            FROM (
+                SELECT toDate(at, 'UTC') AS day, actor, action, max(at) AS latest,
+                       if(action IN ('dictionary.import', 'dictionary.import_undo'), '', detail)
+                         AS name
+                FROM audit_log
+                WHERE game_id = {b.text(game_id)} AND action IN {b.texts(DICTIONARY_ACTIONS)}
+                GROUP BY day, actor, action, name
+            )
+            GROUP BY day, actor, action""",
+        b.values,
+    )
+    return [
+        {
+            "type": "dictionary",
+            "at": time_text(row["at"]),
+            "actor": row["actor"],
+            "action": DICTIONARY_ACTIONS[row["action"]],
+            "names": row["names"],
+            "more": row["total"] - len(row["names"]),
+        }
+        for row in found
+    ]
+
+
 def _moment(text):
     return datetime.fromisoformat(text)
 
 
-def entries(clickhouse, storage, game_id):
+def entries(clickhouse, storage, game_id, *, timeline=False):
     """Every entry, newest first, and how many test-sized builds were left out."""
-    found, quiet = build_entries(clickhouse, storage, game_id)
+    found, quiet = build_entries(clickhouse, storage, game_id, event_changes=timeline)
     found += config_entries(storage, game_id)
+    if timeline:
+        found += dictionary_entries(clickhouse, game_id)
     found += [_note(row) for row in storage.records.rows("history_notes", game_id=str(game_id))]
     found.sort(key=lambda entry: _moment(entry["at"]), reverse=True)
     return found, quiet
@@ -269,7 +293,7 @@ def entries(clickhouse, storage, game_id):
 
 def timeline(clickhouse, storage, game_id, start=None, end=None):
     """The history page and the get_history tool."""
-    found, quiet = entries(clickhouse, storage, game_id)
+    found, quiet = entries(clickhouse, storage, game_id, timeline=True)
     if start:
         found = [entry for entry in found if _moment(entry["at"]) >= _moment(start)]
     if end:

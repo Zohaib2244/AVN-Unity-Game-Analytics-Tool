@@ -410,7 +410,9 @@ Any other MCP client works the same way with the `Authorization: Bearer` header,
 
 **Query limits.** The connector runs one game query at a time across all keys by default. Extra queries get a busy response they can retry, and `list_games` and the tool list stay available. Game queries use the same read deadline as the dashboard and stop when the HTTP client disconnects.
 
-**Tools** (45). Start with `list_games`, then `get_game_setup` (what the game sends and which tools have data), `get_data_health` (is data still arriving) and `get_analysis_guide`. Then, per game:
+**Tools.** Start with `list_games`, then `get_game_setup` (what the game sends and which tools have data), `get_data_health` (is data still arriving) and `get_analysis_guide`. Each game has these tools.
+
+- `get_about_game` shows the current build, published Remote Config and all-time event catalog. `get_history` shows builds, config changes, dictionary edits and team notes.
 - Overall: `get_overview`, `list_events`, `get_sessions`, `get_retention`, `get_event_activity`, `compare_segments`, `compare_versions` (two app versions side by side).
 - Levels: `get_level_progress`, `get_exits`, `get_level_detail`, `get_level_features`, `get_level_attempts` (one level's tries, joined by attempt), `get_level_designs` (a design reused at many level numbers).
 - Funnels and paths: `run_funnel`, `get_journeys`, `list_journey_players`.

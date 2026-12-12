@@ -387,11 +387,13 @@ def order_overrides(storage, game_id, ids, actor):
 # ---- publishing
 
 
-def newest_version(storage, game_id):
+def newest_version(storage, game_id, *, include_snapshot=False):
     """Number, time and author of the newest published version, or None."""
+    fields = "version, published_at, actor, note"
+    if include_snapshot:
+        fields += ", snapshot"
     rows = storage.records.query(
-        "SELECT version, published_at, actor, note FROM rc_versions WHERE game_id = %s "
-        "ORDER BY version DESC LIMIT 1",
+        f"SELECT {fields} FROM rc_versions WHERE game_id = %s ORDER BY version DESC LIMIT 1",
         [str(game_id)],
     )
     return rows[0] if rows else None
@@ -406,16 +408,19 @@ def _snapshot(storage, game_id, version):
 
 
 def latest(storage, game_id):
-    newest = newest_version(storage, game_id)
+    newest = newest_version(storage, game_id, include_snapshot=True)
     if newest is None:
         return None
-    return {**_snapshot(storage, game_id, newest["version"]), "version": newest["version"]}
+    return {**json.loads(newest["snapshot"]), "version": newest["version"]}
 
 
 def draft_config(storage, game_id):
     return {
         "variables": {
-            key: {name: spec[name] for name in ("type", "default", "min", "max", "allowed", "live")}
+            key: {
+                name: spec[name]
+                for name in ("type", "default", "min", "max", "allowed", "live", "description")
+            }
             for key, spec in variables(storage, game_id).items()
         },
         "overrides": [
@@ -528,16 +533,20 @@ def diff(old, new):
         before = old["variables"].get(key)
         if before is None:
             changes.append({"what": "variable added", "key": key, "after": spec["default"]})
-        elif before != spec:
-            changes.append(
-                {
-                    "what": "variable changed",
-                    "key": key,
-                    "before": before.get("default"),
-                    "after": spec["default"],
-                    "details": sorted(k for k in spec if spec.get(k) != before.get(k)),
-                }
-            )
+        else:
+            before = {"description": "", **before}
+            spec = {"description": "", **spec}
+            details = sorted(k for k in spec if spec.get(k) != before.get(k))
+            if details:
+                changes.append(
+                    {
+                        "what": "variable changed",
+                        "key": key,
+                        "before": before.get("default"),
+                        "after": spec["default"],
+                        "details": details,
+                    }
+                )
     for key in old["variables"]:
         if key not in new["variables"]:
             changes.append({"what": "variable removed", "key": key})

@@ -1,19 +1,21 @@
 # Game history
 
 One timeline per game of what changed and when, so a change in the numbers can be matched to it.
-It is on the **History** page, in NutBot and MCP (`get_history`), and `compare_versions` adds
-`what_changed` from it.
+It is on **Game info → Timeline**, in NutBot and MCP (`get_history`), and `compare_versions` adds
+`what_changed` from it. The About tab shows the current build, published Remote Config and the
+all-time event catalog. See the [Game info API](game-page.md).
 
 | Entry | Where it comes from |
 | --- | --- |
-| Build | Every version and build in the game's events, dated by when the server first received it, so builds from before this existed are there too. Editor and development builds are left out. |
+| Build | Every version and build in the game's events, dated by when the server first received it, so builds from before this existed are there too. Editor and development builds are left out. Published builds can show event names they introduced or stopped sending. |
 | Release notes and commit subjects | `POST /v1/releases`, sent by the editor plugin after a build (below). |
 | Config version | Every published [Remote Config](remote-config.md) version: values before and after, who, and why. |
 | Remote Config on or off | The audit log. |
-| Note | Added by hand on the History page for things outside the game: ad spend, a store feature, an ad network change, an outage. Anyone who can see the game can add one; its author or a lead can delete it. |
+| Dictionary | Audit log changes grouped by UTC day, actor and action. |
+| Note | Added by hand on the Timeline tab for things outside the game: ad spend, a store feature, an ad network change, an outage. Anyone who can see the game can add one; its author or a lead can delete it. |
 
-A build seen by fewer than 3 players and with no release record is left out as a test build; the
-page says how many.
+A build seen by fewer than 3 players and with no release record is left out as a test build. The
+Timeline response includes the number left out.
 
 ## Sending release notes
 

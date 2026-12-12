@@ -35,6 +35,7 @@ TOPICS = ("core", "digest", "exits", "level-review", "player-review", "release-c
 
 TOOL_MAP = """Tools by question
 - Which games, what a game sends, is data arriving: list_games, get_game_setup, get_data_health.
+- A game’s current build, published config and all-time event catalog: get_about_game.
 - Overall numbers: get_overview, get_sessions, get_retention, get_event_activity, list_events.
 - Levels: get_level_progress, get_exits, get_level_detail, get_level_features, get_level_attempts (one level's tries), get_level_designs (a design reused at many numbers), get_level_outliers (levels far harder than their neighbours).
 - Funnels and paths: run_funnel, get_journeys, list_journey_players.
