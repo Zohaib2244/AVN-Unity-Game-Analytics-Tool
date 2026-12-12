@@ -30,7 +30,7 @@ it('links to the event chip with its observed dates and without saved dashboard 
   expect(chipsFromSearch(search)).toEqual([{ kind: 'event', event: event.name }]);
   expect(eventLinkScope(search.chip, search.event_from, search.event_to)).toMatchObject({
     range: { from: '2026-12-02', to: '2026-12-03', preset: 'custom' },
-    hideTest: false, versionMode: 'all', app_version: [], country: [],
+    hideTest: true, versionMode: 'all', app_version: [], country: [],
   });
   expect(eventLinkScope(search.chip, '2026-02-30', search.event_to)).toBeUndefined();
   expect(eventPlayerSearch({ ...event, players: 0 })).toBeUndefined();

@@ -161,7 +161,7 @@ export function eventLinkScope(chip?: string, from?: string, to?: string): Parti
   if (!chip || chipFromJSON(chip)[0]?.kind !== 'event' || !from || !to) return;
   const isDay = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
   if (!isDay(from) || !isDay(to) || to < from || daysBetween(from, to) > 365) return;
-  return { range: { from, to, preset: 'custom' }, hideTest: false, versionMode: 'all', environment: [], app_version: [], build: [], country: [], platform: [], exclude: {} };
+  return { range: { from, to, preset: 'custom' }, hideTest: true, versionMode: 'all', environment: [], app_version: [], build: [], country: [], platform: [], exclude: {} };
 }
 
 /** Preserve the shared rule vocabulary, occurrence threshold, and negative rules during migration. */
