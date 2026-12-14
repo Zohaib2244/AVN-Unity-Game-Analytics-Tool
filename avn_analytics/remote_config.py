@@ -717,6 +717,8 @@ def requests_list(storage, game_id):
 
 def _mark_live(storage, game_id):
     """An accepted request whose key a build now reports is live."""
+    from . import experiment_ai
+
     game_id = str(game_id)
     with game_lock(game_id):
         accepted = [
@@ -733,6 +735,10 @@ def _mark_live(storage, game_id):
             {**row, "game_id": game_id, "status": "live"} for row in accepted if row["key"] in known
         ]
         storage.records.write("rc_requests", live)
+        for row in live:
+            experiment_ai.trigger(
+                storage, game_id, "variable_live", f"The variable {row['key']} is now in a build."
+            )
 
 
 def request_variable(storage, game_id, body, actor, via="person"):
@@ -973,13 +979,18 @@ def _variant(
     build_keys,
 ):
     variants = {variant["id"]: variant for variant in experiment["variants"]}
-    if build_keys is not None and not set(experiment["keys"]) <= set(build_keys):
-        return None  # this build can't read the test's keys
+    if build_keys is not None:
+        variables = snapshot["config"]["variables"]
+        if any(
+            key not in build_keys or (build_keys[key] and build_keys[key] != variables[key]["type"])
+            for key in experiment["keys"]
+        ):
+            return None
     if sticky is not None:
         if protected and experiment.get("remove_when_protected"):
             return None
         return variants.get(sticky)
-    if held_out or protected:
+    if held_out or protected or experiment.get("enrol") == "none":
         return None
     if experiment.get("enrol") == "new" and (installed_days is None or installed_days > 0):
         return None
@@ -1093,8 +1104,13 @@ def answer(storage, cache, game_id, request, country=None):
         return empty_answer()
     from . import audiences, experiments
 
-    members = audiences.memberships(storage, game_id, snapshot, player)
-    enrolled = experiments.enrolment_of(storage, game_id, player) if snapshot["experiments"] else {}
+    members, enrolled = set(), {}
+    if not snapshot["settings"].get("kill"):
+        members = audiences.memberships(storage, game_id, snapshot, player)
+        if snapshot["experiments"]:
+            enrolled = experiments.enrolment_of(
+                storage, game_id, player, [test["id"] for test in snapshot["experiments"]]
+            )
     served = serve(
         snapshot,
         request,

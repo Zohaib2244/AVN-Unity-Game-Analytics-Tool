@@ -38,6 +38,7 @@ TOMBSTONES = frozenset(
         "rc_overrides",
         "audience_state",
         "experiments",
+        "game_profiles",
         "history_notes",
     }
 )
@@ -59,6 +60,10 @@ VERSIONED = TOMBSTONES | {
     "experiment_cursor",
     "experiment_results",
     "experiment_alerts_seen",
+    "experiment_goals",
+    "experiment_proposals",
+    "experiment_learnings",
+    "experiment_agent_tasks",
     "rc_settings",
     "rc_requests",
     "releases",

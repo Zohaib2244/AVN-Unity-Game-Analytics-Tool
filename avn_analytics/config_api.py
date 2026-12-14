@@ -6,20 +6,27 @@ request need a lead or an admin; what the AI may do needs an admin. A game witho
 answers 404 (features.py).
 """
 
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
 
-from . import audiences, experiments, features, remote_config, usage
+from . import audiences, experiment_ai, experiments, features, remote_config, usage
 from .experiment_models import (
     AudienceIn,
     AudiencePreview,
     ExperimentAction,
     ExperimentIn,
+    GameProfileIn,
     GameSettingsIn,
+    GoalIn,
+    LearningIn,
+    MetricName,
     OverrideIn,
     OverrideOrder,
     PlanQuery,
+    ProposalDecision,
     Publish,
     RequestDecision,
     Rollback,
@@ -28,6 +35,21 @@ from .experiment_models import (
     VariableSpec,
 )
 from .readcache import AdminRoute
+
+
+class EstimateQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    variable: Annotated[str, Field(min_length=1, max_length=64)]
+    metric: MetricName
+    change: Annotated[str, Field(max_length=200)] = ""
+    audience_id: str | None = None
+
+
+class RunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: Annotated[str, Field(max_length=1000)] = "Review the goals and the running tests."
 
 
 def add_routes(api, storage, accounts, Current, Manager):  # noqa: N803 - FastAPI dependency types
@@ -226,5 +248,103 @@ def add_routes(api, storage, accounts, Current, Manager):  # noqa: N803 - FastAP
         """Work out this test's results now instead of at the worker's next pass."""
         experiments.refresh_results(storage, str(game_id), experiment_id)
         return experiments.read(storage, str(game_id), experiment_id)
+
+    def can_see(principal):
+        return lambda game_id: accounts.can_see_game(principal, str(game_id))
+
+    # ---- goals, inbox, learnings, profile, estimates, planner runs
+
+    @router.get(base + "/experiment-goals")
+    def goal_list(game_id: UUID, principal: Current, progress: bool = False):
+        return experiment_ai.goals(storage, str(game_id), progress=progress)
+
+    @router.post(base + "/experiment-goals", status_code=201)
+    def goal_add(game_id: UUID, body: GoalIn, principal: Manager):
+        return experiment_ai.save_goal(storage, str(game_id), body, principal.email)
+
+    @router.put(base + "/experiment-goals/{goal_id}")
+    def goal_update(game_id: UUID, goal_id: UUID, body: GoalIn, principal: Manager):
+        return experiment_ai.save_goal(storage, str(game_id), body, principal.email, str(goal_id))
+
+    @router.delete(base + "/experiment-goals/{goal_id}", status_code=204)
+    def goal_delete(game_id: UUID, goal_id: UUID, principal: Manager):
+        experiment_ai.delete_goal(storage, str(game_id), str(goal_id), principal.email)
+
+    @router.get(base + "/experiment-inbox")
+    def inbox(game_id: UUID, principal: Current, all: bool = False):  # noqa: A002
+        return experiment_ai.inbox(storage, str(game_id), include_decided=all)
+
+    @router.post(base + "/experiment-inbox/{proposal_id}/decision")
+    def inbox_decide(game_id: UUID, proposal_id: UUID, body: ProposalDecision, principal: Manager):
+        return experiment_ai.decide_proposal(
+            storage, str(game_id), str(proposal_id), body, principal.email
+        )
+
+    @router.delete(base + "/experiment-inbox/{proposal_id}", status_code=204)
+    def inbox_withdraw(game_id: UUID, proposal_id: UUID, principal: Manager):
+        experiment_ai.withdraw(storage, str(game_id), str(proposal_id), principal.email)
+
+    @router.get(base + "/game-profile")
+    def profile_read(game_id: UUID, principal: Current):
+        return experiment_ai.profile(storage, str(game_id))
+
+    @router.put(base + "/game-profile")
+    def profile_save(game_id: UUID, body: GameProfileIn, principal: Manager):
+        return experiment_ai.save_profile(storage, str(game_id), body, principal.email)
+
+    @router.get(base + "/learnings")
+    def learning_list(
+        game_id: UUID,
+        principal: Current,
+        variable: str | None = None,
+        search: Annotated[str | None, Query(max_length=200)] = None,
+        min_similarity: float = Query(0.3, ge=0, le=1),
+    ):
+        return experiment_ai.learnings(
+            storage,
+            str(game_id),
+            can_see(principal),
+            variable=variable,
+            search=search,
+            min_similarity=min_similarity,
+        )
+
+    @router.post(base + "/learnings", status_code=201)
+    def learning_add(game_id: UUID, body: LearningIn, principal: Current):
+        return experiment_ai.add_learning(storage, str(game_id), body, principal.email)
+
+    @router.delete(base + "/learnings/{learning_id}", status_code=204)
+    def learning_delete(game_id: UUID, learning_id: UUID, principal: Manager):
+        experiment_ai.delete_learning(
+            storage, str(learning_id), principal.email, can_see(principal), game_id=str(game_id)
+        )
+
+    @router.post(base + "/learnings/estimate")
+    def learning_estimate(game_id: UUID, body: EstimateQuery, principal: Current):
+        return experiment_ai.estimate(
+            storage,
+            str(game_id),
+            can_see(principal),
+            variable=body.variable,
+            metric=body.metric,
+            change=body.change,
+            audience_id=body.audience_id,
+        )
+
+    @router.get(base + "/planner-runs")
+    def planner_runs(game_id: UUID, principal: Current):
+        return {
+            "enabled": True,  # the planner runs for any game with the feature on
+            "runs": experiment_ai.tasks(storage, str(game_id)),
+        }
+
+    @router.post(base + "/planner-runs", status_code=202)
+    def planner_run(game_id: UUID, body: RunRequest, principal: Manager) -> dict[str, Any]:
+        task_id = experiment_ai.trigger(storage, str(game_id), "manual", body.message)
+        if task_id is None:
+            raise HTTPException(
+                409, "Set this game's AI to “propose” first, or wait for the queued run"
+            )
+        return {"id": task_id}
 
     api.include_router(router)

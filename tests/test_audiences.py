@@ -11,7 +11,7 @@ from avn_analytics import audiences, remote_config
 from avn_analytics.experiment_models import AudienceIn
 from avn_analytics.models import Batch, GameCreate
 
-ACTOR = "lead@example.com"
+ACTOR = "Test lead"
 NOW = datetime(2026, 11, 20, 12, tzinfo=UTC)
 
 

@@ -210,10 +210,10 @@ def serving(storage, game_id):
     return found
 
 
-def enrolment_of(storage, game_id, player):
+def enrolment_of(storage, game_id, player, test_ids):
     return {
         row["experiment_id"]: row["variant"]
-        for row in experiment_reads.enrolments(storage, game_id, player=player)
+        for row in experiment_reads.enrolments(storage, game_id, player=player, test_ids=test_ids)
     }
 
 
@@ -512,11 +512,19 @@ def decide(storage, game_id, experiment_id, decision, actor):
                 storage, row, status="decided", decision=json.dumps(record), updated_at=timestamp()
             )
         )
+    from . import experiment_ai
+
+    result = _result(storage, game_id, experiment_id)
+    experiment_ai.learn_from(
+        storage, game_id, item, json.loads(result["result"]) if result else None
+    )
     return item
 
 
 def _prepare_ship(storage, game_id, experiment_id, values, audience_id, name):
     current = remote_config.latest(storage, game_id)
+    if not current:
+        raise HTTPException(409, "Publish the config first")
     config = current["config"]
     variables = []
     now = timestamp()
@@ -676,7 +684,10 @@ def enrol_step(storage, game_id, now=None):
     }
     applied = defaultdict(dict)
     exposed = defaultdict(dict)
-    for event in experiment_reads.reports(storage, game_id, cursor - ENROL_LAG, upper):
+    if not known:
+        return False
+    first_start = timestamp_text(min(started for _, started in known.values()))
+    for event in experiment_reads.reports(storage, game_id, cursor - ENROL_LAG, upper, first_start):
         params = event["params"]
         at = event["client_us"]
         for experiment_id, variant in _assignments(params):
@@ -795,7 +806,7 @@ def _value(side, metric):
     return side["sum"] / side["n"]
 
 
-def compute(storage, game_id, experiment, now=None, prior=None):
+def compute(storage, game_id, experiment, now=None, prior=None, *, goal_arms=None):
     """Results of one test from its enrolments and deduplicated ClickHouse events."""
     now = now or datetime.now(UTC)
     now_us = int(now.timestamp() * 1_000_000)
@@ -823,7 +834,8 @@ def compute(storage, game_id, experiment, now=None, prior=None):
         storage, game_id, {player: at for player, (_, at) in enrolled.items()}, now, PROBLEM_REASONS
     )
     per_player = _player_metrics(rows_by_player, start_days, today, levels, failures, launches)
-    wanted = [experiment["goal"], *(guard["metric"] for guard in experiment["guardrails"])]
+    guard_metrics = [guard["metric"] for guard in experiment["guardrails"]]
+    wanted = [experiment["goal"], *guard_metrics]
     metrics = {}
     for metric in dict.fromkeys(wanted):
         kind, higher, _horizon, words = METRICS[metric]
@@ -835,6 +847,8 @@ def compute(storage, game_id, experiment, now=None, prior=None):
                 if assigned == variant and metric in per_player[player]
             ]
             sides[variant] = _aggregate(values, metric)
+        if goal_arms is not None and metric == experiment["goal"]:
+            goal_arms.update(sides)
         comparisons = {}
         for variant in variants[1:]:
             result = experiment_stats.compare(
@@ -842,7 +856,9 @@ def compute(storage, game_id, experiment, now=None, prior=None):
                 sides[variant],
                 kind=kind,
                 higher_is_better=higher,
-                prior=prior if metric == experiment["goal"] else None,
+                prior=prior
+                if metric == experiment["goal"] and metric not in guard_metrics
+                else None,
             )
             if result:
                 comparisons[variant] = result
@@ -1002,7 +1018,7 @@ def _breaches(experiment, metrics):
             continue
         control = experiment["variants"][0]["id"]
         control_value = metric["values"].get(control)
-        if not control_value:
+        if control_value is None:
             continue
         for variant, result in metric["vs_control"].items():
             if min(metric["players"].get(variant, 0), metric["players"].get(control, 0)) < (
@@ -1198,6 +1214,8 @@ def _repair_snapshot(storage, game_id):
 
 def step(storage, game_id, now=None, *, force=False):
     """Paced background pass. Work on the oldest due result first."""
+    from . import experiment_ai
+
     game_id = str(game_id)
     now = now or datetime.now(UTC)
     with game_lock(game_id):
@@ -1210,6 +1228,7 @@ def step(storage, game_id, now=None, *, force=False):
         worked |= enrol_step(storage, game_id, now)
         worked |= _repair_snapshot(storage, game_id)
         remote_config._mark_live(storage, game_id)
+        worked |= experiment_ai.weekly_review(storage, game_id, now)
         running = _rows(storage, game_id, active=True)
         results = {
             row["experiment_id"]: row
@@ -1234,8 +1253,18 @@ def step(storage, game_id, now=None, *, force=False):
 
 
 def _run_result(storage, game_id, row, previous, now):
+    from . import experiment_ai
+
     experiment = _row(row)
-    result = compute(storage, game_id, experiment, now)
+    goal_arms = {}
+    result = compute(
+        storage,
+        game_id,
+        experiment,
+        now,
+        experiment_ai.prior_for(storage, game_id, experiment),
+        goal_arms=goal_arms,
+    )
     _store_result(storage, game_id, row["id"], result, now)
     old_state = json.loads(previous["result"]).get("state") if previous else None
     breaches = _breaches(experiment, result.get("metrics") or {})
@@ -1248,16 +1277,19 @@ def _run_result(storage, game_id, row, previous, now):
         )
         end(storage, game_id, row, "safety check", "safety", message, via="system", now=now)
         _alert(storage, game_id, row["id"], "safety", message)
+        experiment_ai.trigger(storage, game_id, "safety", message, experiment_id=row["id"])
         return
     if result.get("sample_ratio", {}).get("mismatch") and old_state != "broken":
         message = f"“{row['name']}”: players aren't splitting as planned."
         _alert(storage, game_id, row["id"], "sample_ratio", message)
+        experiment_ai.trigger(storage, game_id, "sample_ratio", message, experiment_id=row["id"])
     elif (
         result.get("state") in ("winner", "control_wins", "inconclusive")
         and old_state != result["state"]
     ):
         message = f"“{row['name']}” is ready to decide: {result['summary']}"
         _alert(storage, game_id, row["id"], "decide", message)
+        experiment_ai.trigger(storage, game_id, "decision", message, experiment_id=row["id"])
     if row["status"] != "running":
         return
     if _days_running(experiment, now) >= experiment["max_days"]:
@@ -1270,28 +1302,21 @@ def _run_result(storage, game_id, row, previous, now):
             f"“{row['name']}” reached its {experiment['max_days']}-day limit.",
         )
     elif experiment.get("kind") == "bandit":
-        _update_weights(storage, game_id, row, experiment, result)
+        _update_weights(storage, game_id, row, experiment, goal_arms)
 
 
-def _update_weights(storage, game_id, row, experiment, result):
-    """A self-adjusting test moves traffic towards the variant doing best on its goal, keeping
-    some exploration. Players already enrolled keep their variant."""
-    goal = (result.get("metrics") or {}).get(experiment["goal"])
-    if not goal or experiment["started_at"] is None:
+def _update_weights(storage, game_id, row, experiment, goal_arms):
+    """Move new traffic toward the best goal outcome, keeping some exploration."""
+    if not goal_arms:
         return
     variants = experiment["variants"]
-    kind = METRICS[experiment["goal"]][0]
-    arms = []
-    for variant in variants:
-        n = goal["players"].get(variant["id"], 0)
-        value = goal["values"].get(variant["id"]) or 0.0
-        if kind == "rate":
-            arms.append({"n": n, "hits": round(value * n)})
-        else:
-            arms.append({"n": n, "sum": value * n, "sumsq": (value * value) * n * 2})
-    if sum(arm["n"] for arm in arms) < 50:
+    kind, higher, _, _ = METRICS[experiment["goal"]]
+    arms = [goal_arms[variant["id"]] for variant in variants]
+    if sum(arm["players"] for arm in arms) < 50 or any(arm["n"] == 0 for arm in arms):
         return
-    shares = experiment_stats.thompson_weights(arms, kind=kind, seed=experiment["id"])
+    shares = experiment_stats.thompson_weights(
+        arms, kind=kind, higher_is_better=higher, seed=experiment["id"]
+    )
     weights = {
         variant["id"]: round(share * 100, 2)
         for variant, share in zip(variants, shares, strict=True)
@@ -1316,6 +1341,8 @@ def _update_weights(storage, game_id, row, experiment, result):
 
 def refresh_results(storage, game_id, experiment_id, now=None):
     """Refresh results without applying automatic safety actions."""
+    from . import experiment_ai
+
     game_id = str(game_id)
     now = now or datetime.now(UTC)
     with game_lock(game_id):
@@ -1323,6 +1350,8 @@ def refresh_results(storage, game_id, experiment_id, now=None):
         if row["status"] == "draft":
             raise HTTPException(409, "A draft has no results yet")
         enrol_step(storage, game_id, now)
-        result = compute(storage, game_id, _row(row), now)
+        experiment = _row(row)
+        prior = experiment_ai.prior_for(storage, game_id, experiment)
+        result = compute(storage, game_id, experiment, now, prior)
         _store_result(storage, game_id, experiment_id, result, now)
         return result

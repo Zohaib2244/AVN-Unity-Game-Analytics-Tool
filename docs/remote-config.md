@@ -71,3 +71,8 @@ Answer:
 | `Rejected` | `KEY`, `REASON` (`type_mismatch`) | a value didn't fit what the game reads |
 
 A game that has opted out of analytics, or has the SDK disabled, fetches nothing.
+
+## Audiences and A/B tests
+
+The same per-game switch enables Audiences, Tests and the planner. See the
+[A/B testing guide](experiments/PLAN.md) and the [Unity SDK contract](experiments/SDK.md).

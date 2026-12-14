@@ -6,7 +6,7 @@ from . import filters, players
 from .filters import Binder
 
 
-def reports(storage, game_id, lower, upper):
+def reports(storage, game_id, lower, upper, first_start):
     b = Binder()
     return storage.records.query(
         f"""SELECT events.player AS player, events.params AS params,
@@ -14,6 +14,8 @@ def reports(storage, game_id, lower, upper):
             FROM events FINAL
             WHERE events.game_id = {b.game(game_id)} AND events.player != ''
               AND events.name = 'REMOTE_CONFIG_ANALYSIS'
+              AND events.event_date >= toDate({b.time(first_start)})
+              AND events.client_time >= {b.time(first_start)}
               AND events.server_time > {b.time(lower)} AND events.server_time <= {b.time(upper)}
               AND events.params['STATE'] IN ('Applied', 'Exposed')
             ORDER BY events.client_time, events.event_id""",
@@ -21,13 +23,17 @@ def reports(storage, game_id, lower, upper):
     )
 
 
-def enrolments(storage, game_id, *, player=None, experiment_id=None, identities=None):
+def enrolments(
+    storage, game_id, *, player=None, experiment_id=None, identities=None, test_ids=None
+):
     b = Binder()
     scope = [f"game_id = {b.game(game_id)}"]
     if player is not None:
         scope.append(f"player = {b.text(player)}")
     if experiment_id is not None:
         scope.append(f"experiment_id = {b.text(experiment_id)}")
+    if test_ids is not None:
+        scope.append(f"experiment_id IN {b.texts(test_ids)}")
     if identities is not None:
         scope.append(f"player IN {b.texts(identities)}")
     return storage.records.query(

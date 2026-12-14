@@ -114,7 +114,7 @@ def rollout(storage, game_id):
         builds = remote_config.builds_list(storage, game_id, limit=100)
         values = remote_config.settings(storage, game_id)
         variables = len(remote_config.variables(storage, game_id))
-        running = sum(row["status"] == "running" for row in experiments._rows(storage, game_id))
+        running = len(experiments._rows(storage, game_id, active=True))
     except Exception:  # noqa: BLE001 - one broken game must not hide the others
         return {"error": "Couldn't read this game's config"}
     return {
@@ -124,6 +124,7 @@ def rollout(storage, game_id):
         "builds": len(builds),
         "last_build_seen": builds[0]["first_seen"] if builds else None,
         "running_tests": running,
+        "ai_mode": values["ai_mode"],
         "kill": bool(values["kill"]),
     }
 

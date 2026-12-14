@@ -55,6 +55,12 @@ from .nutbot_base import (
     _tool,
 )
 from .nutbot_chats import Chats, chat_title
+from .nutbot_experiments import (
+    EXPERIMENT_LABELS,
+    EXPERIMENT_TOOLS,
+    EXPERIMENT_WRITES,
+    ExperimentTools,
+)
 from .nutbot_extras import EXTRA_LABELS, EXTRA_TOOLS, ExtraTools
 from .nutbot_groups import GROUP_TOOLS, GroupTools
 from .nutbot_limits import Limits
@@ -113,6 +119,7 @@ TOOL_LABELS = {
     "show_in_dashboard": "Preparing a view",
     **SYSTEM_LABELS,
     **PLAYER_LABELS,
+    **EXPERIMENT_LABELS,
     **EXTRA_LABELS,
 }
 
@@ -298,6 +305,7 @@ TOOLS = [
     *ANALYSIS_TOOLS,
     *AD_TOOLS,
     *ACQUISITION_TOOLS,
+    *EXPERIMENT_TOOLS,
     *SYSTEM_TOOLS,
     *PLAYER_TOOLS,
     *EXTRA_TOOLS,
@@ -371,6 +379,7 @@ WRITING_TOOLS = frozenset(
     tool["name"]
     for tool in TOOLS
     if tool["name"].startswith("propose_")
+    or tool["name"] in EXPERIMENT_WRITES
     or tool["name"] in ("save_funnel", "set_event_label", "show_in_dashboard")
 )
 # Said once in the description of every tool that is bounded (see bounded.py). A tool that is only
@@ -435,6 +444,7 @@ class NutBot(
     ExtraTools,
     ProposalTools,
     GroupTools,
+    ExperimentTools,
     ReportTools,
 ):
     def __init__(self, settings, storage, accounts, *, invalidate_reads=None):
@@ -819,6 +829,19 @@ Analysis guide
         return text, error
 
     def _answer_tool(self, run, name, arguments):
+        from .experiment_ai import AGENT_PRINCIPAL
+
+        if run.principal.email == AGENT_PRINCIPAL and (
+            name in WRITING_TOOLS
+            and name not in EXPERIMENT_WRITES
+            or name not in {tool["name"] for tool in TOOLS}
+            or isinstance(arguments, dict)
+            and arguments.get("game_id") not in (None, run.game_id)
+        ):
+            return (
+                "The test planner can only make experiment drafts and proposals for its game.",
+                True,
+            )
         handler = getattr(self, f"tool_{name}", None)
         if handler is None or not isinstance(arguments, dict):
             return f"There is no tool called {name}.", True

@@ -6,14 +6,25 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from stores import make_storage
+from test_backend import ADMIN_EMAIL, AUTH, GAME
+from test_backend import team as team
+from test_remote_config import apps as apps
+from test_remote_config import setup
 
-from avn_analytics import experiment_stats, experiments, remote_config
+from avn_analytics import experiment_ai, experiment_stats, experiments, releases, remote_config
 from avn_analytics import storage as storage_module
 from avn_analytics.ch.events import EventRow
-from avn_analytics.experiment_models import ExperimentIn, OverrideIn, ShipDecision, VariableSpec
+from avn_analytics.experiment_models import (
+    ExperimentIn,
+    GameProfileIn,
+    OverrideIn,
+    ProposalDecision,
+    ShipDecision,
+    VariableSpec,
+)
 from avn_analytics.models import Batch, GameCreate, timestamp
 
-ACTOR = "lead@example.com"
+ACTOR = "Test lead"
 NOW = datetime(2026, 11, 20, 12, tzinfo=UTC)
 
 
@@ -46,6 +57,10 @@ def test_comparisons_planner_and_sample_ratio():
         [{"n": 1000, "hits": 300}, {"n": 1000, "hits": 400}], seed=1
     )
     assert shares[1] > 0.8 and shares[0] >= 0.15 / 2 - 1e-9
+    lower = experiment_stats.thompson_weights(
+        [{"n": 1000, "hits": 300}, {"n": 1000, "hits": 400}], seed=1, higher_is_better=False
+    )
+    assert lower[0] > 0.8 and lower[1] >= 0.15 / 2 - 1e-9
 
 
 def test_a_prior_pulls_small_tests_but_not_big_ones():
@@ -363,8 +378,17 @@ def test_a_test_runs_from_draft_to_shipped_with_results(storage):
     assert published["config"]["variables"]["ad_interval"]["default"] == 60
     assert published["experiments"] == []
     assert remote_config.variables(storage, game_id)["ad_interval"]["default"] == 60
+    learned = experiment_ai.learnings(storage, game_id, lambda _game: True, variable="ad_interval")
+    assert learned[0]["status"] == "shipped" and learned[0]["effects"]["revenue_d1"] > 0
     actions = [row["action"] for row in remote_config.audit_log(storage, game_id)]
     assert {"experiment.start", "experiment.decide", "publish"} <= set(actions)
+    changes = [
+        change["what"]
+        for entry in releases.config_entries(storage, game_id)
+        if entry["type"] == "config"
+        for change in entry["changes"]
+    ]
+    assert "test started" in changes and "test ended" in changes
 
 
 def test_a_safety_check_stops_a_test_and_returns_players_to_control(storage):
@@ -518,3 +542,311 @@ def test_waiting_results_and_late_duplicate_reports_across_builds(storage, monke
     assert result["by_variant"] == {"A": 0, "B": 1}
     assert result["exposed"] == 1
     assert result["metrics"]["revenue_d1"]["values"] == {"A": None, "B": 0.25}
+
+
+# ---- the AI side
+
+
+def test_proposals_wait_for_a_lead_and_rejections_become_learnings(storage):
+    game_id = _game(storage)
+    _setup_config(storage, game_id)
+    remote_config.save_settings(storage, game_id, {"ai_mode": "propose"}, ACTOR)
+    draft = experiments.save(
+        storage,
+        game_id,
+        ExperimentIn(
+            name="AI idea",
+            goal="revenue_d1",
+            variants=[
+                {"id": "A", "name": "Now"},
+                {"id": "B", "name": "60", "values": {"ad_interval": 60}},
+            ],
+        ),
+        "nutbot-planner",
+        via="ai",
+    )
+    proposal = experiment_ai.propose(
+        storage,
+        game_id,
+        "experiment",
+        "Start the 60 s test",
+        {"experiment_id": draft["id"]},
+        "Ad revenue per player is low",
+        ["revenue_d1 0.02"],
+        "nutbot-planner",
+    )
+    assert experiments.get(storage, game_id, draft["id"])["status"] == "draft"  # nothing ran
+    approved = experiment_ai.decide_proposal(
+        storage, game_id, proposal["id"], ProposalDecision(approve=True), ACTOR
+    )
+    assert approved["status"] == "approved"
+    assert experiments.get(storage, game_id, draft["id"])["status"] == "running"
+    rejected = experiment_ai.propose(
+        storage,
+        game_id,
+        "config",
+        "Ads every 30 s",
+        {"key": "ad_interval", "value": 30},
+        "More ads",
+        [],
+        "nutbot-planner",
+    )
+    experiment_ai.decide_proposal(
+        storage,
+        game_id,
+        rejected["id"],
+        ProposalDecision(approve=False, note="Too aggressive for new players"),
+        ACTOR,
+    )
+    notes = experiment_ai.learnings(storage, game_id, lambda _g: True, search="aggressive")
+    assert notes and notes[0]["status"] == "rejected"
+    with pytest.raises(HTTPException):
+        experiment_ai.propose(
+            storage, game_id, "config", "Bad", {"key": "ad_interval", "value": 999}, "", [], "x"
+        )
+    for index in range(experiment_ai.MAX_PENDING_AI):
+        try:
+            experiment_ai.propose(
+                storage,
+                game_id,
+                "config",
+                f"p{index}",
+                {"key": "ad_interval", "value": 60},
+                "",
+                [],
+                "nutbot-planner",
+            )
+        except HTTPException:
+            break
+    with pytest.raises(HTTPException, match="already"):
+        experiment_ai.propose(
+            storage,
+            game_id,
+            "config",
+            "one more",
+            {"key": "ad_interval", "value": 60},
+            "",
+            [],
+            "nutbot-planner",
+        )
+
+
+def test_learnings_follow_game_similarity_and_estimates_explain_themselves(storage):
+    puzzle, twin, shooter = _game(storage), _game(storage), _game(storage)
+    experiment_ai.save_profile(
+        storage,
+        puzzle,
+        GameProfileIn(genre="puzzle", monetisation="ads", core_loop="sort colour rings"),
+        ACTOR,
+    )
+    experiment_ai.save_profile(
+        storage,
+        twin,
+        GameProfileIn(genre="puzzle", monetisation="ads", core_loop="sort fruit rings"),
+        ACTOR,
+    )
+    experiment_ai.save_profile(
+        storage,
+        shooter,
+        GameProfileIn(genre="shooter", monetisation="purchases", different=[puzzle]),
+        ACTOR,
+    )
+    for game, effect in ((twin, 0.12), (shooter, -0.3)):
+        experiment_ai.add_learning(
+            storage,
+            game,
+            {
+                "summary": "Ads every 60 s",
+                "variable": "ad_interval",
+                "change": "90 → 60",
+                "effects": {"revenue_d7": effect},
+                "evidence": "strong",
+                "status": "shipped",
+            },
+            ACTOR,
+        )
+    found = experiment_ai.learnings(storage, puzzle, lambda _g: True, variable="ad_interval")
+    assert [item["game_id"] for item in found] == [twin]  # the shooter is marked different
+    assert found[0]["similarity"] >= 0.6
+    hidden = experiment_ai.learnings(storage, puzzle, lambda g: g == puzzle, variable="ad_interval")
+    assert hidden == []  # only games the person may see
+    guess = experiment_ai.estimate(
+        storage, puzzle, lambda _g: True, variable="ad_interval", metric="revenue_d7"
+    )
+    assert guess["available"] and guess["low"] < 0.12 < guess["high"]
+    assert guess["explain"]["evidence"][0]["game_id"] == twin
+    assert guess["label"] == "Estimate, not a result"
+    nothing = experiment_ai.estimate(
+        storage, puzzle, lambda _g: True, variable="other", metric="revenue_d7"
+    )
+    assert not nothing["available"] and "No earlier result" in nothing["reason"]
+
+
+def test_the_planner_only_queues_when_the_game_allows_it(storage):
+    game_id = _game(storage)
+    assert experiment_ai.trigger(storage, game_id, "manual", "x") is None  # game's AI is off
+    remote_config.save_settings(
+        storage, game_id, {"ai_mode": "propose", "agent_runs_per_day": 1}, ACTOR
+    )
+    first = experiment_ai.trigger(storage, game_id, "manual", "x")
+    assert first and experiment_ai.trigger(storage, game_id, "manual", "x") is None  # deduped
+    task = experiment_ai.next_task(storage, NOW)
+    assert task["id"] == first
+    experiment_ai.finish_task(storage, first, "done")
+    experiment_ai.trigger(storage, game_id, "decision", "y")
+    assert experiment_ai.next_task(storage, NOW) is None  # today's one run is used
+    assert experiment_ai.next_task(storage, NOW + timedelta(days=1)) is not None
+
+
+def test_nutbot_tools_refuse_while_the_games_ai_is_off(storage):
+    from avn_analytics.nutbot_base import ToolError
+    from avn_analytics.nutbot_experiments import ExperimentTools
+
+    game_id = _game(storage)
+
+    class Tools(ExperimentTools):
+        def __init__(self):
+            self.storage = storage
+
+    class Run:
+        principal = type("P", (), {"email": "test member"})()
+        workspace_id = None
+
+    tools = Tools()
+    with pytest.raises(ToolError, match="off for this game"):
+        tools.tool_get_config(Run(), game_id, {})
+    remote_config.save_settings(storage, game_id, {"ai_mode": "advise"}, ACTOR)
+    assert tools.tool_get_config(Run(), game_id, {})["variables"] == []
+    request = tools.tool_request_variable(
+        Run(),
+        game_id,
+        {
+            "key": "ad_interval",
+            "type": "int",
+            "default": 90,
+            "where_used": "between levels",
+            "why": "To test ad frequency",
+        },
+    )
+    assert request["via"] == "ai" and request["status"] == "requested"
+    with pytest.raises(ToolError):
+        tools.tool_draft_experiment(
+            Run(), game_id, {"name": "x", "hypothesis": "y", "variants": [], "goal": "revenue_d1"}
+        )
+
+
+def test_numbers_in_sentences_read_evenly():
+    assert experiments.figure(1234.5) == "1,235"
+    assert experiments.figure(12.345) == "12.3"
+    assert experiments.figure(0.1234) == "0.123"
+    assert experiments.figure(0.0213) == "0.0213"
+    assert experiments.figure(90.0) == "90"
+    assert experiments.figure(None) == "n/a"
+
+
+def test_feature_gates_experiment_routes_and_planner_inbox(apps):
+    admin, _ingest = apps
+    game, _ = setup(admin, on=False)
+    base = f"/v1/games/{game['id']}"
+    for route in (
+        "audiences",
+        "experiments",
+        "experiment-goals",
+        "experiment-inbox",
+        "game-profile",
+        "learnings",
+        "planner-runs",
+    ):
+        assert admin.get(f"{base}/{route}", headers=AUTH).status_code == 404
+    assert (
+        admin.put(
+            f"{base}/features/remote_config", headers=AUTH, json={"enabled": True}
+        ).status_code
+        == 200
+    )
+    assert admin.get(f"{base}/experiments", headers=AUTH).json() == {
+        "experiments": [],
+        "alerts": [],
+    }
+    assert admin.get(f"{base}/experiment-inbox", headers=AUTH).json() == {
+        "proposals": [],
+        "variable_requests": [],
+    }
+    assert admin.get(f"{base}/planner-runs", headers=AUTH).json() == {"enabled": True, "runs": []}
+    assert admin.post(f"{base}/planner-runs", headers=AUTH, json={}).status_code == 409
+    settings = admin.put(
+        f"{base}/remote-config/settings", headers=AUTH, json={"ai_mode": "propose"}
+    )
+    assert settings.status_code == 200, settings.text
+    run = admin.post(f"{base}/planner-runs", headers=AUTH, json={})
+    assert run.status_code == 202, run.text
+    listed = admin.get(f"{base}/planner-runs", headers=AUTH).json()["runs"]
+    assert listed[0]["id"] == run.json()["id"] and listed[0]["status"] in ("queued", "running")
+
+
+def test_team_members_can_save_drafts_and_leads_can_start_them(team):  # noqa: F811
+    client, as_user, _ = team
+    boss = as_user(ADMIN_EMAIL)
+    workspace = client.get("/v1/workspaces", headers=boss).json()[0]["id"]
+    game = client.post("/v1/games", headers=boss, json={**GAME, "workspace_id": workspace}).json()
+    for role in ("lead", "member"):
+        email = ADMIN_EMAIL.replace("boss", role)
+        response = client.post(
+            "/v1/team",
+            headers=boss,
+            json={
+                "email": email,
+                "role": role,
+                "workspace_id": workspace,
+                "game_ids": [game["id"]],
+            },
+        )
+        assert response.status_code == 201, response.text
+    lead = as_user(ADMIN_EMAIL.replace("boss", "lead"))
+    member = as_user(ADMIN_EMAIL.replace("boss", "member"))
+    base = f"/v1/games/{game['id']}"
+    assert (
+        client.put(
+            f"{base}/features/remote_config", headers=boss, json={"enabled": True}
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"{base}/audiences",
+            headers=member,
+            json={
+                "name": "Protected group",
+                "rules": {},
+                "protected": True,
+            },
+        ).status_code
+        == 403
+    )
+    variable = {"key": "coins", "type": "int", "default": 5}
+    assert (
+        client.put(
+            f"{base}/remote-config/variables/coins", headers=member, json=variable
+        ).status_code
+        == 200
+    )
+    assert client.post(f"{base}/remote-config/publish", headers=lead, json={}).status_code == 200
+    response = client.post(
+        f"{base}/experiments",
+        headers=member,
+        json={
+            "name": "Coins",
+            "goal": "retention_d1",
+            "variants": [
+                {"id": "A", "name": "Control"},
+                {"id": "B", "name": "More", "values": {"coins": 8}},
+            ],
+        },
+    )
+    assert response.status_code == 201, response.text
+    start = f"{base}/experiments/{response.json()['id']}/start"
+    assert client.post(start, headers=member, json={}).status_code == 403
+    assert "No build" in client.post(start, headers=lead, json={}).json()["detail"]
+    settings = f"{base}/remote-config/settings"
+    assert client.put(settings, headers=lead, json={"ai_mode": "propose"}).status_code == 403
+    assert client.put(settings, headers=boss, json={"ai_mode": "propose"}).status_code == 200

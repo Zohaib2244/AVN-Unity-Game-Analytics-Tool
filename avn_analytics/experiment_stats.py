@@ -217,7 +217,9 @@ def _z_two_sided(alpha):
     return (low + high) / 2
 
 
-def thompson_weights(arms, *, kind="rate", explore=0.15, draws=2000, seed=None):
+def thompson_weights(
+    arms, *, kind="rate", explore=0.15, draws=2000, seed=None, higher_is_better=True
+):
     """Traffic shares for a self-adjusting (bandit) test: each arm gets the share of random
     draws in which it was best, mixed with `explore` spread evenly so every arm keeps learning.
 
@@ -237,6 +239,8 @@ def thompson_weights(arms, *, kind="rate", explore=0.15, draws=2000, seed=None):
             else:
                 mean, variance, n = _moments(arm, "mean")
                 value = rng.gauss(mean, math.sqrt(variance / n) if n > 1 else 1e9)
+            if not higher_is_better:
+                value = -value
             if value > best_value:
                 best, best_value = index, value
         wins[best] += 1
