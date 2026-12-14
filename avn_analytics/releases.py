@@ -217,6 +217,19 @@ def config_entries(storage, game_id):
     for row in found:
         snapshot = json.loads(row["snapshot"])
         changes = remote_config.diff((before or {}).get("config"), snapshot["config"])
+        previous_tests = {test["id"]: test for test in (before or {}).get("experiments", [])}
+        current_tests = {test["id"]: test for test in snapshot.get("experiments", [])}
+        for test_id, test in current_tests.items():
+            previous = previous_tests.get(test_id)
+            if previous is None:
+                changes.append({"what": "test started", "key": test_id})
+            elif previous["enrol"] != test["enrol"]:
+                action = "test paused" if test["enrol"] == "none" else "test resumed"
+                changes.append({"what": action, "key": test_id})
+            elif previous["variants"] != test["variants"]:
+                changes.append({"what": "test weights changed", "key": test_id})
+        for test_id in previous_tests.keys() - current_tests.keys():
+            changes.append({"what": "test ended", "key": test_id})
         paused = bool(snapshot["settings"].get("kill"))
         was_paused = bool((before or {}).get("settings", {}).get("kill"))
         # A new version that only changed how often games ask is not part of the history.

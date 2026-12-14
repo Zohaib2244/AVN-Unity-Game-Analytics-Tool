@@ -96,7 +96,9 @@ def in_use(storage, game_id):
 
 
 def _running(storage, game_id):
-    return {}
+    from . import experiments
+
+    return experiments.audiences_running(storage, game_id)
 
 
 def _live(storage, game_id, audience_id):

@@ -37,6 +37,7 @@ TOMBSTONES = frozenset(
         "game_features",
         "rc_overrides",
         "audience_state",
+        "experiments",
         "history_notes",
     }
 )
@@ -54,6 +55,10 @@ VERSIONED = TOMBSTONES | {
     "campaign_cost_fetches",
     "rc_variables",
     "audiences",
+    "experiment_layers",
+    "experiment_cursor",
+    "experiment_results",
+    "experiment_alerts_seen",
     "rc_settings",
     "rc_requests",
     "releases",

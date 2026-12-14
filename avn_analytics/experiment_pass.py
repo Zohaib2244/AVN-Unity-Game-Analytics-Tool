@@ -3,8 +3,7 @@
 import asyncio
 import logging
 
-from . import audiences, features, materialize
-from .ch.records import game_lock
+from . import experiments, features, materialize
 
 logger = logging.getLogger("avn_analytics.experiments")
 TURN_SECONDS = 5
@@ -20,9 +19,7 @@ def turn(storage, after):
         return ""
     game_id = next((game_id for game_id in games if game_id > after), games[0])
     try:
-        with game_lock(game_id):
-            if features.enabled(storage, game_id):
-                audiences.refresh_step(storage, game_id)
+        experiments.step(storage, game_id)
     except Exception:
         logger.exception("Could not refresh experiments for game %s", game_id)
     return game_id

@@ -107,13 +107,14 @@ def mark(storage, game):
 
 def rollout(storage, game_id):
     """A glance at one enabled game's rollout (the Config page has the full health view)."""
-    from . import remote_config
+    from . import experiments, remote_config
 
     try:
         newest = remote_config.newest_version(storage, game_id)
         builds = remote_config.builds_list(storage, game_id, limit=100)
         values = remote_config.settings(storage, game_id)
         variables = len(remote_config.variables(storage, game_id))
+        running = sum(row["status"] == "running" for row in experiments._rows(storage, game_id))
     except Exception:  # noqa: BLE001 - one broken game must not hide the others
         return {"error": "Couldn't read this game's config"}
     return {
@@ -122,7 +123,7 @@ def rollout(storage, game_id):
         "variables": variables,
         "builds": len(builds),
         "last_build_seen": builds[0]["first_seen"] if builds else None,
-        "running_tests": 0,
+        "running_tests": running,
         "kill": bool(values["kill"]),
     }
 

@@ -248,7 +248,11 @@ def archive_variable(storage, game_id, key, actor):
 
 
 def _in_use(storage, game_id, key):
-    return any(row["key"] == key for row in _override_rows(storage, game_id))
+    from . import experiments
+
+    return any(row["key"] == key for row in _override_rows(storage, game_id)) or (
+        key in experiments.keys_in_use(storage, game_id)
+    )
 
 
 def _check_overrides(storage, game_id, spec):
@@ -434,15 +438,27 @@ def draft_config(storage, game_id):
 
 def compile_snapshot(storage, game_id, config):
     """A whole snapshot from a config part plus the current settings."""
-    from . import audiences
+    from . import audiences, experiments
 
     values = settings(storage, game_id)
-    ids = {row.get("audience_id") for row in config["overrides"]}
+    running = experiments.serving(storage, game_id)
+    for test in running:
+        for variant in test["variants"]:
+            for key, value in variant["values"].items():
+                if key not in config["variables"]:
+                    raise HTTPException(409, f"A running test uses {key}; finish it first")
+                try:
+                    check_spec(config["variables"][key], value)
+                except ValueError as error:
+                    raise HTTPException(
+                        409, f"A running test uses {key}: the value {error}"
+                    ) from None
+    ids = {row.get("audience_id") for row in [*config["overrides"], *running]}
     return {
         "config": config,
         "settings": {key: values[key] for key in SNAPSHOT_SETTINGS},
         "audiences": audiences.static_rules(storage, game_id, ids),
-        "experiments": [],
+        "experiments": running,
     }
 
 
@@ -899,7 +915,7 @@ def serve(snapshot, request, player, members, enrolled, installed_days, now, bui
     protected = (
         PROTECTED in members
         or any(
-            audience["protected"]
+            audience.get("protected")
             and _audience_match(snapshot, aid, request, player, members, installed_days)
             for aid, audience in snapshot["audiences"].items()
         )
@@ -1075,11 +1091,19 @@ def answer(storage, cache, game_id, request, country=None):
     snapshot = cache.get(storage, str(game_id))
     if snapshot is None:
         return empty_answer()
-    from . import audiences
+    from . import audiences, experiments
 
     members = audiences.memberships(storage, game_id, snapshot, player)
+    enrolled = experiments.enrolment_of(storage, game_id, player) if snapshot["experiments"] else {}
     served = serve(
-        snapshot, request, player, members, {}, _installed_days(request), timestamp(), build_keys
+        snapshot,
+        request,
+        player,
+        members,
+        enrolled,
+        _installed_days(request),
+        timestamp(),
+        build_keys,
     )
     return {
         "config_version": snapshot["version"],

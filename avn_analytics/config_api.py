@@ -10,16 +10,20 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from . import audiences, features, remote_config, usage
+from . import audiences, experiments, features, remote_config, usage
 from .experiment_models import (
     AudienceIn,
     AudiencePreview,
+    ExperimentAction,
+    ExperimentIn,
     GameSettingsIn,
     OverrideIn,
     OverrideOrder,
+    PlanQuery,
     Publish,
     RequestDecision,
     Rollback,
+    ShipDecision,
     VariableRequestIn,
     VariableSpec,
 )
@@ -156,5 +160,71 @@ def add_routes(api, storage, accounts, Current, Manager):  # noqa: N803 - FastAP
     @router.post(base + "/audiences/preview")
     def audience_preview(game_id: UUID, body: AudiencePreview, principal: Current):
         return audiences.preview(storage, str(game_id), body.rules)
+
+    # ---- tests
+
+    @router.get(base + "/experiments")
+    def experiment_list(game_id: UUID, principal: Current):
+        return experiments.list_experiments(storage, str(game_id))
+
+    @router.post(base + "/experiments", status_code=201)
+    def experiment_add(game_id: UUID, body: ExperimentIn, principal: Current):
+        return experiments.save(storage, str(game_id), body, principal.email)
+
+    @router.post(base + "/experiments/plan")
+    def experiment_plan(game_id: UUID, body: PlanQuery, principal: Current):
+        return experiments.plan(storage, str(game_id), body)
+
+    @router.post(base + "/experiments/alerts/seen", status_code=204)
+    def experiment_alerts_seen(game_id: UUID, principal: Current):
+        experiments.mark_alerts_seen(storage, str(game_id))
+
+    @router.get(base + "/experiments/{experiment_id}")
+    def experiment_read(game_id: UUID, experiment_id: str, principal: Current):
+        return experiments.read(storage, str(game_id), experiment_id)
+
+    @router.put(base + "/experiments/{experiment_id}")
+    def experiment_update(
+        game_id: UUID, experiment_id: str, body: ExperimentIn, principal: Current
+    ):
+        return experiments.save(
+            storage, str(game_id), body, principal.email, experiment_id=experiment_id
+        )
+
+    @router.delete(base + "/experiments/{experiment_id}", status_code=204)
+    def experiment_delete(game_id: UUID, experiment_id: str, principal: Current):
+        experiments.delete_draft(storage, str(game_id), experiment_id, principal.email)
+
+    @router.post(base + "/experiments/{experiment_id}/start")
+    def experiment_start(
+        game_id: UUID, experiment_id: str, body: ExperimentAction, principal: Manager
+    ):
+        return experiments.start(
+            storage, str(game_id), experiment_id, principal.email, note=body.note
+        )
+
+    @router.post(base + "/experiments/{experiment_id}/pause")
+    def experiment_pause(
+        game_id: UUID, experiment_id: str, body: ExperimentAction, principal: Manager
+    ):
+        return experiments.pause(storage, str(game_id), experiment_id, principal.email, body.note)
+
+    @router.post(base + "/experiments/{experiment_id}/stop")
+    def experiment_stop(
+        game_id: UUID, experiment_id: str, body: ExperimentAction, principal: Manager
+    ):
+        return experiments.stop(storage, str(game_id), experiment_id, principal.email, body.note)
+
+    @router.post(base + "/experiments/{experiment_id}/decide")
+    def experiment_decide(
+        game_id: UUID, experiment_id: str, body: ShipDecision, principal: Manager
+    ):
+        return experiments.decide(storage, str(game_id), experiment_id, body, principal.email)
+
+    @router.post(base + "/experiments/{experiment_id}/refresh")
+    def experiment_refresh(game_id: UUID, experiment_id: str, principal: Manager):
+        """Work out this test's results now instead of at the worker's next pass."""
+        experiments.refresh_results(storage, str(game_id), experiment_id)
+        return experiments.read(storage, str(game_id), experiment_id)
 
     api.include_router(router)
