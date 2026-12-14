@@ -98,6 +98,12 @@ Keep sending the `RC_` values as today, and add:
 Send `Applied` for cached values as well. The experiment pass can also record enrolment from
 `Exposed` when that is the first report it sees for a player. The first recorded variant is sticky.
 
+The Config → Delivery report combines these SDK reports with server-side request counters. The
+server counts each successful response per variable and value source, including hashed unique
+players; `Applied` supplies launch source and fetch latency, while `FetchFailed` supplies client
+failure reasons. Server counters are best effort, flushed about every 30 seconds, and retained for
+90 days. No raw player ID is stored in the delivery stats table.
+
 ## 7. While moving off Firebase Remote Config
 
 Read everything through `AVNConfig`. For keys AVN doesn't manage yet, `AVNConfig` may fall back

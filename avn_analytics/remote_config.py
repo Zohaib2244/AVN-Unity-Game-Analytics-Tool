@@ -12,7 +12,9 @@ The pieces, all ClickHouse records (ch/schema/070_remote_config.sql):
 - `rc_audit`: every change, who made it (person, AI or the system) and why.
 
 Writers: the admin app for everything a person changes, under the game's lock, the visible row
-last (RECORDS.md). The ingest app only reads, and notes a build the first time it sees one.
+last (RECORDS.md). The ingest app notes a build the first time it sees one and batches bounded,
+hashed Remote Config delivery counters into ClickHouse every 30 seconds. This is the one
+additional ingest write path; delivery-stat failures never fail a config response.
 
 `serve` answers one request from a compiled snapshot; it is pure. Snapshots already carry room
 for audiences and experiments.
@@ -897,12 +899,17 @@ def serve(snapshot, request, player, members, enrolled, installed_days, now, bui
     from earlier enrolments; build_keys: {key: type} from the build's manifest, or None when
     unknown (then every key is sent)."""
     values = {}
+    sources = {}
     variables = snapshot["config"]["variables"]
     settings = snapshot["settings"]
     if settings.get("kill"):
-        return {"values": {}, "live": [], "experiments": [], "killed": True}
+        return {"values": {}, "live": [], "experiments": [], "killed": True, "sources": {}}
+    held_out = bucket(settings.get("holdout_salt", ""), player) < (
+        float(settings.get("holdout_percent") or 0) * BUCKETS / 100
+    )
     for key, spec in variables.items():
         values[key] = spec["default"]
+        sources[key] = "holdout" if held_out else "default"
     done = set()
     for override in snapshot["config"]["overrides"]:
         key = override["key"]
@@ -915,11 +922,9 @@ def serve(snapshot, request, player, members, enrolled, installed_days, now, bui
         ):
             continue
         values[key] = override["value"]
+        sources[key] = f"override:{override.get('id') or key}"
         done.add(key)
     assigned = []
-    held_out = bucket(settings.get("holdout_salt", ""), player) < (
-        float(settings.get("holdout_percent") or 0) * BUCKETS / 100
-    )
     protected = (
         PROTECTED in members
         or any(
@@ -948,21 +953,25 @@ def serve(snapshot, request, player, members, enrolled, installed_days, now, bui
         for key, value in variant["values"].items():
             if key in variables:
                 values[key] = value
+                sources[key] = f"test:{experiment['id']}:{variant['id']}"
         assigned.append(
             {"id": experiment["id"], "variant": variant["id"], "keys": experiment["keys"]}
         )
     if build_keys is not None:
         values = {key: value for key, value in values.items() if key in build_keys}
+        sources = {key: value for key, value in sources.items() if key in build_keys}
         values = {
             key: value
             for key, value in values.items()
             if not build_keys.get(key) or build_keys[key] == variables[key]["type"]
         }
+        sources = {key: value for key, value in sources.items() if key in values}
     return {
         "values": values,
         "live": sorted(key for key in values if variables[key].get("live")),
         "experiments": assigned,
         "killed": False,
+        "sources": sources,
     }
 
 
@@ -1103,7 +1112,7 @@ def answer(storage, cache, game_id, request, country=None):
     build_keys = register_build(storage, game_id, request)
     snapshot = cache.get(storage, str(game_id))
     if snapshot is None:
-        return empty_answer()
+        return {**empty_answer(), "_sources": {}, "_outcome": "no_config"}
     from . import audiences, experiments
 
     members, enrolled = set(), {}
@@ -1129,6 +1138,8 @@ def answer(storage, cache, game_id, request, country=None):
         "live": served["live"],
         "experiments": served["experiments"],
         "refresh_seconds": int(snapshot["settings"].get("refresh_seconds") or 900),
+        "_sources": served["sources"],
+        "_outcome": "kill-switch" if served["killed"] else "served",
     }
 
 

@@ -12,7 +12,15 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import audiences, experiment_ai, experiments, features, remote_config, usage
+from . import (
+    audiences,
+    experiment_ai,
+    experiments,
+    features,
+    remote_config,
+    remote_config_stats,
+    usage,
+)
 from .experiment_models import (
     AudienceIn,
     AudiencePreview,
@@ -131,6 +139,11 @@ def add_routes(api, storage, accounts, Current, Manager):  # noqa: N803 - FastAP
     def config_health(game_id: UUID, principal: Current, days: int = Query(7, ge=1, le=30)):
         usage.mark("raw")
         return remote_config.health(storage, str(game_id), days)
+
+    @router.get(config + "/stats")
+    def config_stats(game_id: UUID, principal: Current, days: int = Query(7, ge=1, le=90)):
+        usage.mark("raw")
+        return remote_config_stats.read(storage, str(game_id), days)
 
     @router.post(config + "/requests", status_code=201)
     def config_request(game_id: UUID, body: VariableRequestIn, principal: Current):

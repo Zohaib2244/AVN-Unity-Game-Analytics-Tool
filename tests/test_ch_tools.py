@@ -367,6 +367,7 @@ def test_tools_use_clickhouse(ch_games, monkeypatch):
         {
             "get_config": {},
             "get_config_health": {},
+            "get_config_stats": {},
             "list_audiences": {},
             "preview_audience": {"rules": {}},
             "list_experiments": {},

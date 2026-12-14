@@ -98,6 +98,7 @@ def call(admin, key, tool, **arguments):
 def test_the_tool_list_only_reads():
     names = {tool["name"] for tool in TOOLS}
     assert set(READ_ONLY_TOOLS) <= names
+    assert "get_config_stats" in READ_ONLY_TOOLS
     for name in READ_ONLY_TOOLS:
         assert not name.startswith(WRITING_WORDS), name
 
