@@ -3,8 +3,9 @@
 // copy link, theme switch, shortcuts (Ctrl /), offline banner, request activity.
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode } from 'react';
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
+import { motion, useReducedMotion } from 'motion/react';
 import { IngestMeter } from './IngestMeter';
-import { AccountMenu, AppShell, BellButton, CommandPalette, IconButton, MoreSheet, Page, Popover, SearchButton, ShortcutsDialog, Sidebar, SidebarNav, SingleSelect, TabBar, TopBar, Workspace, type CommandItem, type IconName, type NavGroup } from '@avn/ui';
+import { AccountMenu, AppShell, BellButton, CommandPalette, IconButton, MoreSheet, Popover, SearchButton, ShortcutsDialog, Sidebar, SidebarNav, SingleSelect, TabBar, TopBar, Workspace, type CommandItem, type IconName, type NavGroup } from '@avn/ui';
 import { freshness, refreshAll, requestActivity } from '@/api';
 import { GAME_SECTIONS, PLATFORM_ORDER, ROLE_LABELS, gameGroups, gamePath, iconURL, initials, sameGame, withIcon, type Section } from '@/lib/games';
 import { platformLabel, relativeTime } from '@/lib/format';
@@ -29,8 +30,8 @@ const navItems = (from: Section, to?: Section) => {
 };
 const NAV_GROUPS: NavGroup[] = [
   { label: 'Analyze', items: navItems('overview', 'live') },
+  { label: 'Tune', collapsible: true, items: navItems('config', 'settings') },
   { label: 'Data', items: navItems('live', 'config') },
-  { label: 'Tune', collapsible: true, defaultClosed: true, items: navItems('config', 'settings') },
   { label: 'Manage', collapsible: true, defaultClosed: true, items: navItems('settings') },
 ];
 const PHONE_TABS = ['overview', 'levels', 'players', 'sessions'];
@@ -73,6 +74,7 @@ function accountMenuKey(event: KeyboardEvent): void {
 }
 
 export function Shell({ children }: { children: ReactNode }): ReactElement {
+  const still = useReducedMotion();
   const { me, overview, workspace, chooseWorkspace, role, canManageGames, variantsOf } = useSession();
   const { game, section } = useCurrentGame();
   const navigate = useNavigate();
@@ -267,9 +269,11 @@ export function Shell({ children }: { children: ReactNode }): ReactElement {
               <button type="button" className="icon-btn theme-topbar" title="Switch light/dark theme" aria-label="Switch light/dark theme" onClick={toggleTheme}><Ico name={theme === 'light' ? 'moon' : 'sun'} size={16} /></button>
               {nutbot.usable ? <button type="button" className="btn sm nb-launcher" aria-hidden={nutbot.open || undefined} tabIndex={nutbot.open ? -1 : undefined} aria-label={nutbot.waiting ? 'NutBot, answer ready' : 'NutBot'} onClick={nutbot.toggle}><Ico name="sparkle" size={14} /> <span className="nb-launcher-label">NutBot</span>{nutbot.waiting ? <span className="nb-waiting" aria-hidden="true" /> : null}</button> : null}
             </>} />
-          <Page pageKey={pathname}>
+          {/* The new page fades in; nothing fades out first. Keeping the old one for an exit drew the new
+              page, faded it away and drew it again, which looked like a blink. */}
+          <motion.main key={pathname} className="content" initial={still ? false : { opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, ease: [0.2, 0.8, 0.2, 1] }}>
             <div id="main">{children}</div>
-          </Page>
+          </motion.main>
         </Workspace>
         <WorkspaceSheet page={panel} onClose={closePanel} />
         <MoreSheet open={sheet} onClose={() => setSheet(false)} sections={sheetSections} onSelect={(id) => (game && labels[id] ? onNav(id) : onAccount(id))} />

@@ -215,6 +215,10 @@ def config_entries(storage, game_id):
         [str(game_id), MAX_ENTRIES + 1],
     )
     found.reverse()
+    # A published version keeps only a test's id; the history names it.
+    names = {
+        row["id"]: row["name"] for row in storage.records.rows("experiments", game_id=str(game_id))
+    }
     entries, before = [], None
     for row in found:
         snapshot = json.loads(row["snapshot"])
@@ -232,6 +236,9 @@ def config_entries(storage, game_id):
                 changes.append({"what": "test weights changed", "key": test_id})
         for test_id in previous_tests.keys() - current_tests.keys():
             changes.append({"what": "test ended", "key": test_id})
+        for change in changes:
+            if change["what"].startswith("test "):
+                change["name"] = names.get(change["key"])
         paused = bool(snapshot["settings"].get("kill"))
         was_paused = bool((before or {}).get("settings", {}).get("kill"))
         # A new version that only changed how often games ask is not part of the history.

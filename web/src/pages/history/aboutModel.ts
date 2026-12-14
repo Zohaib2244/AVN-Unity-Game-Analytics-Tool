@@ -7,7 +7,7 @@ type CurrentBuild = {
   app_version: string; build: string; first_seen: string; sdk_version: string | null; plugin_version: string | null;
 };
 type ConfigValue = {
-  key: string; type: VarType; default: unknown; overrides: number; live: boolean; description: string;
+  key: string; type: VarType; default: unknown; allowed?: unknown[] | null; overrides: number; live: boolean; description: string;
 };
 export type AboutConfig = { on: false } | {
   on: true; version: number | null; published_at: string | null; actor: string | null; paused: boolean; values: ConfigValue[];

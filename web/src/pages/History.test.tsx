@@ -26,7 +26,7 @@ const about: AboutData = {
 const timeline: History = {
   entries: [
     { type: 'build', at, app_version: '1.4', build: '42', players: 2, notes: null, changes: [], built_at: null, events_added: [eventName] },
-    { type: 'build', at, app_version: '1.2', build: '38', players: 8, notes: null, changes: [], built_at: null },
+    { type: 'build', at: '2026-11-01T15:00:00Z', app_version: '1.2', build: '38', players: 8, notes: 'First test build', changes: [], built_at: null },
     { type: 'dictionary', at, actor: 'Team', action: 'edited', names: ['LEVEL_ANALYSIS'], more: 2 },
   ],
   more: 0, small_builds_left_out: 0,
@@ -50,9 +50,9 @@ function open(url: string) {
   return { fetchMock, history, user: userEvent.setup() };
 }
 
-it('switches tabs by keyboard, changes the URL, and restores Timeline on Back', async () => {
+it('switches tabs by keyboard, changes the URL, and restores Versions on Back', async () => {
   const { fetchMock, user, history } = open(`${path}?other=kept`);
-  const timelineTab = await screen.findByRole('tab', { name: 'Timeline', selected: true });
+  const timelineTab = await screen.findByRole('tab', { name: 'Versions', selected: true });
   await screen.findByText('New events');
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(fetchMock.mock.calls[0]?.[0]).toBe('/v1/games/demo/history');
@@ -64,16 +64,25 @@ it('switches tabs by keyboard, changes the URL, and restores Timeline on Back', 
   expect(new URLSearchParams(history.location.search)).toEqual(new URLSearchParams('other=kept&tab=about'));
   expect(fetchMock.mock.calls[1]?.[0]).toBe('/v1/games/demo/about');
   history.back();
-  expect(await screen.findByRole('tab', { name: 'Timeline', selected: true })).toBeVisible();
+  expect(await screen.findByRole('tab', { name: 'Versions', selected: true })).toBeVisible();
   expect(history.location.search).toBe('?other=kept');
 });
 
-it('opens a linked event from the Events filter and shows its parameters', async () => {
+it('shows one version at a time, with what happened while it was out', async () => {
+  const { history, user } = open(path);
+  expect(await screen.findByRole('heading', { name: 'Version 1.4 (42)' })).toBeInTheDocument();
+  expect(screen.getByText('Dictionary edited')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: /^1\.2 \(38\)/ }));
+  expect(await screen.findByRole('heading', { name: 'Version 1.2 (38)' })).toBeInTheDocument();
+  expect(screen.getByText('First test build')).toBeInTheDocument();
+  expect(screen.queryByText('Dictionary edited')).not.toBeInTheDocument();
+  expect(new URLSearchParams(history.location.search).get('v')).toBe('1.2+38');
+});
+
+it('opens a linked event from a version and shows its parameters', async () => {
   const { history, user } = open(path);
   await screen.findByText('New events');
-  await user.click(screen.getByRole('radio', { name: 'Events' }));
-  expect(screen.queryByText('1.2 (38)')).not.toBeInTheDocument();
-  expect(screen.getByText('Dictionary edited')).toBeVisible();
+  expect(screen.getByText('Dictionary edited')).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'LEVEL_ANALYSIS' })).toHaveAttribute('href', '/games/demo/dictionary?event=LEVEL_ANALYSIS');
   await user.click(screen.getByRole('link', { name: eventName }));
   expect(new URLSearchParams(history.location.search).get('event')).toBe(eventName);
@@ -84,13 +93,13 @@ it('opens a linked event from the Events filter and shows its parameters', async
   expect(screen.getByRole('link', { name: 'Event dictionary' })).toHaveAttribute('href', '/games/demo/dictionary?event=DAILY_REWARD');
 });
 
-it('starts on About from its URL and clears the tab parameter when returning to Timeline', async () => {
+it('starts on About from its URL and clears the tab parameter when returning to Versions', async () => {
   const { fetchMock, history, user } = open(`${path}?tab=about`);
   expect(await screen.findByRole('tab', { name: 'About', selected: true })).toBeVisible();
   await waitFor(() => expect(fetchMock.mock.calls[0]?.[0]).toBe('/v1/games/demo/about'));
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(screen.queryByText('Remote Config')).not.toBeInTheDocument();
-  await user.click(screen.getByRole('tab', { name: 'Timeline' }));
+  await user.click(screen.getByRole('tab', { name: 'Versions' }));
   expect(history.location.href).toBe(path);
   expect(await screen.findByRole('button', { name: 'Add note' })).toBeVisible();
 });

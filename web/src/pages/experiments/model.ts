@@ -1,6 +1,7 @@
 // Pure helpers for the Config, Audiences and Tests pages: metric names and figures, value parsing for
 // variables, the wording of config changes, targeting and audience rules, and grouping tests by what
 // they need next. No React here, so model.test.ts covers it.
+import { countryName } from '@/lib/format';
 import type { EventRule } from '@/lib/types';
 import type {
   AudienceRules, AuditRow, ConfigChange, Decision, EventCondition, Experiment, ExperimentDefinition, MetricName,
@@ -81,7 +82,9 @@ export const chanceText = (chance: number | null | undefined): string => (chance
 export const relativeText = (value: number | null | undefined, digits = 0): string => (value == null || !Number.isFinite(value) ? '—' : `${signed(value * 100, digits)}%`);
 
 /* ─── variable values ─── */
-export const TYPE_LABELS: Record<VarType, string> = { int: 'Whole number', float: 'Decimal', bool: 'True / false', string: 'Text', json: 'JSON' };
+export const TYPE_LABELS: Record<VarType, string> = { int: 'Int', float: 'Float', bool: 'Bool', string: 'String', json: 'JSON' };
+/** What a variable is offered as: text with a fixed set of values is an Enum. */
+export const typeLabel = (variable: Pick<Variable, 'type' | 'allowed'>): string => (variable.type === 'string' && variable.allowed?.length ? 'Enum' : TYPE_LABELS[variable.type]);
 
 /** A stored value as one line of text. */
 export function valueText(value: unknown): string {
@@ -139,13 +142,6 @@ export function boundsText(variable: Pick<Variable, 'min' | 'max' | 'allowed'>):
 /** Comma, space or line separated words, trimmed, without repeats. */
 export const splitList = (text: string): string[] => [...new Set(text.split(/[\s,;]+/).map((item) => item.trim()).filter(Boolean))];
 
-/** Two-letter country codes from typed text, or the first one that isn't. */
-export function countriesFrom(text: string): { codes: string[]; error: string } {
-  const codes = splitList(text).map((item) => item.toUpperCase());
-  const bad = codes.find((code) => !/^[A-Z]{2}$/.test(code));
-  return { codes, error: bad ? `“${bad}” isn’t a two-letter country code.` : '' };
-}
-
 /** A min/max pair typed as text: null when both are blank. */
 export function rangeFrom(min: string, max: string): { range: NumberRange | null; error: string } {
   const read = (text: string) => (text.trim() === '' ? null : Number(text));
@@ -173,9 +169,18 @@ export function changeWords(change: ConfigChange): string {
     case 'override changed': return JSON.stringify(change.before) === JSON.stringify(change.after) ? `Override for ${key} changed` : `Override for ${key}: ${valueText(change.before)} → ${valueText(change.after)}`;
     case 'override removed': return `Override for ${key} removed`;
     case 'override order changed': return 'Overrides reordered';
+    case 'test started': case 'test paused': case 'test resumed': case 'test ended':
+      return `${change.name ? `Test “${change.name}”` : 'A test'} ${change.what.slice(5)}`;
+    case 'test weights changed': return `${change.name ? `Test “${change.name}”` : 'A test'}: player split changed`;
     default: return [change.what, key].filter(Boolean).join(' ');
   }
 }
+
+/** Countries by name, the first three and how many more. */
+const countryWords = (codes: string[]): string => {
+  const names = codes.slice(0, 3).map(countryName).join(', ');
+  return codes.length > 3 ? `${names} +${codes.length - 3}` : names;
+};
 
 const PLATFORM_WORDS: Record<string, string> = { android: 'Android', ios: 'iOS' };
 const platformWord = (value: string): string => PLATFORM_WORDS[value.toLowerCase()] ?? value;
@@ -192,7 +197,7 @@ export function targetingWords(targeting: Targeting, audienceName?: string | nul
   const parts = [
     targeting.audience_id ? audienceName || 'a removed audience' : '',
     targeting.platforms.map(platformWord).join(' and '),
-    targeting.countries.join(', '),
+    countryWords(targeting.countries),
     versionWords(targeting.min_version, targeting.max_version),
   ].filter(Boolean);
   return parts.length ? parts.join(' · ') : 'Everyone';
@@ -213,7 +218,7 @@ export function rulesSummary(rules: AudienceRules): string {
   const events = (rules.events ?? []).map((item) => `${item.missing ? 'never sent' : 'sent'} ${item.event}${item.param ? ` with ${item.param} = ${(item.values ?? []).join(' or ')}` : ''}`);
   const parts = [
     (rules.platforms ?? []).map(platformWord).join(' and '),
-    (rules.countries ?? []).join(', '),
+    countryWords(rules.countries ?? []),
     versionWords(rules.min_version, rules.max_version),
     (rules.device_tiers ?? []).length ? `${(rules.device_tiers ?? []).join('/')} devices` : '',
     rangeWords(rules.ram_mb, 'MB RAM'),

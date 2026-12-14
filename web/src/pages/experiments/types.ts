@@ -7,7 +7,7 @@ export type Variable = VariableSpec & { min: number | null; max: number | null; 
 
 export type Targeting = { audience_id: string | null; platforms: string[]; countries: string[]; min_version: string | null; max_version: string | null };
 export type Override = Targeting & { id: string; position: number; key: string; value: unknown; note: string; enabled: boolean; updated_at: string };
-export type ConfigChange = { what: string; key?: string; before?: unknown; after?: unknown; details?: string[] };
+export type ConfigChange = { what: string; key?: string; name?: string | null; before?: unknown; after?: unknown; details?: string[] };
 export type AiMode = 'off' | 'advise' | 'propose';
 export type ConfigSettings = {
   holdout_percent: number; kill: boolean; ai_mode: AiMode; agent_runs_per_day: number; refresh_seconds: number;

@@ -2,7 +2,7 @@
 // on a phone). The game page stays mounted underneath with its filters, scroll and open player; the
 // address carries `?panel=<id>`, so Back and Esc close it and the link opens it again.
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { Drawer } from '@avn/ui';
+import { Drawer } from '@/components/Drawer';
 import { PageBoundary } from '@/components/feedback';
 import { SheetPage } from '@/components/pageFrame';
 import type { WorkspacePage } from './workspacePages';

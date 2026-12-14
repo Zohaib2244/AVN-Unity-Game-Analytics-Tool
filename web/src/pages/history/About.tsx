@@ -8,7 +8,7 @@ import { Ico } from '@/components/icons';
 import { displayDate, number } from '@/lib/format';
 import { gamePath, gameURL } from '@/lib/games';
 import type { Game } from '@/lib/types';
-import { TYPE_LABELS, valueText } from '../experiments/model';
+import { typeLabel, valueText } from '../experiments/model';
 import { eventPlayerSearch, searchEvents, type AboutConfig, type AboutData, type AboutEvent } from './aboutModel';
 
 export function About({ game, eventName }: { game: Game; eventName?: string }): ReactElement {
@@ -65,7 +65,7 @@ function ConfigValues({ game, config }: { game: Game; config: Extract<AboutConfi
               <tr key={value.key}>
                 <th scope="row"><code><Name text={value.key} /></code>{value.description ? <div className="small muted">{value.description}</div> : null}</th>
                 <td data-label="Default"><code>{valueText(value.default)}</code></td>
-                <td data-label="Type"><span>{TYPE_LABELS[value.type]}</span></td>
+                <td data-label="Type"><span>{typeLabel({ type: value.type, allowed: value.allowed ?? null })}</span></td>
                 <td data-label="Applies"><span>{value.live ? 'Live' : 'At launch'}</span></td>
                 {hasOverrides ? <td className="num" data-label="Overrides"><span>{number(value.overrides)}</span></td> : null}
               </tr>

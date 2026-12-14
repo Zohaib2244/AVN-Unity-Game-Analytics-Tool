@@ -1,10 +1,12 @@
 // The changes lined up for the next build of a game: added by people here or by their agents,
 // and kept until someone marks them done or dropped.
 import { useEffect, useState, type ReactElement } from 'react';
-import { Button, Drawer, Tag } from '@avn/ui';
+import { Button, Tag } from '@avn/ui';
+import { Drawer } from '@/components/Drawer';
 import { errorMessage, useRead, write } from '@/api';
 import { Empty, QueryRegion, Skeleton, useNotify } from '@/components/feedback';
-import { Field, FormError } from '@/components/forms';
+import { FormError } from '@/components/forms';
+import { Section } from '@/components/panels';
 import { displayDate, number } from '@/lib/format';
 import { gameURL } from '@/lib/games';
 import type { Game } from '@/lib/types';
@@ -13,10 +15,9 @@ import { serverMessage } from '../experiments/model';
 export type NextItem = { id: string; title: string; why: string; status: 'open' | 'done' | 'dropped'; version: string; actor: string; created_at: string; updated_at: string };
 export type NextList = { open: NextItem[]; closed: NextItem[]; more_closed: number };
 
-export function NextBuild({ game }: { game: Game }): ReactElement {
+export function NextBuild({ game, adding, onClose }: { game: Game; adding: boolean; onClose: () => void }): ReactElement {
   const path = `${gameURL(game)}/next-build`;
   const query = useRead<NextList>(path);
-  const [adding, setAdding] = useState(false);
   const { toast, toastError } = useNotify();
   const set = async (item: NextItem, status: NextItem['status']): Promise<boolean> => {
     try {
@@ -29,9 +30,6 @@ export function NextBuild({ game }: { game: Game }): ReactElement {
   };
   return (
     <>
-      <div className="next-tools">
-        <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>Add change</Button>
-      </div>
       <QueryRegion query={query} path={path} skeleton={<Skeleton rows={4} columns={2} />}>{(data) => (
         <>
           {data.open.length ? (
@@ -62,7 +60,7 @@ export function NextBuild({ game }: { game: Game }): ReactElement {
           {data.more_closed ? <p className="help"><span className="mono">{number(data.more_closed)}</span> older finished left out.</p> : null}
         </>
       )}</QueryRegion>
-      <AddDrawer path={path} open={adding} onClose={() => setAdding(false)} />
+      <AddDrawer path={path} open={adding} onClose={onClose} />
     </>
   );
 }
@@ -102,12 +100,17 @@ function AddDrawer({ path, open, onClose }: { path: string; open: boolean; onClo
   };
   return (
     <Drawer open={open} onClose={() => { if (!busy) onClose(); }} title="Add change"
-      footer={<div className="xp-drawer-actions"><Button variant="primary" loading={busy} loadingLabel="Saving…" onClick={() => void save()}>Save change</Button></div>}>
-      <form className="xp-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-        <Field label="What to change" htmlFor="next-title"><input id="next-title" maxLength={160} value={name} placeholder="Make level 9 easier" onChange={(event) => setName(event.target.value)} /></Field>
-        <Field label="Why" htmlFor="next-why"><textarea id="next-why" maxLength={2000} value={why} onChange={(event) => setWhy(event.target.value)} /></Field>
+      footer={<div className="xp-drawer-foot">
         {error ? <FormError error={error} /> : null}
-        <button type="submit" hidden />
+        <div className="xp-drawer-actions"><Button variant="primary" loading={busy} loadingLabel="Saving…" onClick={() => void save()}>Save change</Button></div>
+      </div>}>
+      <form className="panel-form" onSubmit={(event) => event.preventDefault()}>
+        <Section title="What to change" need="required">
+          <input id="next-title" aria-label="What to change" maxLength={160} value={name} placeholder="Make level 9 easier" onChange={(event) => { setName(event.target.value); setError(''); }} />
+        </Section>
+        <Section title="Why" need="optional">
+          <textarea id="next-why" aria-label="Why" maxLength={2000} value={why} onChange={(event) => setWhy(event.target.value)} />
+        </Section>
       </form>
     </Drawer>
   );

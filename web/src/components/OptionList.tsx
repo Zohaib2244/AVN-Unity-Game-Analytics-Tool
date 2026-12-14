@@ -29,7 +29,8 @@ export function OptionList({ options, selected, onChange, out = false, single = 
   const [query, setQuery] = useState('');
   const showSearch = !!searchLabel && (focusSearch || options.length > rows);
   useEffect(() => { if (focusSearch) (search.current ?? first.current)?.focus({ preventScroll: true }); }, [focusSearch]);
-  const shown = useMemo(() => { const q = query.trim().toLowerCase(); return q ? options.filter((item) => item.label.toLowerCase().includes(q) || item.value.toLowerCase().includes(q)) : options; }, [options, query]);
+  const q = query.trim().toLowerCase();
+  const shown = useMemo(() => { return q ? options.filter((item) => item.label.toLowerCase().includes(q) || item.value.toLowerCase().includes(q)) : options; }, [options, q]);
   const groups = useMemo(() => {
     const result = new Map<string, OptionItem[]>();
     if (!groupBy || options.length <= 12) return result;
@@ -56,7 +57,14 @@ export function OptionList({ options, selected, onChange, out = false, single = 
   return (
     <div className="option-list-wrap" style={{ '--rows': Math.min(rows, Math.max(shown.length + groups.size, 1)) } as React.CSSProperties}>
       {showSearch ? (
-        <label className="option-search"><Ico name="search" size={14} /><input ref={search} type="search" value={query} placeholder={searchLabel} aria-label={searchLabel} onChange={(event) => setQuery(event.target.value)} /></label>
+        <label className="option-search"><Ico name="search" size={14} /><input ref={search} type="search" value={query} placeholder={searchLabel} aria-label={searchLabel} onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter') return;
+            // Never the surrounding form's submit; with one match left, Enter ticks it.
+            event.preventDefault();
+            const only = shown.length === 1 ? shown[0]! : null;
+            if (only && !only.disabled && q) toggle(only.value, single || !selected.includes(only.value));
+          }} /></label>
       ) : null}
       <div className="option-list" role="group">
         {groups.size ? [...groups].map(([label, items]) => (

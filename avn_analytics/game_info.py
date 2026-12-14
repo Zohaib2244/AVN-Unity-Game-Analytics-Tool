@@ -34,6 +34,7 @@ def _config(storage, game_id):
                 "key": key,
                 "type": spec["type"],
                 "default": spec["default"],
+                "allowed": spec.get("allowed"),
                 "overrides": overrides[key],
                 "live": bool(spec.get("live")),
                 "description": spec.get("description", ""),

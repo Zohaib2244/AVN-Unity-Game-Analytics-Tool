@@ -3,6 +3,7 @@
 // profile, the AI setting (admin) and the planner's runs.
 import type { UseQueryResult } from '@tanstack/react-query';
 import { useState, type ReactElement } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from '@tanstack/react-router';
 import { Button, Segmented, Tag } from '@avn/ui';
 import { errorMessage, useRead, write } from '@/api';
@@ -10,8 +11,12 @@ import { number, whenText } from '@/lib/format';
 import { gamePath, gameURL } from '@/lib/games';
 import { storeSet } from '@/lib/store';
 import type { Game } from '@/lib/types';
-import { ConfirmDialog, DialogShell, Empty, Skeleton, useNotify } from '@/components/feedback';
+import { ConfirmDialog, Empty, Skeleton, useNotify } from '@/components/feedback';
+import { CountryPicker } from '@/components/CountryPicker';
+import { Drawer } from '@/components/Drawer';
 import { Field, FormError } from '@/components/forms';
+import { Chips, Section } from '@/components/panels';
+import { Switch } from '../experimental/parts';
 import { Pick } from '@/components/Pick';
 import { GOAL_METRICS, METRICS, METRIC_NAMES, effectsText, figureText, formatMetric, metricGroup, metricLabel, relativeText, serverMessage, valueText } from '../experiments/model';
 import { Facts, LEAD_ONLY, Region, configPath, useConfig, useRoles } from '../experiments/parts';
@@ -78,7 +83,7 @@ export function InboxView({ game, inbox, tests, audiences }: { game: Game; inbox
 /* ─── Goals ─── */
 const isRate = (metric: MetricName): boolean => METRICS[metric].kind === 'rate';
 
-export function GoalsView({ game, audiences }: { game: Game; audiences: Audience[] }): ReactElement {
+export function GoalsView({ game, audiences, slot }: { game: Game; audiences: Audience[]; slot: HTMLElement | null }): ReactElement {
   const { lead } = useRoles();
   const path = `${gameURL(game)}/experiment-goals?progress=true`;
   const query = useRead<Goal[]>(path);
@@ -88,7 +93,7 @@ export function GoalsView({ game, audiences }: { game: Game; audiences: Audience
     <>
       <Region query={query} path={path} skeleton={<Skeleton rows={3} columns={5} />} note={false}>{(goals) => goals.length ? (
         <section className="panel">
-          <div className="panel-header xp-head-actions">{lead ? <Button icon="plus" onClick={() => setEditing(null)}>Add goal</Button> : <span className="muted small">{LEAD_ONLY.replace('does this', 'sets goals')}</span>}</div>
+          {lead ? (slot ? createPortal(<Button variant="primary" icon="plus" onClick={() => setEditing(null)}>Add goal</Button>, slot) : null) : <p className="xp-note">{LEAD_ONLY.replace('does this', 'sets goals')}</p>}
           <div className="table-wrap"><table className="xp-table xp-stack">
             <thead><tr><th>Goal</th><th>Measure</th><th className="num" title="From players who started 1 to 45 days ago">Now</th><th className="num">Target</th><th>Reached</th><th>By</th></tr></thead>
             <tbody>{goals.map((goal) => (
@@ -142,23 +147,31 @@ function GoalDialog({ game, goal, audiences, onClose }: { game: Game; goal: Goal
   };
   return (
     <>
-      <DialogShell open={open} onOpenChange={(next) => { if (!next && !busy) onClose(); }} title={goal ? 'Edit goal' : 'Add goal'}>
-        <form className="xp-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-          <Field label="Name" htmlFor="goal-name"><input id="goal-name" maxLength={120} value={name} onChange={(event) => setName(event.target.value)} /></Field>
-          <div className="xp-pair">
-            <Field label="Measure"><Pick<MetricName> label="Measure" field="metric" value={metric} searchLabel="Search measures" groupBy={metricGroup} options={GOAL_METRICS.map((item) => ({ value: item, label: metricLabel(item) }))} onChange={setMetric} /></Field>
-            <Field label={`Target${unit ? ` (${unit})` : ''}`} htmlFor="goal-target"><input id="goal-target" inputMode="decimal" value={target} onChange={(event) => setTarget(event.target.value)} /></Field>
-          </div>
-          <div className="xp-pair">
-            <Field label="For"><Pick label="For" field="audience" value={audience} searchLabel="Search audiences" options={[{ value: '', label: 'Every player' }, ...audiences.map((item) => ({ value: item.id, label: item.name }))]} onChange={setAudience} /></Field>
-            <Field label="By" htmlFor="goal-deadline"><input id="goal-deadline" type="date" value={deadline} onChange={(event) => setDeadline(event.target.value)} /></Field>
-          </div>
-          <Field label="Notes" htmlFor="goal-notes"><textarea id="goal-notes" maxLength={2000} value={notes} onChange={(event) => setNotes(event.target.value)} /></Field>
-          <label className="xp-check"><input type="checkbox" checked={active} onChange={(event) => setActive(event.target.checked)} /> The planner works toward it</label>
+      <Drawer open={open} onClose={() => { if (!busy) onClose(); }} title={goal ? 'Edit goal' : 'Add goal'}
+        footer={<div className="xp-drawer-foot">
           {error ? <FormError error={error} /> : null}
-          <div className="modal-actions">{goal ? <Button variant="danger-o" onClick={() => setDeleting(true)}>Delete</Button> : null}<Button onClick={onClose} disabled={busy}>Cancel</Button><Button type="submit" variant="primary" loading={busy} loadingLabel="Saving…">Save goal</Button></div>
+          <div className="xp-drawer-actions">{goal ? <Button variant="danger-o" onClick={() => setDeleting(true)}>Delete</Button> : <span />}<Button variant="primary" loading={busy} loadingLabel="Saving…" onClick={() => void save()}>Save goal</Button></div>
+        </div>}>
+        <form className="panel-form" onSubmit={(event) => event.preventDefault()}>
+          <Section title="The goal" need="required">
+            <Field label="Name" htmlFor="goal-name"><input id="goal-name" maxLength={120} value={name} onChange={(event) => setName(event.target.value)} /></Field>
+            <div className="xp-pair">
+              <Field label="Measure"><Pick<MetricName> label="Measure" field="metric" value={metric} searchLabel="Search measures" groupBy={metricGroup} options={GOAL_METRICS.map((item) => ({ value: item, label: metricLabel(item) }))} onChange={setMetric} /></Field>
+              <Field label={`Target${unit ? ` (${unit})` : ''}`} htmlFor="goal-target"><input id="goal-target" inputMode="decimal" value={target} onChange={(event) => setTarget(event.target.value)} /></Field>
+            </div>
+          </Section>
+          <Section title="Who and by when" need="optional">
+            <div className="xp-pair">
+              <Field label="For"><Pick label="For" field="audience" value={audience} searchLabel="Search audiences" options={[{ value: '', label: 'Every player' }, ...audiences.map((item) => ({ value: item.id, label: item.name }))]} onChange={setAudience} /></Field>
+              <Field label="By" htmlFor="goal-deadline"><input id="goal-deadline" type="date" value={deadline} onChange={(event) => setDeadline(event.target.value)} /></Field>
+            </div>
+          </Section>
+          <Section title="Notes" need="optional">
+            <textarea id="goal-notes" aria-label="Notes" maxLength={2000} value={notes} onChange={(event) => setNotes(event.target.value)} />
+          </Section>
+          <div className="switch-row"><span>The planner works toward it</span><Switch label="The planner works toward it" on={active} onChange={setActive} /></div>
         </form>
-      </DialogShell>
+      </Drawer>
       <ConfirmDialog open={deleting} onClose={() => setDeleting(false)} title={`Delete the goal ${goal?.name ?? ''}?`} label="Delete goal" danger message="The planner stops working toward it."
         onConfirm={async () => { await write(`${gameURL(game)}/experiment-goals/${goal!.id}`, { method: 'DELETE' }); toast('Goal deleted.'); onClose(); }} />
     </>
@@ -166,6 +179,7 @@ function GoalDialog({ game, goal, audiences, onClose }: { game: Game; goal: Goal
 }
 
 /* ─── Learnings and the what-if estimate ─── */
+const EVIDENCE = [{ value: 'weak', label: 'Weak' }, { value: 'medium', label: 'Medium' }, { value: 'strong', label: 'Strong' }];
 const SIMILAR = [{ value: '1', label: 'This game' }, { value: '0.3', label: 'Similar games' }, { value: '0', label: 'All games' }];
 const STATUS_LABELS: Record<Learning['status'], string> = { shipped: 'Shipped', rolled_back: 'Rolled back', inconclusive: 'Inconclusive', rejected: 'Rejected idea', observation: 'Observation' };
 
@@ -229,27 +243,37 @@ function LearningDialog({ game, open, variables, onClose }: { game: Game; open: 
     finally { setBusy(false); }
   };
   return (
-    <DialogShell open={open} onOpenChange={(next) => { if (!next && !busy) onClose(); }} title="Add learning">
-      <form className="xp-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-        <Field label="What was learned" htmlFor="learn-summary"><input id="learn-summary" maxLength={300} value={form.summary} onChange={(event) => set({ summary: event.target.value })} /></Field>
-        <div className="xp-pair">
-          <Field label="Variable"><Pick label="Variable" field="variable" value={form.variable} searchLabel="Search variables" options={[{ value: '', label: 'None' }, ...variables.map((key) => ({ value: key, label: key }))]} onChange={(variable) => set({ variable })} /></Field>
-          <Field label="Change" htmlFor="learn-change"><input id="learn-change" maxLength={200} placeholder="90 → 60 s" value={form.change} onChange={(event) => set({ change: event.target.value })} /></Field>
-        </div>
-        <div className="xp-pair">
-          <Field label="Measure"><Pick label="Measure" field="metric" value={form.metric} searchLabel="Search measures" groupBy={metricGroup} options={[{ value: '', label: 'None' }, ...METRIC_NAMES.map((item) => ({ value: item, label: metricLabel(item) }))]} onChange={(metric) => set({ metric: metric as MetricName | '' })} /></Field>
-          <Field label="Effect (%)" htmlFor="learn-effect"><input id="learn-effect" inputMode="decimal" disabled={!form.metric} value={form.effect} onChange={(event) => set({ effect: event.target.value })} /></Field>
-        </div>
-        <div className="xp-pair">
-          <Field label="Evidence"><Pick plain label="Evidence" field="evidence" value={form.evidence} options={[{ value: 'weak', label: 'Weak' }, { value: 'medium', label: 'Medium' }, { value: 'strong', label: 'Strong' }]} onChange={(evidence) => set({ evidence })} /></Field>
-          <Field label="Outcome"><Pick plain label="Outcome" field="status" value={form.status} options={Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label }))} onChange={(status) => set({ status })} /></Field>
-        </div>
-        <Field label="Who it was for" htmlFor="learn-audience"><input id="learn-audience" maxLength={200} value={form.audience} onChange={(event) => set({ audience: event.target.value })} /></Field>
-        <Field label="Notes" htmlFor="learn-notes"><textarea id="learn-notes" maxLength={2000} value={form.notes} onChange={(event) => set({ notes: event.target.value })} /></Field>
+    <Drawer open={open} onClose={() => { if (!busy) onClose(); }} title="Add learning"
+      footer={<div className="xp-drawer-foot">
         {error ? <FormError error={error} /> : null}
-        <div className="modal-actions"><Button onClick={onClose} disabled={busy}>Cancel</Button><Button type="submit" variant="primary" loading={busy} loadingLabel="Saving…">Add learning</Button></div>
+        <div className="xp-drawer-actions"><Button variant="primary" loading={busy} loadingLabel="Saving…" onClick={() => void save()}>Add learning</Button></div>
+      </div>}>
+      <form className="panel-form" onSubmit={(event) => event.preventDefault()}>
+        <Section title="What was learned" need="required">
+          <input id="learn-summary" aria-label="What was learned" maxLength={300} placeholder="Longer ad breaks kept more players" value={form.summary} onChange={(event) => set({ summary: event.target.value })} />
+        </Section>
+        <Section title="What changed" need="optional" fold summary={[form.variable, form.change, form.audience].filter(Boolean).join(', ')}>
+          <div className="xp-pair">
+            <Field label="Variable"><Pick label="Variable" field="variable" value={form.variable} searchLabel="Search variables" options={[{ value: '', label: 'None' }, ...variables.map((key) => ({ value: key, label: key }))]} onChange={(variable) => set({ variable })} /></Field>
+            <Field label="Change" htmlFor="learn-change"><input id="learn-change" maxLength={200} placeholder="90 → 60 s" value={form.change} onChange={(event) => set({ change: event.target.value })} /></Field>
+          </div>
+          <Field label="Who it was for" htmlFor="learn-audience"><input id="learn-audience" maxLength={200} value={form.audience} onChange={(event) => set({ audience: event.target.value })} /></Field>
+        </Section>
+        <Section title="Measured effect" need="optional" fold summary={form.metric ? `${metricLabel(form.metric)} ${form.effect}%` : ''}>
+          <div className="xp-pair">
+            <Field label="Measure"><Pick label="Measure" field="metric" value={form.metric} searchLabel="Search measures" groupBy={metricGroup} options={[{ value: '', label: 'None' }, ...METRIC_NAMES.map((item) => ({ value: item, label: metricLabel(item) }))]} onChange={(metric) => set({ metric: metric as MetricName | '' })} /></Field>
+            <Field label="Effect (%)" htmlFor="learn-effect"><input id="learn-effect" inputMode="decimal" disabled={!form.metric} value={form.effect} onChange={(event) => set({ effect: event.target.value })} /></Field>
+          </div>
+        </Section>
+        <Section title="How sure" need="optional">
+          <Field label="Evidence"><Chips single label="Evidence" options={EVIDENCE} selected={[form.evidence]} onChange={([evidence]) => { if (evidence) set({ evidence }); }} /></Field>
+          <Field label="Outcome"><Chips single label="Outcome" options={Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label }))} selected={[form.status]} onChange={([status]) => { if (status) set({ status }); }} /></Field>
+        </Section>
+        <Section title="Notes" need="optional">
+          <textarea id="learn-notes" aria-label="Notes" maxLength={2000} value={form.notes} onChange={(event) => set({ notes: event.target.value })} />
+        </Section>
       </form>
-    </DialogShell>
+    </Drawer>
   );
 }
 
@@ -319,23 +343,24 @@ export function SetupView({ game }: { game: Game }): ReactElement {
   const planner = useAskPlanner(runsPath);
   const [editing, setEditing] = useState(false);
   const mode: AiMode = config.data?.settings.ai_mode ?? 'off';
-  // A panel with nothing in it is not a panel: the empty ones become one quiet line.
   const noProfile = !!profile.data && !profile.data.profile;
   const noRuns = !!runs.data && !runs.data.runs.length;
   const why = runs.data ? plannerWhy(runs.data, mode) : '';
-  const quiet = [noProfile ? 'No game profile yet' : '', noRuns ? 'no planner runs yet' : ''].filter(Boolean).join(', ').replace(/^./, (letter) => letter.toUpperCase());
   return (
     <>
       <Region query={config} path={configPath(game)} skeleton={<Skeleton rows={2} columns={2} />} note={false}>{(data) => <AiSetting game={game} config={data} />}</Region>
-      {noProfile ? null : <ProfilePanel path={profilePath} query={profile} onEdit={lead ? () => setEditing(true) : undefined} />}
-      {noRuns ? null : <PlannerRunsPanel path={runsPath} query={runs} mode={mode} planner={planner} />}
-      {noProfile || noRuns ? (
-        <div className="xp-answer-row">
-          <p className="answer-line">{quiet}.{noRuns && why ? ` ${why}` : ''}{noProfile && !lead ? ' A team lead describes the game here.' : ''}</p>
-          {lead && noProfile ? <Button onClick={() => setEditing(true)}>Add game profile</Button> : null}
-          {lead && noRuns && !why ? <Button loading={planner.busy} loadingLabel="Asking…" onClick={() => void planner.ask()}>Ask the planner now</Button> : null}
-        </div>
-      ) : null}
+      {noProfile ? (
+        <section className="panel settings-section">
+          <div className="panel-header"><h2>Game profile</h2>{lead ? <Button onClick={() => setEditing(true)}>Add game profile</Button> : null}</div>
+          <p className="panel-body muted">{lead ? 'Not described yet.' : 'Not described yet. A team lead describes the game here.'}</p>
+        </section>
+      ) : <ProfilePanel path={profilePath} query={profile} onEdit={lead ? () => setEditing(true) : undefined} />}
+      {noRuns ? (
+        <section className="panel settings-section">
+          <div className="panel-header"><h2>Planner</h2>{lead && !why ? <Button loading={planner.busy} loadingLabel="Asking…" onClick={() => void planner.ask()}>Ask the planner now</Button> : null}</div>
+          <p className="panel-body muted">No planner runs yet.{why ? ` ${why}` : ''}</p>
+        </section>
+      ) : <PlannerRunsPanel path={runsPath} query={runs} mode={mode} planner={planner} />}
       <ProfileDialog game={game} open={editing} profile={profile.data?.profile ?? null} onClose={() => setEditing(false)} />
     </>
   );
@@ -414,38 +439,44 @@ const EMPTY_PROFILE: GameProfile = { genre: '', core_loop: '', session_style: ''
 function ProfileDialog({ game, open, profile, onClose }: { game: Game; open: boolean; profile: GameProfile | null; onClose: () => void }): ReactElement {
   const { toast } = useNotify();
   const [form, setForm] = useState<GameProfile>(profile ?? EMPTY_PROFILE);
-  const [countries, setCountries] = useState((profile?.countries ?? []).join(', '));
+  const [countries, setCountries] = useState(profile?.countries ?? []);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [wasOpen, setWasOpen] = useState(open);
-  if (open !== wasOpen) { setWasOpen(open); if (open) { setForm(profile ?? EMPTY_PROFILE); setCountries((profile?.countries ?? []).join(', ')); setError(''); } }
+  if (open !== wasOpen) { setWasOpen(open); if (open) { setForm(profile ?? EMPTY_PROFILE); setCountries(profile?.countries ?? []); setError(''); } }
   const set = (patch: Partial<GameProfile>) => setForm((current) => ({ ...current, ...patch }));
   const save = async () => {
-    const codes = countries.split(/[\s,]+/).filter(Boolean).map((item) => item.toUpperCase());
-    if (codes.some((code) => !/^[A-Z]{2}$/.test(code))) { setError('Countries are two-letter codes.'); return; }
     setBusy(true); setError('');
-    try { await write(`${gameURL(game)}/game-profile`, { method: 'PUT', body: JSON.stringify({ ...form, countries: codes }) }); toast('Game profile saved.'); onClose(); }
+    try { await write(`${gameURL(game)}/game-profile`, { method: 'PUT', body: JSON.stringify({ ...form, countries }) }); toast('Game profile saved.'); onClose(); }
     catch (caught) { setError(serverMessage(errorMessage(caught))); }
     finally { setBusy(false); }
   };
   return (
-    <DialogShell open={open} onOpenChange={(next) => { if (!next && !busy) onClose(); }} title="Game profile">
-      <form className="xp-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-        <div className="xp-pair">
-          <Field label="Genre" htmlFor="profile-genre"><input id="profile-genre" maxLength={80} placeholder="Casual puzzle" value={form.genre} onChange={(event) => set({ genre: event.target.value })} /></Field>
-          <Field label="Sessions" htmlFor="profile-sessions"><input id="profile-sessions" maxLength={80} placeholder="Short, several a day" value={form.session_style} onChange={(event) => set({ session_style: event.target.value })} /></Field>
-        </div>
-        <Field label="Core loop" htmlFor="profile-loop"><input id="profile-loop" maxLength={300} value={form.core_loop} onChange={(event) => set({ core_loop: event.target.value })} /></Field>
-        <div className="xp-pair">
-          <Field label="Earns from"><Pick<GameProfile['monetisation']> plain label="Earns from" field="monetisation" value={form.monetisation} options={Object.entries(MONETISATION).map(([value, label]) => ({ value: value as GameProfile['monetisation'], label: value ? label : 'Not set' }))} onChange={(monetisation) => set({ monetisation })} /></Field>
-          <Field label="Devices"><Pick<GameProfile['device_tier']> plain label="Devices" field="device_tier" value={form.device_tier} options={[{ value: '', label: 'Not set' }, ...Object.entries(DEVICES).map(([value, label]) => ({ value: value as GameProfile['device_tier'], label }))]} onChange={(device_tier) => set({ device_tier })} /></Field>
-        </div>
-        <Field label="Main countries" htmlFor="profile-countries"><input id="profile-countries" placeholder="US, BR, IN" value={countries} onChange={(event) => setCountries(event.target.value)} /></Field>
-        <Field label="Notes" htmlFor="profile-notes"><textarea id="profile-notes" maxLength={2000} value={form.notes} onChange={(event) => set({ notes: event.target.value })} /></Field>
+    <Drawer open={open} onClose={() => { if (!busy) onClose(); }} title="Game profile"
+      footer={<div className="xp-drawer-foot">
         {error ? <FormError error={error} /> : null}
-        <div className="modal-actions"><Button onClick={onClose} disabled={busy}>Cancel</Button><Button type="submit" variant="primary" loading={busy} loadingLabel="Saving…">Save profile</Button></div>
+        <div className="xp-drawer-actions"><Button variant="primary" loading={busy} loadingLabel="Saving…" onClick={() => void save()}>Save profile</Button></div>
+      </div>}>
+      <form className="panel-form" onSubmit={(event) => event.preventDefault()}>
+        <Section title="The game" need="optional">
+          <div className="xp-pair">
+            <Field label="Genre" htmlFor="profile-genre"><input id="profile-genre" maxLength={80} placeholder="Casual puzzle" value={form.genre} onChange={(event) => set({ genre: event.target.value })} /></Field>
+            <Field label="Sessions" htmlFor="profile-sessions"><input id="profile-sessions" maxLength={80} placeholder="Short, several a day" value={form.session_style} onChange={(event) => set({ session_style: event.target.value })} /></Field>
+          </div>
+          <Field label="Core loop" htmlFor="profile-loop"><input id="profile-loop" maxLength={300} value={form.core_loop} onChange={(event) => set({ core_loop: event.target.value })} /></Field>
+        </Section>
+        <Section title="Players and money" need="optional">
+          <div className="xp-pair">
+            <Field label="Earns from"><Pick<GameProfile['monetisation']> plain label="Earns from" field="monetisation" value={form.monetisation} options={Object.entries(MONETISATION).map(([value, label]) => ({ value: value as GameProfile['monetisation'], label: value ? label : 'Not set' }))} onChange={(monetisation) => set({ monetisation })} /></Field>
+            <Field label="Devices"><Pick<GameProfile['device_tier']> plain label="Devices" field="device_tier" value={form.device_tier} options={[{ value: '', label: 'Not set' }, ...Object.entries(DEVICES).map(([value, label]) => ({ value: value as GameProfile['device_tier'], label }))]} onChange={(device_tier) => set({ device_tier })} /></Field>
+          </div>
+          <Field label="Main countries"><CountryPicker game={game} label="Main countries" value={countries} onChange={setCountries} /></Field>
+        </Section>
+        <Section title="Notes" need="optional">
+          <textarea id="profile-notes" aria-label="Notes" maxLength={2000} value={form.notes} onChange={(event) => set({ notes: event.target.value })} />
+        </Section>
       </form>
-    </DialogShell>
+    </Drawer>
   );
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  METRIC_NAMES, actionWords, auditDetail, auditTarget, boundsError, boundsText, changeWords, countriesFrom, daysRunning, decisionWords, differenceText, effectsText,
+  METRIC_NAMES, actionWords, auditDetail, auditTarget, boundsError, boundsText, changeWords, daysRunning, decisionWords, differenceText, effectsText,
   formatMetric, fromEventConditions, groupTests, metricGroup, parseValue, rangeFrom, rangeText, rulesSummary, serverMessage, targetingWords,
   testSummary, toEventConditions, valueText, whoWords, figureText,
 } from './model';
@@ -45,9 +45,7 @@ describe('variable values', () => {
     expect(valueText({ a: 1 })).toBe('{"a":1}');
     expect(valueText(false)).toBe('false');
   });
-  it('reads countries and ranges', () => {
-    expect(countriesFrom('us, gb  de')).toEqual({ codes: ['US', 'GB', 'DE'], error: '' });
-    expect(countriesFrom('USA').error).toMatch(/two-letter/);
+  it('reads ranges', () => {
     expect(rangeFrom('', '')).toEqual({ range: null, error: '' });
     expect(rangeFrom('5', '')).toEqual({ range: { min: 5 }, error: '' });
     expect(rangeFrom('9', '2').error).toMatch(/above/);
@@ -69,7 +67,8 @@ describe('config wording', () => {
   it('says who an override is for', () => {
     const none = { audience_id: null, platforms: [], countries: [], min_version: null, max_version: null };
     expect(targetingWords(none)).toBe('Everyone');
-    expect(targetingWords({ ...none, audience_id: 'a1', platforms: ['android'], countries: ['US', 'GB'], min_version: '1.2' }, 'Low-end')).toBe('Low-end · Android · US, GB · version 1.2 and later');
+    expect(targetingWords({ ...none, audience_id: 'a1', platforms: ['android'], countries: ['US', 'GB'], min_version: '1.2' }, 'Low-end')).toBe('Low-end · Android · United States, United Kingdom · version 1.2 and later');
+    expect(targetingWords({ ...none, countries: ['IN', 'BR', 'ID', 'PH', 'VN'] })).toBe('India, Brazil, Indonesia +2');
   });
   it('lists the changes of a publish in the change log', () => {
     expect(auditDetail({ action: 'publish', after: [{ what: 'variable removed', key: 'x' }] })).toBe('x removed');

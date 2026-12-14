@@ -29,7 +29,14 @@ export function AnchoredPicker({ anchor, open, onClose, width, className, childr
   }, [anchor, open, onClose]);
 
   return (
-    <div ref={host} className="anchored-picker" style={{ '--picker-anchor-height': `${height}px` } as CSSProperties}>
+    // Keys pressed in an open list are the list's: Enter must not save the form around it, and Escape closes
+    // only the list (`data-menu-open` is how a pop-up knows to stay).
+    <div ref={host} className="anchored-picker" data-menu-open={open || undefined} style={{ '--picker-anchor-height': `${height}px` } as CSSProperties}
+      onKeyDown={(event) => {
+        if (!open) return;
+        if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault();
+        if (event.key === 'Escape') { event.stopPropagation(); onClose(); anchor.current?.focus({ preventScroll: true }); }
+      }}>
       <Popover anchor={anchor} open={open} onClose={onClose} position="fixed" width={width} className={`bounded-picker ${className ?? ''}${above ? ' above' : ''}`}>
         {children}
       </Popover>

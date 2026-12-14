@@ -1,4 +1,4 @@
-// The History page's words and grouping: what each timeline entry is called, and one heading per day.
+// The History page's words and grouping: what each entry is called, and which version it happened in.
 import { plural } from '@/lib/format';
 import { changeWords } from '../experiments/model';
 import type { ConfigChange } from '../experiments/types';
@@ -28,12 +28,32 @@ export function buildEventChanges(entry: BuildEntry): Array<{ label: string; nam
   ].filter(({ names }) => names.length > 0);
 }
 
-export type Shown = 'all' | 'build' | 'config' | 'event' | 'note';
-export const shown = (entries: Entry[], filter: Shown): Entry[] =>
-  filter === 'all' ? entries : entries.filter((entry) => {
-    if (filter === 'event') return entry.type === 'dictionary' || (entry.type === 'build' && buildEventChanges(entry).length > 0);
-    return entry.type === filter || (filter === 'config' && entry.type === 'feature');
-  });
+/** One version of the game and what happened while it was the newest one. */
+export type Release = { key: string; build: BuildEntry; until: string | null; findings: NoteEntry[]; others: Entry[] };
+
+export const releaseKey = (build: BuildEntry): string => (build.build ? `${build.app_version}+${build.build}` : build.app_version);
+export const releaseName = (build: BuildEntry): string => `${build.app_version}${build.build ? ` (${build.build})` : ''}`;
+
+/** The entries grouped by version, newest version first. `before` is what happened ahead of the oldest. */
+export function releases(entries: Entry[]): { releases: Release[]; before: Entry[] } {
+  const time = (entry: Entry) => new Date(entry.at).getTime();
+  const builds = entries.filter((entry): entry is BuildEntry => entry.type === 'build').sort((a, b) => time(b) - time(a));
+  const found: Release[] = builds.map((build, index) => ({ key: releaseKey(build), build, until: index ? builds[index - 1]!.at : null, findings: [], others: [] }));
+  const before: Entry[] = [];
+  for (const entry of entries) {
+    if (entry.type === 'build') continue;
+    const release = found.find((item) => time(item.build) <= time(entry));
+    if (!release) before.push(entry);
+    else if (entry.type === 'note' && (entry.kind === 'finding' || entry.kind === 'decision')) release.findings.push(entry);
+    else release.others.push(entry);
+  }
+  return { releases: found, before };
+}
+
+/** The key of the version that was the newest one at a moment; null before the first. */
+export const releaseAt = (found: Release[], at: string): string | null => found.find((item) => new Date(item.build.at).getTime() <= new Date(at).getTime())?.key ?? null;
+
+export const shortDay = (at: string): string => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
 export function title(entry: Entry): string {
   if (entry.type === 'build') return `Version ${entry.app_version}${entry.build ? ` (${entry.build})` : ''}`;
@@ -52,7 +72,8 @@ export function byLine(entry: Entry): string {
 /** The longer lines under a title. */
 export function lines(entry: Entry): string[] {
   if (entry.type === 'build') return entry.changes;
-  if (entry.type === 'config') return entry.changes.map(changeWords);
+  // A test's own publish note already says it started or ended: it is not said a second time.
+  if (entry.type === 'config') return entry.changes.filter((change) => !(change.what.startsWith('test ') && change.name && entry.note.includes(change.name))).map(changeWords);
   return [];
 }
 
@@ -61,17 +82,6 @@ export function text(entry: Entry): string {
   if (entry.type === 'config') return entry.note;
   if (entry.type === 'note') return entry.details;
   return '';
-}
-
-export function byDay(entries: Entry[]): Array<{ day: string; entries: Entry[] }> {
-  const days: Array<{ day: string; entries: Entry[] }> = [];
-  for (const entry of entries) {
-    const day = new Date(entry.at).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
-    const last = days[days.length - 1];
-    if (last?.day === day) last.entries.push(entry);
-    else days.push({ day, entries: [entry] });
-  }
-  return days;
 }
 
 /** The moment a note is filed under: now for today, else midday of the chosen day. */

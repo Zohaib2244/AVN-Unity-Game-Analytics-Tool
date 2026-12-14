@@ -2,6 +2,7 @@
 // as tabs: variables, overrides (first match wins), variable requests, version history with the change log,
 // delivery health, and the protection and kill-switch settings. Members edit the draft; a lead publishes.
 import { useState, type ReactElement } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from '@tanstack/react-router';
 import { Button, Segmented, Tag } from '@avn/ui';
 import { errorMessage, useRead, write } from '@/api';
@@ -9,9 +10,12 @@ import { useSession } from '@/app/session';
 import { displayDate, number, whenText } from '@/lib/format';
 import type { Game } from '@/lib/types';
 import { ConfirmDelete, ConfirmDialog, DialogShell, Empty, Heading, Skeleton, useNotify } from '@/components/feedback';
+import { CountryPicker } from '@/components/CountryPicker';
 import { Field, FormError } from '@/components/forms';
+import { Swap } from '@/components/panels';
 import { Share } from '@/components/Share';
-import { actionWords, auditDetail, auditTarget, boundsText, changeWords, serverMessage, targetingWords, TYPE_LABELS, valueText } from './experiments/model';
+import { actionWords, auditDetail, auditTarget, boundsText, changeWords, serverMessage, targetingWords, typeLabel, valueText } from './experiments/model';
+import { Switch } from './experimental/parts';
 import { Facts, LEAD_ONLY, Region, RemoteConfigGate, Tabs, configPath, useAudiences, useConfig, useRoles, useTab } from './experiments/parts';
 import type { Audience, AuditRow, ConfigHealth, ConfigOverview, ConfigSettings, ConfigVersion, Override, Variable, VariableRequest } from './experiments/types';
 import { OverrideDrawer, VariableDrawer } from './config/editors';
@@ -29,9 +33,11 @@ function ConfigBody({ game }: { game: Game }): ReactElement {
   const query = useConfig(game);
   const audiences = useAudiences(game).data?.audiences ?? NO_AUDIENCES;
   const [tab, setTab] = useTab<Tab>(game, 'config', TABS, 'variables');
+  // Where the open tab puts its Add button: beside the page title, as on Audiences and Tests.
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
   return (
     <>
-      <Heading title="Config" />
+      <Heading title="Config" actions={<span ref={setSlot} className="heading-slot" />} />
       <Region query={query} path={configPath(game)} skeleton={<Skeleton rows={6} columns={5} />}>{(data) => {
         const pending = data.requests.filter((item) => item.status === 'requested').length;
         return (
@@ -46,12 +52,14 @@ function ConfigBody({ game }: { game: Game }): ReactElement {
               { key: 'settings', title: 'Settings' },
             ]} />
             <div role="tabpanel" aria-labelledby={`tab-Config-${tab}`} className="xp-tabpanel">
-              {tab === 'variables' ? <Variables game={game} data={data} /> : null}
-              {tab === 'overrides' ? <Overrides game={game} data={data} audiences={audiences} goTo={setTab} /> : null}
-              {tab === 'requests' ? <Requests game={game} requests={data.requests} /> : null}
-              {tab === 'history' ? <History game={game} current={data.published_version} /> : null}
-              {tab === 'delivery' ? <Delivery game={game} /> : null}
-              {tab === 'settings' ? <><TestLimits game={game} settings={data.settings} /><Settings game={game} settings={data.settings} /></> : null}
+              <Swap id={tab} className="xp-tabpanel">
+                {tab === 'variables' ? <Variables game={game} data={data} slot={slot} /> : null}
+                {tab === 'overrides' ? <Overrides game={game} data={data} audiences={audiences} goTo={setTab} slot={slot} /> : null}
+                {tab === 'requests' ? <Requests game={game} requests={data.requests} slot={slot} /> : null}
+                {tab === 'history' ? <History game={game} current={data.published_version} /> : null}
+                {tab === 'delivery' ? <Delivery game={game} /> : null}
+                {tab === 'settings' ? <><TestLimits game={game} settings={data.settings} /><Settings game={game} settings={data.settings} /></> : null}
+              </Swap>
             </div>
           </>
         );
@@ -124,7 +132,10 @@ function PublishDialog({ game, open, data, onClose }: { game: Game; open: boolea
 }
 
 /* ─── Variables ─── */
-function Variables({ game, data }: { game: Game; data: ConfigOverview }): ReactElement {
+type Slot = HTMLElement | null;
+const inSlot = (slot: Slot, node: ReactElement) => (slot ? createPortal(node, slot) : null);
+
+function Variables({ game, data, slot }: { game: Game; data: ConfigOverview; slot: Slot }): ReactElement {
   const { lead } = useRoles();
   const [editing, setEditing] = useState<Variable | null | undefined>(undefined);
   const builds = data.builds;
@@ -134,7 +145,7 @@ function Variables({ game, data }: { game: Game; data: ConfigOverview }): ReactE
     <>
       {data.variables.length ? (
         <section className="panel">
-          <div className="panel-header xp-head-actions"><Button icon="plus" onClick={() => setEditing(null)}>Add variable</Button></div>
+          {inSlot(slot, <Button variant="primary" icon="plus" onClick={() => setEditing(null)}>Add variable</Button>)}
         <div className="table-wrap"><table className="xp-table xp-stack">
           <thead><tr><th>Key</th><th>Default</th><th>Type</th><th>Bounds</th><th>Applies</th>{builds.length ? <th className="num" title="Builds whose manifest lists this key">Builds</th> : null}</tr></thead>
           <tbody>{data.variables.map((variable) => {
@@ -143,7 +154,7 @@ function Variables({ game, data }: { game: Game; data: ConfigOverview }): ReactE
               <tr key={variable.key}>
                 <td><button type="button" className="link-button xp-key" title={variable.description || undefined} onClick={() => setEditing(variable)}>{variable.key}</button></td>
                 <td className="xp-value" data-label="Default" title={valueText(variable.default)}>{valueText(variable.default)}</td>
-                <td data-label="Type">{TYPE_LABELS[variable.type]}</td>
+                <td data-label="Type">{typeLabel(variable)}</td>
                 <td data-label="Bounds">{boundsText(variable)}</td>
                 <td data-label="Applies">{variable.live ? 'Live' : 'At launch'}</td>
                 {builds.length ? <td className="num" data-label="Builds" title={found.map(buildName).join(', ') || 'No build reads it yet'}>{number(found.length)} of {number(builds.length)}</td> : null}
@@ -160,7 +171,7 @@ function Variables({ game, data }: { game: Game; data: ConfigOverview }): ReactE
 }
 
 /* ─── Overrides: ordered, the first that matches a player wins ─── */
-function Overrides({ game, data, audiences, goTo }: { game: Game; data: ConfigOverview; audiences: Audience[]; goTo: (tab: Tab) => void }): ReactElement {
+function Overrides({ game, data, audiences, goTo, slot }: { game: Game; data: ConfigOverview; audiences: Audience[]; goTo: (tab: Tab) => void; slot: Slot }): ReactElement {
   const { toast, toastError } = useNotify();
   const [editing, setEditing] = useState<Override | null | undefined>(undefined);
   const [moving, setMoving] = useState(false);
@@ -178,7 +189,7 @@ function Overrides({ game, data, audiences, goTo }: { game: Game; data: ConfigOv
     <>
       {data.overrides.length ? (
         <section className="panel">
-          <div className="panel-header xp-head-actions"><Button icon="plus" onClick={() => setEditing(null)}>Add override</Button></div>
+          {inSlot(slot, <Button variant="primary" icon="plus" onClick={() => setEditing(null)}>Add override</Button>)}
         <div className="table-wrap"><table className="xp-table xp-stack">
           <thead><tr><th className="num" title="Checked from the top. The first override that matches a player sets the value.">Order</th><th>Variable</th><th>Value</th><th>Who gets it</th><th>State</th><th><span className="sr-only">Move</span></th></tr></thead>
           <tbody>{data.overrides.map((override, index) => (
@@ -207,7 +218,7 @@ function Overrides({ game, data, audiences, goTo }: { game: Game; data: ConfigOv
 /* ─── Variable requests: wanted by a person or the AI, not in a build yet ─── */
 const REQUEST_STATUS: Record<VariableRequest['status'], [string, 'info' | 'ok' | 'plain' | 'new']> = { requested: ['Waiting', 'new'], accepted: ['Accepted, not in a build yet', 'info'], live: ['In a build', 'ok'], declined: ['Declined', 'plain'] };
 
-function Requests({ game, requests }: { game: Game; requests: VariableRequest[] }): ReactElement {
+function Requests({ game, requests, slot }: { game: Game; requests: VariableRequest[]; slot: Slot }): ReactElement {
   const { lead } = useRoles();
   const { toast, toastError } = useNotify();
   const [asking, setAsking] = useState(false);
@@ -221,13 +232,13 @@ function Requests({ game, requests }: { game: Game; requests: VariableRequest[] 
     <>
       {requests.length ? (
         <section className="panel">
-          <div className="panel-header xp-head-actions"><Button icon="plus" onClick={() => setAsking(true)}>Request a variable</Button></div>
+          {inSlot(slot, <Button variant="primary" icon="plus" onClick={() => setAsking(true)}>Request a variable</Button>)}
         <ul className="xp-cards">{requests.map((request) => {
           const [label, kind] = REQUEST_STATUS[request.status];
           return (
             <li key={request.id} className="xp-card">
               <div className="xp-card-head"><code>{request.key}</code><Tag kind={kind}>{label}</Tag>{request.via === 'ai' ? <Tag kind="accent">AI</Tag> : null}<span className="muted small">{request.requested_by} · {whenText(request.created_at)}</span></div>
-              <p className="small">{TYPE_LABELS[request.spec.type]}, default {valueText(request.spec.default)}{request.spec.live ? ', live' : ''}</p>
+              <p className="small">{typeLabel({ type: request.spec.type, allowed: request.spec.allowed ?? null })}, default {valueText(request.spec.default)}{request.spec.live ? ', live' : ''}</p>
               {request.where_used ? <p className="small"><b>Where:</b> {request.where_used}</p> : null}
               {request.why ? <p className="small"><b>Why:</b> {request.why}</p> : null}
               {request.note ? <p className="small muted">{request.decided_by}: {request.note}</p> : null}
@@ -348,18 +359,17 @@ function TestLimits({ game, settings }: { game: Game; settings: ConfigSettings }
   const [holdout, setHoldout] = useState(String(settings.holdout_percent));
   const [payers, setPayers] = useState(settings.protect_payers);
   const [paidDays, setPaidDays] = useState(String(settings.protect_new_paid_days));
-  const [countries, setCountries] = useState(settings.protect_countries.join(', '));
+  const [countries, setCountries] = useState(settings.protect_countries);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const save = async () => {
     const body = {
       ramp_percent: Number(ramp), holdout_percent: Number(holdout), protect_payers: payers, protect_new_paid_days: Number(paidDays),
-      protect_countries: countries.split(/[\s,]+/).filter(Boolean).map((code) => code.toUpperCase()),
+      protect_countries: countries,
     };
     if (!(Number.isInteger(body.ramp_percent) && body.ramp_percent >= 1 && body.ramp_percent <= 100)) { setError('Day one takes 1 to 100% of a test’s players.'); return; }
     if (!(holdout.trim() && body.holdout_percent >= 0 && body.holdout_percent <= 20)) { setError('Hold out 0 to 20% of players.'); return; }
     if (!(paidDays.trim() && Number.isInteger(body.protect_new_paid_days) && body.protect_new_paid_days >= 0 && body.protect_new_paid_days <= 60)) { setError('Paid installs stay out for 0 to 60 days.'); return; }
-    if (body.protect_countries.some((code) => !/^[A-Z]{2}$/.test(code))) { setError('Use two-letter country codes, such as US, IN.'); return; }
     setBusy(true); setError('');
     try { await write(`${configPath(game)}/settings`, { method: 'PUT', body: JSON.stringify(body) }); toast('Test settings saved.'); }
     catch (caught) { setError(serverMessage(errorMessage(caught))); }
@@ -374,9 +384,9 @@ function TestLimits({ game, settings }: { game: Game; settings: ConfigSettings }
           <Field label="Share of a test’s players on day one (%)" htmlFor="test-ramp"><input id="test-ramp" type="number" min={1} max={100} value={ramp} onChange={(event) => setRamp(event.target.value)} /></Field>
           <Field label="Players kept out of every test (%)" htmlFor="test-holdout"><input id="test-holdout" type="number" min={0} max={20} value={holdout} onChange={(event) => setHoldout(event.target.value)} /></Field>
           <Field label="Keep new paid installs out for (days)" htmlFor="test-paid-days"><input id="test-paid-days" type="number" min={0} max={60} value={paidDays} onChange={(event) => setPaidDays(event.target.value)} /></Field>
-          <Field label="Countries kept out (two-letter codes)" htmlFor="test-countries"><input id="test-countries" value={countries} placeholder="None" onChange={(event) => setCountries(event.target.value)} /></Field>
           </div>
-          <label className="xp-check"><input type="checkbox" checked={payers} onChange={(event) => setPayers(event.target.checked)} /> Keep paying players out</label>
+          <Field label="Countries kept out"><CountryPicker game={game} label="Countries kept out" value={countries} onChange={setCountries} /></Field>
+          <div className="switch-row"><span>Keep paying players out of tests</span><Switch label="Keep paying players out" on={payers} onChange={setPayers} /></div>
           {error ? <FormError error={error} /> : null}
           <div><Button type="submit" variant="primary" loading={busy} loadingLabel="Saving…">Save test settings</Button></div>
         </form>

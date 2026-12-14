@@ -184,7 +184,7 @@ def test_about_uses_the_published_settings_and_values_only(apps):
         "published_at": published["published_at"],
         "actor": published["actor"],
         "paused": False,
-        "values": [{**spec, "overrides": 2}],
+        "values": [{**spec, "allowed": None, "overrides": 2}],
     }
     assert before_publish <= datetime.fromisoformat(published["published_at"]) <= after_publish
     assert published["actor"]

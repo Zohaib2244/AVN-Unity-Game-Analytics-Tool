@@ -3,7 +3,8 @@
 // rows open a detail panel beside the list or a drawer on phones.
 import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { Link } from '@tanstack/react-router';
-import { Button, Drawer } from '@avn/ui';
+import { Button } from '@avn/ui';
+import { Drawer } from '@/components/Drawer';
 import { useRead } from '@/api';
 import { Ico } from '@/components/icons';
 import { Pick } from '@/components/Pick';

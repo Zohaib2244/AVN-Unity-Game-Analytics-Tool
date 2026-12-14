@@ -382,13 +382,13 @@ def test_a_test_runs_from_draft_to_shipped_with_results(storage):
     assert learned[0]["status"] == "shipped" and learned[0]["effects"]["revenue_d1"] > 0
     actions = [row["action"] for row in remote_config.audit_log(storage, game_id)]
     assert {"experiment.start", "experiment.decide", "publish"} <= set(actions)
-    changes = [
-        change["what"]
+    changes = {
+        change["what"]: change.get("name")
         for entry in releases.config_entries(storage, game_id)
         if entry["type"] == "config"
         for change in entry["changes"]
-    ]
-    assert "test started" in changes and "test ended" in changes
+    }
+    assert changes["test started"] == changes["test ended"] == draft["name"]
 
 
 def test_the_first_day_share_is_a_game_setting(storage):

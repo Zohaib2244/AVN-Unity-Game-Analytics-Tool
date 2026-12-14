@@ -16,6 +16,7 @@ import { stoppedBySafety } from './tests/resultAnswer';
 import { NewTest } from './tests/NewTest';
 import { TestResults } from './tests/TestResults';
 import { GoalsView, InboxView, LearningsView, SetupView } from './tests/Ai';
+import { Swap } from '@/components/panels';
 
 const TABS = ['tests', 'inbox', 'goals', 'learnings', 'setup'] as const;
 type Tab = (typeof TABS)[number];
@@ -62,6 +63,7 @@ function Editor({ game, id, variables, audiences, open }: { game: Game; id: stri
 
 function Overview({ game, audiences, open }: { game: Game; audiences: Audience[]; open: (next: Search) => void }): ReactElement {
   const [tab, setTab] = useTab<Tab>(game, 'tests', TABS, 'tests');
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
   const path = testsPath(game);
   const query = useRead<ExperimentList>(path);
   const inbox = useRead<Inbox>(`${gameURL(game)}/experiment-inbox`);
@@ -70,7 +72,8 @@ function Overview({ game, audiences, open }: { game: Game; audiences: Audience[]
   const waiting = inbox.data?.proposals.filter((item) => item.status === 'pending').length ?? 0;
   return (
     <>
-      <Heading title="Tests" actions={tab === 'tests' && config.data?.variables.length ? <Button variant="primary" icon="plus" onClick={() => open({ new: '1' })}>New test</Button> : null} />
+      <Heading title="Tests" actions={tab === 'goals' ? <span ref={setSlot} className="heading-slot" />
+        : tab === 'tests' && config.data?.variables.length ? <Button variant="primary" icon="plus" onClick={() => open({ new: '1' })}>New test</Button> : null} />
       <Tabs label="Tests" active={tab} onChange={setTab} tabs={[
         { key: 'tests', title: 'All tests' },
         { key: 'inbox', title: 'Inbox', count: waiting },
@@ -79,11 +82,13 @@ function Overview({ game, audiences, open }: { game: Game; audiences: Audience[]
         { key: 'setup', title: 'AI setup' },
       ]} />
       <div role="tabpanel" aria-labelledby={`tab-Tests-${tab}`} className="xp-tabpanel">
+        <Swap id={tab} className="xp-tabpanel">
         {tab === 'tests' ? <Region query={query} path={path} skeleton={<Skeleton rows={5} columns={5} />}>{(data) => <TestList game={game} data={data} audiences={audiences} hasVariables={!!config.data?.variables.length} />}</Region> : null}
         {tab === 'inbox' ? <Region query={inbox} path={`${gameURL(game)}/experiment-inbox`} skeleton={<Skeleton rows={3} columns={2} />} note={false}>{(data) => <InboxView game={game} inbox={data} tests={tests} audiences={audiences} />}</Region> : null}
-        {tab === 'goals' ? <GoalsView game={game} audiences={audiences} /> : null}
+        {tab === 'goals' ? <GoalsView game={game} audiences={audiences} slot={slot} /> : null}
         {tab === 'learnings' ? <LearningsView game={game} config={config.data} audiences={audiences} /> : null}
         {tab === 'setup' ? <SetupView game={game} /> : null}
+        </Swap>
       </div>
     </>
   );

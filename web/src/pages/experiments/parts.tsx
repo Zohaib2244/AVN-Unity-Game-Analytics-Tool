@@ -1,5 +1,6 @@
 // Pieces the Config, Audiences and Tests pages share: who may do what, the page tabs, a folded settings
 // row, a value field that follows the variable's type, and the reads they all need.
+import { motion, useReducedMotion } from 'motion/react';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import type { UseQueryResult } from '@tanstack/react-query';
@@ -7,12 +8,11 @@ import { Button } from '@avn/ui';
 import { errorMessage, errorStatus, useRead } from '@/api';
 import { useSession } from '@/app/session';
 import { Empty, Heading, QueryRegion } from '@/components/feedback';
-import { Pick } from '@/components/Pick';
 import { gameURL } from '@/lib/games';
 import { storeGet, storeSet } from '@/lib/store';
 import type { Game } from '@/lib/types';
 import { Disclosure, useDisclosures } from '../player/Disclosure';
-import type { AudienceList, ConfigOverview, VarType } from './types';
+import type { AudienceList, ConfigOverview } from './types';
 
 export const configPath = (game: Game): string => `${gameURL(game)}/remote-config`;
 export const audiencesPath = (game: Game): string => `${gameURL(game)}/audiences`;
@@ -98,6 +98,7 @@ export function Tabs<T extends string>({ label, tabs, active, onChange }: { labe
     onChange(next);
     document.getElementById(`tab-${label}-${next}`)?.focus();
   };
+  const reduce = useReducedMotion();
   // One line that scrolls sideways on a narrow screen, with the chosen tab brought into view.
   const bar = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -111,6 +112,7 @@ export function Tabs<T extends string>({ label, tabs, active, onChange }: { labe
       {tabs.map((tab) => (
         <button key={tab.key} type="button" className="setup-tab" role="tab" id={`tab-${label}-${tab.key}`} aria-selected={active === tab.key} tabIndex={active === tab.key ? 0 : -1} onClick={() => onChange(tab.key)}>
           <span>{tab.title}</span>{tab.count ? <span className="count">{tab.count}</span> : null}
+          {active === tab.key ? <motion.span layoutId={`tab-line-${label}`} className="tab-line" aria-hidden="true" transition={reduce ? { duration: 0 } : { type: 'spring', stiffness: 520, damping: 42 }} /> : null}
         </button>
       ))}
     </div>
@@ -128,13 +130,6 @@ export function Fold({ storageKey, name, title, summary, children }: { storageKe
   );
 }
 
-/** An input for one value of a variable: true/false as a choice, JSON as a text box, the rest as a line. */
-export function ValueField({ id, type, value, onChange, allowed, disabled, label }: { id: string; type: VarType; value: string; onChange: (text: string) => void; allowed?: unknown[] | null; disabled?: boolean; label?: string }): ReactElement {
-  if (type === 'bool') return <Pick plain label={label ?? 'Value'} field={id} value={value === 'true' || value === 'false' ? value : ''} disabled={disabled} options={[{ value: '', label: 'Choose…' }, { value: 'true', label: 'true' }, { value: 'false', label: 'false' }]} onChange={onChange} />;
-  if (allowed?.length && allowed.length <= 7) return <Pick plain label={label ?? 'Value'} field={id} value={value} disabled={disabled} options={[{ value: '', label: 'Choose…' }, ...allowed.map((item) => ({ value: String(item), label: String(item) }))]} onChange={onChange} />;
-  if (type === 'json') return <textarea id={id} aria-label={label} className="xp-json" value={value} disabled={disabled} spellCheck={false} onChange={(event) => onChange(event.target.value)} />;
-  return <input id={id} aria-label={label} value={value} disabled={disabled} inputMode={type === 'int' || type === 'float' ? 'decimal' : undefined} onChange={(event) => onChange(event.target.value)} />;
-}
 
 /** Label/value rows (the settings-page facts). */
 export function Facts({ rows }: { rows: Array<[ReactNode, ReactNode]> }): ReactElement {
