@@ -28,12 +28,19 @@ describe('connectGuides', () => {
   const key = { endpoint: 'https://data.example.org/mcp', secret, link: null as string | null };
   const fields = (guide: ReturnType<typeof connectGuides>[number]) => Object.fromEntries(guide.steps.flatMap((step) => step.fields ?? []).map((field) => [field.label, field]));
 
-  it('offers only the Claude app and ChatGPT', () => {
-    expect(connectGuides(key).map((guide) => guide.label)).toEqual(['Claude app', 'ChatGPT']);
+  it('offers the coding agents, the Claude app and ChatGPT', () => {
+    expect(connectGuides(key).map((guide) => guide.label)).toEqual(['Claude Code / Codex', 'Claude app', 'ChatGPT']);
+  });
+
+  it('gives the coding agents a command and settings that send the key in a header', () => {
+    const given = fields(connectGuides(key)[0]!);
+    expect(given['Command']!.value).toBe(`claude mcp add --scope user --transport http avn-analytics https://data.example.org/mcp --header "Authorization: Bearer ${secret}"`);
+    expect(given['Settings']!.value).toContain(`http_headers = { Authorization = "Bearer ${secret}" }`);
+    expect(given['Command']!.secret).toBe(true);
   });
 
   it('gives the Claude app the URL and the key as separate fields, the key in a header', () => {
-    const [claude] = connectGuides(key);
+    const claude = connectGuides(key)[1];
     const given = fields(claude!);
     expect(given['Remote MCP server URL']!.value).toBe('https://data.example.org/mcp');
     expect(given['Header name']!.value).toBe('Authorization');
@@ -44,8 +51,8 @@ describe('connectGuides', () => {
   });
 
   it('asks for the link before giving ChatGPT any steps to paste', () => {
-    expect(connectGuides(key)[1]!.needsLink).toBe(true);
-    const chatgpt = connectGuides({ ...key, link: `https://data.example.org/mcp/${secret}` })[1]!;
+    expect(connectGuides(key)[2]!.needsLink).toBe(true);
+    const chatgpt = connectGuides({ ...key, link: `https://data.example.org/mcp/${secret}` })[2]!;
     expect(chatgpt.needsLink).toBe(false);
     expect(fields(chatgpt)['Server URL']).toEqual({ label: 'Server URL', value: `https://data.example.org/mcp/${secret}`, secret: true });
     expect(chatgpt.steps.some((step) => step.text.includes('No authentication'))).toBe(true);

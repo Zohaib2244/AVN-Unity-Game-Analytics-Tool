@@ -1,7 +1,8 @@
-// Agent access (admin): read-only keys that let an AI agent look at the games' data over MCP.
+// Agent access (admin): keys that let an AI agent look at the games' data over MCP, and, when a
+// key is allowed to, save findings, the next-build list and config drafts.
 // A list of keys (what each can read, when it was last used, on or off), "Create key", and per key
-// "Connect" (step-by-step setup for the Claude app and ChatGPT, each field copied on its own) and
-// "Edit" (scope, ChatGPT link, on/off, new key text, delete).
+// "Connect" (step-by-step setup per app, each field copied on its own) and "Edit" (scope, writing,
+// ChatGPT link, on/off, new key text, delete).
 import { useState, type ReactElement } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useRead, write } from '@/api';
@@ -27,7 +28,7 @@ export function scopeText(key: Pick<McpKey, 'workspace_ids' | 'game_ids'>, works
 
 export type GuideField = { label: string; value: string; secret?: boolean };
 export type GuideStep = { text: string; fields?: GuideField[] }; // **…** marks the app's own button and field names
-export type ConnectGuide = { id: 'claude' | 'chatgpt'; label: string; intro: string; needsLink: boolean; steps: GuideStep[] };
+export type ConnectGuide = { id: 'code' | 'claude' | 'chatgpt'; label: string; intro: string; needsLink: boolean; steps: GuideStep[] };
 
 export const CONNECTOR_NAME = 'AVN Analytics';
 
@@ -44,6 +45,17 @@ export function maskSecret(text: string, secret: string): string {
  */
 export function connectGuides(key: Pick<McpKey, 'endpoint' | 'secret' | 'link'>): ConnectGuide[] {
   return [
+    {
+      id: 'code',
+      label: 'Claude Code / Codex',
+      intro: 'For an agent on your computer, such as the one working in your game’s Unity project. Use one of these two.',
+      needsLink: false,
+      steps: [
+        { text: '**Claude Code:** run this once in a terminal.', fields: [{ label: 'Command', value: `claude mcp add --scope user --transport http avn-analytics ${key.endpoint} --header "Authorization: Bearer ${key.secret}"`, secret: true }] },
+        { text: '**Codex:** add this to **~/.codex/config.toml**.', fields: [{ label: 'Settings', value: `[mcp_servers.avn-analytics]\nurl = "${key.endpoint}"\nhttp_headers = { Authorization = "Bearer ${key.secret}" }`, secret: true }] },
+        { text: 'Start a new chat and ask, for example: “Read my game’s history and tell me what to try next.”' },
+      ],
+    },
     {
       id: 'claude',
       label: 'Claude app',
@@ -123,7 +135,7 @@ function KeyDialog({ existing, workspaces, games, onClose, onSaved, onDanger }: 
   const [chosenGames, setGames] = useState<string[]>(existing?.game_ids ?? []);
   const { onSubmit, busy, error } = useSubmit(async (values) => {
     if (!chosenWorkspaces.length && !chosenGames.length) throw new Error('Choose at least one workspace or game for this key to read.');
-    const body = { name: values.name, workspace_ids: chosenWorkspaces, game_ids: chosenGames, url_access: values.url_access === 'on', ...(existing ? { enabled: values.enabled === 'on' } : {}) };
+    const body = { name: values.name, workspace_ids: chosenWorkspaces, game_ids: chosenGames, url_access: values.url_access === 'on', can_write: values.can_write === 'on', ...(existing ? { enabled: values.enabled === 'on' } : {}) };
     const saved = existing
       ? await write<McpKey>(`/v1/mcp-keys/${existing.id}`, { method: 'PATCH', body: JSON.stringify(body) })
       : await write<McpKey>('/v1/mcp-keys', { method: 'POST', body: JSON.stringify(body) });
@@ -134,6 +146,7 @@ function KeyDialog({ existing, workspaces, games, onClose, onSaved, onDanger }: 
       <form id="mcp-key-form" onSubmit={onSubmit}>
         <div className="field"><label htmlFor="mcp-key-name">Name</label><input id="mcp-key-name" name="name" required maxLength={80} defaultValue={existing?.name} placeholder="e.g. Maya’s Claude" autoFocus={!existing} autoComplete="off" /><p>Who or what it is for, so you can tell the keys apart.</p></div>
         <div className="field"><label>What it can read</label><ScopePicker workspaces={workspaces} games={games} chosenWorkspaces={chosenWorkspaces} chosenGames={chosenGames} onWorkspaces={setWorkspaces} onGames={setGames} /></div>
+        <label className="check-row"><input type="checkbox" name="can_write" defaultChecked={existing?.can_write} /> Let it save findings, the next build list and config drafts (it can never publish)</label>
         <label className="check-row"><input type="checkbox" name="url_access" defaultChecked={existing?.url_access} /> Allow a ChatGPT link (ChatGPT can only take a link, so the key is part of the address and can show up in server logs)</label>
         {existing ? <label className="check-row"><input type="checkbox" name="enabled" defaultChecked={existing.enabled} /> Key is on (switch it off to stop it working without deleting it)</label> : null}
         <FormError error={error} />
@@ -153,7 +166,7 @@ function KeyDialog({ existing, workspaces, games, onClose, onSaved, onDanger }: 
 function ConnectDialog({ keyItem, scope, onClose }: { keyItem: McpKey; scope: string; onClose: () => void }): ReactElement {
   const { toastError } = useNotify();
   const [current, setCurrent] = useState(keyItem);
-  const [choice, setChoice] = useState<ConnectGuide['id']>('claude');
+  const [choice, setChoice] = useState<ConnectGuide['id']>(keyItem.can_write ? 'code' : 'claude');
   const [allowing, setAllowing] = useState(false);
   const guides = connectGuides(current);
   const guide = guides.find((item) => item.id === choice)!;
@@ -165,7 +178,7 @@ function ConnectDialog({ keyItem, scope, onClose }: { keyItem: McpKey; scope: st
   };
   return (
     <DialogShell open onOpenChange={(next) => { if (!next) onClose(); }} title={`Connect “${current.name}”`} className="agent-dialog">
-      <p>This key can only read: <strong>{scope}</strong>. It can’t change anything.</p>
+      <p>{current.can_write ? <>This key can read <strong>{scope}</strong> and save findings, the next build list and config drafts. It can’t publish.</> : <>This key can only read: <strong>{scope}</strong>. It can’t change anything.</>}</p>
       <div className="seg-row range-modes" role="group" aria-label="App">
         {guides.map((item) => <button key={item.id} type="button" aria-pressed={choice === item.id} onClick={() => setChoice(item.id)}>{item.label}</button>)}
       </div>
@@ -204,7 +217,7 @@ export function AgentAccessPage(): ReactElement {
   const scope = (key: McpKey) => scopeText(key, workspaceList, gameList);
   return (
     <>
-      <Heading title="Agent access" subtitle="Read-only keys that let the Claude app or ChatGPT look at your games’ data. Whoever has a key can read what it allows. If one leaks, switch it off or make a new key text." actions={<button type="button" className="button primary" id="create-mcp-key" onClick={() => setDialog({ kind: 'create' })} disabled={!workspaces.data || !games.data}><Ico name="plus" size={15} /> Create key</button>} />
+      <Heading title="Agent access" subtitle="Keys that let an AI agent work with your games’ data. Whoever has a key can do what it allows. If one leaks, switch it off or make a new key text." actions={<button type="button" className="button primary" id="create-mcp-key" onClick={() => setDialog({ kind: 'create' })} disabled={!workspaces.data || !games.data}><Ico name="plus" size={15} /> Create key</button>} />
       <QueryRegion query={keys} path="/v1/mcp-keys" skeleton={<Skeleton rows={3} columns={5} />}>{(list) => (
         <section className="panel">
           <div className="panel-header"><h2>Keys <span className="count">{list.keys.length}</span></h2>{list.enabled ? null : <span className="pill warn">Agent access is switched off on this server</span>}</div>
@@ -214,7 +227,7 @@ export function AgentAccessPage(): ReactElement {
               <tbody>{list.keys.map((key) => (
                 <tr key={key.id} data-key={key.name}>
                   <td>{key.name}<p className="small muted">Made {displayDate(key.created_at)}</p></td>
-                  <td data-label="Can read">{scope(key)}{key.workspace_ids.length ? <p className="small muted">{number(key.games)} game{key.games === 1 ? '' : 's'} now</p> : null}</td>
+                  <td data-label="Can read">{scope(key)}{key.can_write ? <> <span className="pill">Can save</span></> : null}{key.workspace_ids.length ? <p className="small muted">{number(key.games)} game{key.games === 1 ? '' : 's'} now</p> : null}</td>
                   <td data-label="Last used">{key.last_used_at ? <>{displayDate(key.last_used_at)}<p className="small muted">{number(key.calls)} call{key.calls === 1 ? '' : 's'}</p></> : <span className="muted">Never</span>}</td>
                   <td data-label="Status"><span className={`pill ${key.enabled ? 'good' : ''}`}>{key.enabled ? 'On' : 'Off'}</span></td>
                   <td className="row-actions"><button type="button" className="button table-action" onClick={() => setDialog({ kind: 'connect', key })}>Connect</button> <button type="button" className="button table-action" onClick={() => setDialog({ kind: 'edit', key })}>Edit</button></td>

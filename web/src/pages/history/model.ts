@@ -3,8 +3,8 @@ import { plural } from '@/lib/format';
 import { changeWords } from '../experiments/model';
 import type { ConfigChange } from '../experiments/types';
 
-export type NoteKind = 'ads' | 'marketing' | 'store' | 'balance' | 'outage' | 'other';
-export const NOTE_KINDS: Record<NoteKind, string> = { ads: 'Ads', marketing: 'Marketing', store: 'Store', balance: 'Balance', outage: 'Outage', other: 'Other' };
+export type NoteKind = 'finding' | 'decision' | 'ads' | 'marketing' | 'store' | 'balance' | 'outage' | 'other';
+export const NOTE_KINDS: Record<NoteKind, string> = { finding: 'Finding', decision: 'Decision', ads: 'Ads', marketing: 'Marketing', store: 'Store', balance: 'Balance', outage: 'Outage', other: 'Other' };
 
 export type BuildEntry = { type: 'build'; at: string; app_version: string; build: string; players: number; notes: string | null; changes: string[]; built_at: string | null; commit?: string | null; branch?: string | null; events_added?: string[]; events_stopped?: string[] };
 export type ConfigEntry = { type: 'config'; at: string; version: number; actor: string; note: string; changes: ConfigChange[]; paused?: boolean };
@@ -18,8 +18,8 @@ export type DictionaryEntry = { type: 'dictionary'; at: string; actor: string; a
 export type Entry = BuildEntry | ConfigEntry | FeatureEntry | NoteEntry | DictionaryEntry;
 export type History = { entries: Entry[]; more: number; small_builds_left_out: number };
 
-export type HistoryTab = 'timeline' | 'about';
-export const historyTab = (tab: unknown): HistoryTab => tab === 'about' ? 'about' : 'timeline';
+export type HistoryTab = 'timeline' | 'about' | 'next';
+export const historyTab = (tab: unknown): HistoryTab => tab === 'about' || tab === 'next' ? tab : 'timeline';
 
 export function buildEventChanges(entry: BuildEntry): Array<{ label: string; names: string[] }> {
   return [

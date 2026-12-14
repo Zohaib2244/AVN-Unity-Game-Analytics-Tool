@@ -14,9 +14,10 @@ import type { Game } from '@/lib/types';
 import { serverMessage } from './experiments/model';
 import { Tabs } from './experiments/parts';
 import { About } from './history/About';
+import { NextBuild } from './history/NextBuild';
 import { NOTE_KINDS, buildEventChanges, byDay, byLine, historyTab, lines, noteMoment, shown, text, title, type Entry, type History, type HistoryTab, type NoteEntry, type NoteKind, type Shown } from './history/model';
 
-const TABS: Array<{ key: HistoryTab; title: string }> = [{ key: 'timeline', title: 'Timeline' }, { key: 'about', title: 'About' }];
+const TABS: Array<{ key: HistoryTab; title: string }> = [{ key: 'timeline', title: 'Timeline' }, { key: 'about', title: 'About' }, { key: 'next', title: 'Next build' }];
 const FILTERS: Array<{ value: Shown; label: string }> = [{ value: 'all', label: 'All' }, { value: 'build', label: 'Builds' }, { value: 'config', label: 'Config' }, { value: 'event', label: 'Events' }, { value: 'note', label: 'Notes' }];
 const LINES_SHOWN = 4;
 const TAGS: Record<Entry['type'], [string, 'info' | 'ok' | 'plain']> = { build: ['Build', 'ok'], config: ['Config', 'info'], feature: ['Config', 'info'], note: ['Note', 'plain'], dictionary: ['Events', 'plain'] };
@@ -27,14 +28,16 @@ export function HistoryPage({ game }: { game: Game }): ReactElement {
   const navigate = useNavigate();
   const [filter, setFilter] = useState<Shown>('all');
   const selectTab = (next: HistoryTab) => {
-    if (next !== tab) void navigate({ to: gamePath(game, 'history'), search: next === 'about' ? { ...search, tab: 'about' } : search, resetScroll: false });
+    if (next !== tab) void navigate({ to: gamePath(game, 'history'), search: next === 'timeline' ? search : { ...search, tab: next }, resetScroll: false });
   };
   return (
     <>
       <Heading title="Game info" />
       <Tabs label="Views" tabs={TABS} active={tab} onChange={selectTab} />
       <div role="tabpanel" aria-labelledby={`tab-Views-${tab}`} className="xp-tabpanel" tabIndex={0}>
-        {tab === 'about' ? <About key={event} game={game} eventName={event} /> : <Timeline game={game} filter={filter} setFilter={setFilter} />}
+        {tab === 'about' ? <About key={event} game={game} eventName={event} />
+          : tab === 'next' ? <NextBuild game={game} />
+            : <Timeline game={game} filter={filter} setFilter={setFilter} />}
       </div>
     </>
   );

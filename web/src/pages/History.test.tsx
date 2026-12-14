@@ -4,6 +4,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ToastProvider } from '@avn/ui';
 import { afterEach, expect, it, vi } from 'vitest';
+import { affectedRead } from '@/api/queries';
 import type { Game } from '@/lib/types';
 import { HistoryPage } from './History';
 import type { AboutData } from './history/aboutModel';
@@ -110,4 +111,21 @@ it('shows only two of a long sample value and lets long names wrap after undersc
   } finally {
     event.params = original;
   }
+});
+
+it('lists what waits for the next build, and marks one done', async () => {
+  const item = { id: 'n1', title: 'Make level 9 easier', why: 'Many quit there', status: 'open', version: '', actor: 'mcp:Manager', created_at: at, updated_at: at };
+  const sent: Array<[string, string, unknown]> = [];
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  const { fetchMock, user } = open(`${path}?tab=next`);
+  fetchMock.mockImplementation(async (apiPath: string, options?: RequestInit) => {
+    if (options?.method && options.method !== 'GET') { sent.push([options.method, apiPath, JSON.parse(String(options.body))]); return new Response(JSON.stringify(item)); }
+    return new Response(JSON.stringify({ open: sent.length ? [] : [item], closed: [], more_closed: 0 }));
+  });
+  expect(await screen.findByRole('tab', { name: 'Next build', selected: true })).toBeVisible();
+  await user.click(await screen.findByRole('button', { name: 'Done: Make level 9 easier' }));
+  await waitFor(() => expect(sent).toEqual([['PATCH', '/v1/games/demo/next-build/n1', { status: 'done' }]]));
+  expect(await screen.findByRole('button', { name: 'Undo' })).toBeInTheDocument();
+  // The app's own cache must read the list again after that change.
+  expect(affectedRead('/v1/games/demo/next-build/n1', '/v1/games/demo/next-build')).toBe(true);
 });

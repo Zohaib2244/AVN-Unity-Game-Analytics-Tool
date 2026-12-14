@@ -843,7 +843,7 @@ tr:hover .heat-n.on-hover, tr:focus-within .heat-n.on-hover { opacity: 1; }
 .copy-field { display: grid; gap: 3px; margin-top: 8px; }
 .copy-field-label { color: var(--dim); font-size: var(--fs-micro); }
 .copy-field-value { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 4px 4px 10px; background: var(--nested); border: var(--bw) solid var(--line); border-radius: var(--r-ctl); }
-.copy-field-value code { flex: 1; min-width: 0; padding: 0; border: 0; background: none; font-family: var(--font-mono); font-size: var(--fs-sm); overflow-wrap: anywhere; color: var(--text); }
+.copy-field-value code { flex: 1; min-width: 0; padding: 0; border: 0; background: none; font-family: var(--font-mono); font-size: var(--fs-sm); overflow-wrap: anywhere; white-space: pre-wrap; color: var(--text); }
 .copy-field-value .link-button { flex-shrink: 0; color: var(--muted); }
 .connect-allow { padding: 12px; border: var(--bw) solid var(--line); border-radius: var(--r-ctl); background: var(--nested); }
 .connect-allow p { margin-bottom: 10px; }
@@ -1895,6 +1895,19 @@ a.xp-key, button.xp-key { color: var(--accent-text); text-align: left; }
 .app.rail .side .ni { height: 34px; }
 
 /* ─── History: one panel per day, one row per thing that changed ─── */
+.next-tools { display: flex; justify-content: flex-end; }
+.next-list { list-style: none; margin: 0; padding: 0; }
+.next-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px 16px; padding: 12px 16px; border-top: var(--bw) solid var(--line); }
+.next-row:first-child { border-top: 0; }
+.next-body { min-width: 0; overflow-wrap: anywhere; }
+.next-body p { margin: 0; }
+.next-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.next-why { margin-top: 4px !important; white-space: pre-line; }
+.next-actions { display: flex; align-items: center; gap: 12px; }
+@media (max-width: 720px) {
+  .next-row { grid-template-columns: minmax(0, 1fr); }
+  .next-actions .link-button { min-height: 44px; }
+}
 .history-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
 .history-list { list-style: none; margin: 0; padding: 0; }
 .history-row { display: grid; grid-template-columns: 4.5em 6.5em minmax(0, 1fr) auto; align-items: baseline; gap: 4px 12px; padding: 12px 16px; border-top: var(--bw) solid var(--line); }

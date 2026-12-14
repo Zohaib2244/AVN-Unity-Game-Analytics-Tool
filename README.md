@@ -393,9 +393,11 @@ NutBot is a chat assistant on every game page. You ask in plain words ("where do
 
 Then open **Workspaces** and choose who may use it. The panel's Assistant list shows which agents are signed in. To run other adapter builds than the image's, see `deploy/nutbot.compose.example.yaml`. Don't point NutBot at an agent that keeps a shell.
 
-## Read-only MCP server
+## MCP server for agents
 
-Any MCP-capable agent (Claude Code, Codex, Cursor, the Claude app, ...) can read a game's analytics through `POST /mcp` on the admin service. Nothing it can call changes data: the server serves a fixed list of read tools (the ones NutBot uses to look things up, plus `list_games`), each marked `readOnlyHint`; NutBot's tools that save, edit or build cards for the website are not on it.
+Any MCP-capable agent (Claude Code, Codex, Cursor, the Claude app, ...) can read a game's analytics through `POST /mcp` on the admin service. A key only reads unless the admin lets it write (below). The server serves a fixed list of read tools (the ones NutBot uses to look things up, plus `list_games`), each marked `readOnlyHint`; NutBot's tools that save, edit or build cards for the website are not on it.
+
+**Writing keys.** A key with *Let it save findings, the next build list and config drafts* also gets tools that add to the game's timeline and next-build list and save Remote Config drafts. None of them publishes, deletes or changes what players get, and a key used in a link can't write. See [`docs/game-manager.md`](docs/game-manager.md).
 
 **Keys.** An admin makes keys on the **Agent access** page (in the account menu, next to Team): a key has a name, then the workspaces and/or single games it may read (a workspace includes games added to it later). The key text stays visible to the admin, so it can be copied again and shared. A key can be switched off, regenerated (the old text stops working) or deleted. The page shows each key's reach, call count and last use, with a Connect button that walks through adding it to the Claude app or ChatGPT, each value copied on its own (the key is masked on screen; Copy copies all of it). A key is limited to `AVN_MCP_CALLS_PER_MINUTE` calls a minute. Key changes go in the activity log; individual calls do not.
 
@@ -475,7 +477,7 @@ Change a game's values without shipping a build: typed variables, overrides by p
 
 ## History
 
-Every build players have run, release notes from the editor, published config values before and after, and your own notes, in one timeline per game, so NutBot and MCP can say what changed when a number moved. See [`docs/history.md`](docs/history.md).
+Every build players have run, release notes from the editor, published config values before and after, findings and decisions, and your own notes, in one timeline per game, plus a list of changes waiting for the next build, so NutBot and MCP can say what changed when a number moved. See [`docs/history.md`](docs/history.md).
 
 ## Connect from the Unity editor
 
