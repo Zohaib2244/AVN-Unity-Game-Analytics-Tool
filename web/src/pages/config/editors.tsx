@@ -187,8 +187,8 @@ const WHO = [
 const WHO_NAMES: Record<WhoId, string> = { audience: 'Audience', platforms: 'Platform', countries: 'Country', version: 'App version' };
 
 type OverrideDraft = { key: string; value: string; audience: string; platforms: string[]; countries: string[]; minVersion: string; maxVersion: string; note: string; enabled: boolean };
-const overrideDraft = (override: Override | null, variables: Variable[]): OverrideDraft => {
-  const key = override?.key ?? variables[0]?.key ?? '';
+const overrideDraft = (override: Override | null, variables: Variable[], presetKey?: string): OverrideDraft => {
+  const key = override?.key ?? (presetKey && variables.some((item) => item.key === presetKey) ? presetKey : variables[0]?.key) ?? '';
   const type = variables.find((item) => item.key === key)?.type ?? 'string';
   return {
     key, value: override ? valueInput(type, override.value) : '', audience: override?.audience_id ?? '', platforms: override?.platforms ?? [],
@@ -200,19 +200,19 @@ const filledWho = (draft: OverrideDraft): WhoId[] => [
   draft.countries.length ? 'countries' as const : null, draft.minVersion || draft.maxVersion ? 'version' as const : null,
 ].filter((item) => item !== null);
 
-export function OverrideDrawer({ game, open: isOpen, override: target, variables, audiences, onClose }: { game: Game; open: boolean; override: Override | null; variables: Variable[]; audiences: Audience[]; onClose: () => void }): ReactElement {
+export function OverrideDrawer({ game, open: isOpen, override: target, presetKey, variables, audiences, onClose }: { game: Game; open: boolean; override: Override | null; presetKey?: string; variables: Variable[]; audiences: Audience[]; onClose: () => void }): ReactElement {
   const { toast } = useNotify();
   const override = useKept(target, isOpen);
-  const [draft, setDraft] = useState<OverrideDraft>(() => overrideDraft(target, variables));
+  const [draft, setDraft] = useState<OverrideDraft>(() => overrideDraft(target, variables, presetKey));
   const [shown, setShown] = useState<WhoId[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
   useEffect(() => {
     if (!isOpen) return;
-    const next = overrideDraft(target, variables);
+    const next = overrideDraft(target, variables, presetKey);
     setDraft(next); setShown(filledWho(next)); setError('');
-  }, [isOpen, target?.id]);
+  }, [isOpen, target?.id, presetKey]);
   const set = (patch: Partial<OverrideDraft>) => { setDraft((current) => ({ ...current, ...patch })); setError(''); };
   const variable = variables.find((item) => item.key === draft.key);
   const remove = (id: WhoId) => {

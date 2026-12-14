@@ -1,0 +1,51 @@
+import { cleanup, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, expect, it, vi } from 'vitest';
+
+vi.mock('./editors', () => ({
+  VariableDrawer: () => null,
+  OverrideDrawer: ({ open, presetKey }: { open: boolean; presetKey?: string }) => (open ? <div role="dialog">new rule for {presetKey}</div> : null),
+}));
+vi.mock('../experiments/parts', () => ({ useRoles: () => ({ lead: true, admin: true }) }));
+
+import { Parameters, fullValue } from './Parameters';
+
+afterEach(cleanup);
+
+const variable = (key: string, value: unknown, extra: object = {}) => ({ key, type: typeof value === 'object' ? 'json' : 'int', default: value, min: null, max: null, allowed: null, live: false, description: '', source: '', created_at: '', updated_at: '', archived_at: null, ...extra });
+const data = {
+  variables: [variable('AdConfig', { a: 1, b: { c: [1, 2, 3] } }, { description: 'Ad settings' }), variable('max_lives', 5, { live: true })],
+  overrides: [{ id: 'o1', position: 0, key: 'max_lives', value: 9, note: '', enabled: true, audience_id: null, platforms: ['ios'], countries: [], min_version: null, max_version: null, updated_at: '' }],
+  builds: [], requests: [], published_version: 1, unpublished: [], settings: {},
+} as never;
+
+const setup = () => render(<Parameters game={{ id: 'g' } as never} data={data} audiences={[]} slot={null} inSlot={() => null} />);
+
+it('lists every variable with its default and conditional values, and searches', async () => {
+  const user = userEvent.setup();
+  setup();
+  expect(screen.getByText('AdConfig')).toBeInTheDocument();
+  expect(screen.getByText('max_lives')).toBeInTheDocument();
+  await user.type(screen.getByRole('searchbox', { name: 'Search variables' }), 'lives');
+  expect(screen.queryByText('AdConfig')).not.toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent('1 of 2');
+  await user.clear(screen.getByRole('searchbox', { name: 'Search variables' }));
+  await user.type(screen.getByRole('searchbox', { name: 'Search variables' }), 'zzz');
+  expect(screen.getByText(/No variable matches/)).toBeInTheDocument();
+});
+
+it('opens a row to show the whole JSON value and adds a conditional value for that variable', async () => {
+  const user = userEvent.setup();
+  setup();
+  await user.click(screen.getByRole('button', { name: /AdConfig: show details/ }));
+  const region = screen.getByRole('region', { name: 'Default value' });
+  expect(region).toHaveTextContent('"c": [');
+  expect(within(screen.getByRole('region', { name: 'Conditional values' })).getByText('Everyone gets the default value.')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Add conditional value' }));
+  expect(screen.getByRole('dialog')).toHaveTextContent('new rule for AdConfig');
+});
+
+it('fullValue lays objects over lines and leaves plain values alone', () => {
+  expect(fullValue({ a: 1 })).toBe('{\n  "a": 1\n}');
+  expect(fullValue(5)).toBe('5');
+});

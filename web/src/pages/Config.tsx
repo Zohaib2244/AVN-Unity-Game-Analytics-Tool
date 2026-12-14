@@ -14,11 +14,12 @@ import { CountryPicker } from '@/components/CountryPicker';
 import { Field, FormError } from '@/components/forms';
 import { Swap } from '@/components/panels';
 import { Share } from '@/components/Share';
-import { actionWords, auditDetail, auditTarget, boundsText, changeWords, serverMessage, targetingWords, typeLabel, valueText } from './experiments/model';
+import { actionWords, auditDetail, auditTarget, changeWords, serverMessage, targetingWords, typeLabel, valueText } from './experiments/model';
 import { Switch } from './experimental/parts';
 import { Facts, LEAD_ONLY, Region, RemoteConfigGate, Tabs, configPath, useAudiences, useConfig, useRoles, useTab } from './experiments/parts';
-import type { Audience, AuditRow, ConfigHealth, ConfigOverview, ConfigSettings, ConfigVersion, Override, Variable, VariableRequest } from './experiments/types';
+import type { Audience, AuditRow, ConfigHealth, ConfigOverview, ConfigSettings, ConfigVersion, Override, VariableRequest } from './experiments/types';
 import { OverrideDrawer, VariableDrawer } from './config/editors';
+import { Parameters } from './config/Parameters';
 
 const TABS = ['variables', 'overrides', 'requests', 'history', 'delivery', 'settings'] as const;
 type Tab = (typeof TABS)[number];
@@ -53,7 +54,7 @@ function ConfigBody({ game }: { game: Game }): ReactElement {
             ]} />
             <div role="tabpanel" aria-labelledby={`tab-Config-${tab}`} className="xp-tabpanel">
               <Swap id={tab} className="xp-tabpanel">
-                {tab === 'variables' ? <Variables game={game} data={data} slot={slot} /> : null}
+                {tab === 'variables' ? <Variables game={game} data={data} audiences={audiences} slot={slot} /> : null}
                 {tab === 'overrides' ? <Overrides game={game} data={data} audiences={audiences} goTo={setTab} slot={slot} /> : null}
                 {tab === 'requests' ? <Requests game={game} requests={data.requests} slot={slot} /> : null}
                 {tab === 'history' ? <History game={game} current={data.published_version} /> : null}
@@ -135,39 +136,8 @@ function PublishDialog({ game, open, data, onClose }: { game: Game; open: boolea
 type Slot = HTMLElement | null;
 const inSlot = (slot: Slot, node: ReactElement) => (slot ? createPortal(node, slot) : null);
 
-function Variables({ game, data, slot }: { game: Game; data: ConfigOverview; slot: Slot }): ReactElement {
-  const { lead } = useRoles();
-  const [editing, setEditing] = useState<Variable | null | undefined>(undefined);
-  const builds = data.builds;
-  const knowing = (key: string) => builds.filter((build) => build.keys.includes(key));
-  const buildName = (build: ConfigOverview['builds'][number]) => [build.platform === 'ios' ? 'iOS' : build.platform === 'android' ? 'Android' : build.platform, build.app_version, build.build ? `(${build.build})` : ''].filter(Boolean).join(' ');
-  return (
-    <>
-      {data.variables.length ? (
-        <section className="panel">
-          {inSlot(slot, <Button variant="primary" icon="plus" onClick={() => setEditing(null)}>Add variable</Button>)}
-        <div className="table-wrap"><table className="xp-table xp-stack">
-          <thead><tr><th>Key</th><th>Default</th><th>Type</th><th>Bounds</th><th>Applies</th>{builds.length ? <th className="num" title="Builds whose manifest lists this key">Builds</th> : null}</tr></thead>
-          <tbody>{data.variables.map((variable) => {
-            const found = knowing(variable.key);
-            return (
-              <tr key={variable.key}>
-                <td><button type="button" className="link-button xp-key" title={variable.description || undefined} onClick={() => setEditing(variable)}>{variable.key}</button></td>
-                <td className="xp-value" data-label="Default" title={valueText(variable.default)}>{valueText(variable.default)}</td>
-                <td data-label="Type">{typeLabel(variable)}</td>
-                <td data-label="Bounds">{boundsText(variable)}</td>
-                <td data-label="Applies">{variable.live ? 'Live' : 'At launch'}</td>
-                {builds.length ? <td className="num" data-label="Builds" title={found.map(buildName).join(', ') || 'No build reads it yet'}>{number(found.length)} of {number(builds.length)}</td> : null}
-              </tr>
-            );
-          })}</tbody>
-        </table></div>
-        {!builds.length ? <p className="help xp-foot">No build has reported which variables it reads yet.</p> : null}
-        </section>
-      ) : <Empty title="No variables yet" action={<Button variant="primary" icon="plus" onClick={() => setEditing(null)}>Add variable</Button>}>Add the values the game should read from here.</Empty>}
-      <VariableDrawer game={game} open={editing !== undefined} variable={editing ?? null} lead={lead} onClose={() => setEditing(undefined)} />
-    </>
-  );
+function Variables({ game, data, audiences, slot }: { game: Game; data: ConfigOverview; audiences: Audience[]; slot: Slot }): ReactElement {
+  return <Parameters game={game} data={data} audiences={audiences} slot={slot} inSlot={inSlot} />;
 }
 
 /* ─── Overrides: ordered, the first that matches a player wins ─── */

@@ -242,7 +242,7 @@ export function Shell({ children }: { children: ReactNode }): ReactElement {
       ) : null}
       {/* The shared nav draws buttons, not links: give them what a link does with Ctrl/Cmd-click and middle-click. */}
       <div className="nav-links" onClickCapture={navInNewTab} onAuxClick={navInNewTab} onMouseOver={nameInRail}>
-        <SidebarNav key={game ? (tuneOn ? 'tune' : 'plain') : 'workspace'} groups={game ? navGroups : workspaceNav} active={navActive} onSelect={onNav} label={game ? 'Game' : 'Workspace'} />
+        <SidebarNav key={`${game ? (tuneOn ? 'tune' : 'plain') : 'workspace'}${rail ? '-rail' : ''}`} groups={game ? navGroups : workspaceNav} active={navActive} onSelect={onNav} label={game ? 'Game' : 'Workspace'} />
       </div>
       <AccountMenu name={accountName} role={`${ROLE_LABELS[role] || role}${me.source === 'lan' ? ' · local network' : ''}`} initial={accountName.slice(0, 1).toUpperCase()} items={accountItems} onSelect={onAccount} />
     </Sidebar>
