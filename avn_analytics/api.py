@@ -287,12 +287,15 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
                     storage.usage.complain("initialize", error)
                 # Signal the loop and await any in-flight write before the shutdown flush.
                 stop = asyncio.Event()
+                from .experiment_pass import run
+
                 flusher = asyncio.create_task(usage_loop(stop))
+                rollout = asyncio.create_task(run(storage, stop))
                 try:
                     yield
                 finally:
                     stop.set()
-                    await flusher
+                    await asyncio.gather(flusher, rollout)
                     await asyncio.to_thread(storage.usage.drain)
             else:
                 close_old_key_requests()
@@ -2183,7 +2186,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             manager(game_id, principal)
         releases.delete_note(storage, str(game_id), str(note_id))
 
-    add_config_routes(admin_api, storage, Current, Manager)
+    add_config_routes(admin_api, storage, accounts, Current, Manager)
     app.include_router(admin_api)
     return app
 
