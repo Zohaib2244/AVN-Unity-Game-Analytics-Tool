@@ -19,7 +19,11 @@ def apps(tmp_path, monkeypatch):
     # The two apps are separate processes on a server; don't wait for their caches here.
     monkeypatch.setattr(remote_config, "SNAPSHOT_CHECK_SECONDS", 0)
     monkeypatch.setattr(features, "CACHE_SECONDS", 0)
-    settings = Settings(data_dir=tmp_path, admin_token=TOKEN)
+    settings = Settings(
+        data_dir=tmp_path,
+        admin_token=TOKEN,
+        clickhouse_database=f"test_{uuid4().hex}",
+    )
     with TestClient(create_app(settings, admin=True)) as admin:
         with TestClient(create_app(settings)) as ingest:
             yield admin, ingest
@@ -76,6 +80,7 @@ def test_a_game_without_the_feature_is_told_to_drop_what_it_cached(apps):
     answer = fetch(ingest, game).json()
     assert answer["off"] is True and answer["values"] == {} and answer["config_version"] == 0
     assert answer["refresh_seconds"] == 3600
+    assert ingest.app.state.config_stats.drain() == ([], 0)
     assert fetch(ingest, game, have={"etag": answer["etag"]}).status_code == 304
     listing = admin.get("/v1/experimental", headers=AUTH).json()
     assert [(g["features"], g["rollout"]) for g in listing["games"]] == [
@@ -101,6 +106,10 @@ def test_only_a_published_version_reaches_the_game(apps):
     variable(admin, base, "ad_interval", "int", 90, min=30, max=180, live=True)
     variable(admin, base, "shop", "json", {"price": "4.99"})
     assert values(ingest, game) == {}  # nothing published yet
+    ingest.app.state.config_stats.flush(ingest.app.state.clickhouse)
+    stats = admin.get(f"{base}/stats", headers=AUTH).json()
+    assert stats["totals"]["missed"] == 1
+    assert stats["missed_breakdown"]["server"] == {"no_config": 1}
     assert publish(admin, base, note="first")["version"] == 1
     answer = fetch(ingest, game).json()
     assert answer["config_version"] == 1 and answer["experiments"] == []
@@ -129,8 +138,103 @@ def test_only_a_published_version_reaches_the_game(apps):
     actions = [row["action"] for row in admin.get(f"{base}/audit", headers=AUTH).json()]
     assert actions[0] == "rollback" and "publish" in actions and "feature.on" in actions
 
+
+def test_delivery_stats_count_per_variable_and_unique_players(apps):
+    admin, ingest = apps
+    game, base = setup(admin)
+    variable(admin, base, "speed", "int", 3)
+    publish(admin, base)
+    for player, app_version in (
+        ("player-a", "1.4"),
+        ("player-b", "1.4"),
+        ("player-c", "1.4"),
+    ):
+        response = fetch(
+            ingest,
+            game,
+            device_id=player,
+            app_version=app_version,
+        )
+        assert response.status_code == 200
+    override = admin.post(
+        f"{base}/overrides", headers=AUTH, json={"key": "speed", "value": 5, "countries": ["br"]}
+    ).json()
+    publish(admin, base)
+    assert fetch(
+        ingest,
+        game,
+        device_id="player-d",
+        app_version="1.5",
+        headers={"CF-IPCountry": "BR"},
+    ).json()["values"] == {"speed": 5}
+    report = {
+        "event_id": str(uuid4()),
+        "name": remote_config.CONFIG_EVENT,
+        "params": {"STATE": "FetchFailed", "REASON": "timeout"},
+        "device_id": "player-d",
+        "session_id": "session-d",
+        "app_version": "1.5",
+        "build": "1",
+        "platform": "android",
+        "client_ts": datetime.now(UTC).isoformat(),
+    }
+    assert (
+        ingest.post(
+            "/v1/events", headers={"X-API-Key": game["key"]["api_key"]}, json={"events": [report]}
+        ).status_code
+        == 200
+    )
+    ingest.app.state.config_stats.flush(ingest.app.state.clickhouse)
+
+    response = admin.get(f"{base}/stats?days=7", headers=AUTH)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["totals"]["served"] == 4
+    assert result["totals"]["players"] == 4
+    assert result["summary"]
+    variable_stat = result["variables"][0]
+    assert (variable_stat["key"], variable_stat["type"]) == ("speed", "int")
+    assert (variable_stat["fetches"], variable_stat["players"]) == (4, 4)
+    assert variable_stat["value_mix"] == {"default": 3, f"override:{override['id']}": 1}
+    assert variable_stat["last_published_change"]["version"] == 2
+    assert {row["name"] for row in result["by_app_version"]} == {"1.4", "1.5"}
+    assert result["trend"][-1]["failure_reasons"] == {"timeout": 1}
+
+
+def test_delivery_stats_buffer_failure_does_not_fail_config_fetch(apps, monkeypatch):
+    admin, ingest = apps
+    game, base = setup(admin)
+    variable(admin, base, "speed", "int", 3)
+    publish(admin, base)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("telemetry unavailable")
+
+    monkeypatch.setattr(ingest.app.state.config_stats, "record", fail)
+    response = fetch(ingest, game)
+    assert response.status_code == 200
+    assert response.json()["values"] == {"speed": 3}
+
     admin.put(f"{base}/settings", headers=AUTH, json={"kill": True})
     assert values(ingest, game) == {}  # the kill switch: everyone uses what is built in
+
+
+def test_unexpected_config_error_is_counted(apps, monkeypatch):
+    admin, ingest = apps
+    game, base = setup(admin)
+    variable(admin, base, "speed", "int", 1)
+    publish(admin, base)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("synthetic config failure")
+
+    monkeypatch.setattr(remote_config, "answer", fail)
+    with pytest.raises(RuntimeError, match="synthetic config failure"):
+        fetch(ingest, game)
+    rows, dropped = ingest.app.state.config_stats.drain()
+    assert not dropped
+    request_rows = [row for row in rows if row[5] == "request"]
+    assert len(request_rows) == 1 and request_rows[0][6] == "error"
 
 
 def test_the_first_matching_override_wins_and_bounds_hold(apps):

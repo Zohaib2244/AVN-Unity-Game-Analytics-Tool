@@ -7,7 +7,7 @@ a lead approves it on the website. Every tool refuses while the game's AI settin
 
 from pydantic import ValidationError
 
-from . import audiences, experiment_ai, experiments, features, remote_config
+from . import audiences, experiment_ai, experiments, features, remote_config, remote_config_stats
 from .experiment_models import AudienceIn, ExperimentIn, LearningIn, PlanQuery, VariableRequestIn
 from .nutbot_base import ToolError, _tool
 
@@ -66,6 +66,12 @@ EXPERIMENT_TOOLS = [
         "Is config reaching players: launches on fresh / cached / default values, fetch failures "
         "by reason and app version, and builds that can't read a running test's variables.",
         {"days": {"type": "integer", "minimum": 1, "maximum": 30}},
+    ),
+    _tool(
+        "get_config_stats",
+        "Remote Config delivery totals, unique players, per-variable value sources, client "
+        "failures, server refusals, latency and app-version/platform breakdowns.",
+        {"days": {"type": "integer", "minimum": 1, "maximum": 90}},
     ),
     _tool(
         "list_audiences",
@@ -243,6 +249,7 @@ EXPERIMENT_TOOLS = [
 EXPERIMENT_LABELS = {
     "get_config": "Reading the remote config",
     "get_config_health": "Checking config delivery",
+    "get_config_stats": "Reading config fetch stats",
     "list_audiences": "Reading audiences",
     "preview_audience": "Sizing an audience",
     "list_experiments": "Reading the tests",
@@ -307,6 +314,10 @@ class ExperimentTools:
     def tool_get_config_health(self, run, game_id, args):
         self._ai_mode(game_id)
         return remote_config.health(self.storage, game_id, int(args.get("days") or 7))
+
+    def tool_get_config_stats(self, run, game_id, args):
+        self._ai_mode(game_id)
+        return remote_config_stats.read(self.storage, game_id, int(args.get("days") or 7))
 
     def tool_list_audiences(self, run, game_id, args):
         self._ai_mode(game_id)

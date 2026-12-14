@@ -238,6 +238,17 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     read_cache = (
         ReadCache(settings.read_cache_seconds, settings.read_cache_bytes) if admin else None
     )
+    from .remote_config_stats import DeliveryBuffer
+
+    config_stats = DeliveryBuffer()
+
+    def note_config_stats(*args, **kwargs):
+        """A telemetry bug must never change the config endpoint's response."""
+        try:
+            config_stats.record(*args, **kwargs)
+        except Exception as error:
+            logger.warning("Could not buffer Remote Config stats (%s)", type(error).__name__)
+
     nutbot = NutBot(
         settings, storage, accounts, invalidate_reads=read_cache.invalidate if admin else None
     )
@@ -364,7 +375,22 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
                     await asyncio.to_thread(storage.usage.drain)
             else:
                 close_old_key_requests()
-                yield
+                stop = asyncio.Event()
+
+                async def config_stats_loop():
+                    while not stop.is_set():
+                        try:
+                            await asyncio.wait_for(stop.wait(), timeout=30)
+                        except TimeoutError:
+                            await asyncio.to_thread(config_stats.flush, app.state.clickhouse)
+
+                flusher = asyncio.create_task(config_stats_loop())
+                try:
+                    yield
+                finally:
+                    stop.set()
+                    await flusher
+                    await asyncio.to_thread(config_stats.flush, app.state.clickhouse)
 
     def current(request: Request) -> Principal:
         """Who is calling; for game routes, also whether they may see that game."""
@@ -414,6 +440,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     app.state.accounts = accounts
     app.state.nutbot = nutbot
     app.state.connect = connect
+    app.state.config_stats = config_stats
     if admin:
         app.state.read_cache = read_cache
         app.add_middleware(usage.UsageMiddleware, usage=storage.usage)
@@ -422,6 +449,18 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     @app.exception_handler(StarletteHTTPException)
     async def usage_http_error(request, exception):
         usage.note(outcome=usage.outcome_for(exception.status_code, exception.detail))
+        if not admin and request.url.path == "/v1/config":
+            game_id = getattr(request.state, "game_id", None)
+            meta = getattr(request.state, "config_stats_meta", {})
+            if game_id and getattr(request.state, "config_stats_enabled", False):
+                outcome = (
+                    "rate_limited"
+                    if exception.status_code == 429
+                    else "refused"
+                    if exception.status_code in (401, 403)
+                    else "error"
+                )
+                note_config_stats(game_id, meta, outcome, player=meta.get("player"))
         return await http_exception_handler(request, exception)
 
     @app.exception_handler(RequestValidationError)
@@ -525,23 +564,55 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         @app.post("/v1/config")
         def remote_config_answer(
             body: ConfigRequest,
+            request: Request,
             x_api_key: Annotated[str | None, Header()] = None,
             cf_ipcountry: Annotated[str | None, Header()] = None,
             if_none_match: Annotated[str | None, Header()] = None,
         ):
             game_id = storage.authorize_ingest(x_api_key, counted=False)
-            request = body.model_dump()
-            if not config_limiter.allow(game_id, remote_config.player_of(request)):
+            payload = body.model_dump()
+            request.state.game_id = game_id
+            request.state.config_stats_meta = {
+                **payload,
+                "player": remote_config.player_of(payload),
+            }
+            enabled = features.enabled(storage, game_id)
+            request.state.config_stats_enabled = enabled
+            if not config_limiter.allow(game_id, remote_config.player_of(payload)):
                 raise HTTPException(429, "Too many config requests", headers={"Retry-After": "60"})
             # Off is an answer, not an error: the game drops the values it had cached.
-            if features.enabled(storage, game_id):
-                answer = remote_config.answer(
-                    storage, config_cache, game_id, request, normalize_country(cf_ipcountry)
-                )
+            if enabled:
+                try:
+                    answer = remote_config.answer(
+                        storage, config_cache, game_id, payload, normalize_country(cf_ipcountry)
+                    )
+                except StarletteHTTPException:
+                    raise
+                except Exception:
+                    note_config_stats(
+                        game_id,
+                        payload,
+                        "error",
+                        player=remote_config.player_of(payload),
+                    )
+                    raise
             else:
                 answer = remote_config.empty_answer(3600, off=True)
+                answer.update(_sources={}, _outcome="no_config")
+            sources = answer.pop("_sources", {})
+            outcome = answer.pop("_outcome", "served")
             tag = remote_config.etag(answer)
-            if tag in (if_none_match, (body.have or {}).get("etag")):
+            not_modified = tag in (if_none_match, (body.have or {}).get("etag"))
+            if enabled:
+                note_config_stats(
+                    game_id,
+                    payload,
+                    outcome,
+                    version=answer.get("config_version", 0),
+                    variables={} if not_modified else sources,
+                    player=remote_config.player_of(payload),
+                )
+            if not_modified:
                 return Response(status_code=304, headers={"ETag": tag})
             return JSONResponse(
                 {**answer, "etag": tag}, headers={"ETag": tag, "Cache-Control": "no-store"}

@@ -128,6 +128,7 @@ Counted: 28 registry + 29 per game = 57 SQLite tables move.
 |---|---|
 | `mcp_key_use` (050) | SQLite bumped `mcp_keys.calls` on every MCP call. Rewriting the whole key row per call would race with an admin editing the key; per-day use rows (summed on read) never touch the key |
 | `experiment_alerts_seen` (080) | SQLite flipped `seen` on alert rows the worker wrote. One "seen through id" mark per game keeps the alert log append-only with one writer each |
+| `config_delivery_stats` (150) | Per-request outcomes and per-variable source counts from `/v1/config`; ingest buffers bounded batches, hashes player IDs, and readers sum requests plus `uniqExact` players across append-only MergeTree rows. Rows expire after 90 days |
 
 ---
 

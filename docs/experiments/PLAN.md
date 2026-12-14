@@ -39,6 +39,13 @@ thresholds or at their time limit. Self-adjusting tests reserve some exploration
 assignments toward arms performing well. Changes to what players get create a published config
 version, with test activity in the game's timeline and audit log.
 
+## Config delivery counts
+
+The ingest process also buffers bounded per-request and per-variable delivery counters in memory,
+then flushes them about every 30 seconds to `config_delivery_stats`. Player IDs are SHA-256 hashed;
+the admin combines server replies and value provenance with SDK `Applied` launch and latency
+reports and `FetchFailed` reasons. This telemetry is best effort and expires after 90 days.
+
 ## Planner and NutBot
 
 With AI set to Propose, the planner uses the existing NutBot harness and can be woken by a

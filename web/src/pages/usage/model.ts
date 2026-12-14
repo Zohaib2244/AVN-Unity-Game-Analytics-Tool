@@ -69,6 +69,7 @@ export const routeNames: Record<string, string> = {
   '/v1/games/{game_id}/remote-config/versions': 'Config · Versions',
   '/v1/games/{game_id}/remote-config/audit': 'Config · Changes',
   '/v1/games/{game_id}/remote-config/health': 'Config · Delivery',
+  '/v1/games/{game_id}/remote-config/stats': 'Config · Fetch stats',
   '/v1/games/{game_id}/audiences': 'Audiences',
   '/v1/games/{game_id}/audiences/preview': 'Audiences · Preview',
   '/v1/games/{game_id}/experiments': 'Tests',

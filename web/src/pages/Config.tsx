@@ -4,7 +4,7 @@
 import { useState, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from '@tanstack/react-router';
-import { Button, Segmented, Tag } from '@avn/ui';
+import { Button, Tag } from '@avn/ui';
 import { errorMessage, useRead, write } from '@/api';
 import { useSession } from '@/app/session';
 import { displayDate, number, whenText } from '@/lib/format';
@@ -13,13 +13,13 @@ import { ConfirmDelete, ConfirmDialog, DialogShell, Empty, Heading, Skeleton, us
 import { CountryPicker } from '@/components/CountryPicker';
 import { Field, FormError } from '@/components/forms';
 import { Swap } from '@/components/panels';
-import { Share } from '@/components/Share';
 import { actionWords, auditDetail, auditTarget, changeWords, serverMessage, targetingWords, typeLabel, valueText } from './experiments/model';
 import { Switch } from './experimental/parts';
 import { Facts, LEAD_ONLY, Region, RemoteConfigGate, Tabs, configPath, useAudiences, useConfig, useRoles, useTab } from './experiments/parts';
-import type { Audience, AuditRow, ConfigHealth, ConfigOverview, ConfigSettings, ConfigVersion, Override, VariableRequest } from './experiments/types';
+import type { Audience, AuditRow, ConfigOverview, ConfigSettings, ConfigVersion, Override, VariableRequest } from './experiments/types';
 import { OverrideDrawer, VariableDrawer } from './config/editors';
 import { Parameters } from './config/Parameters';
+import { Delivery } from './config/Delivery';
 
 const TABS = ['variables', 'overrides', 'requests', 'history', 'delivery', 'settings'] as const;
 type Tab = (typeof TABS)[number];
@@ -280,44 +280,6 @@ function History({ game, current }: { game: Game; current: number | null }): Rea
         message="Its values become a new version, and players get them on their next fetch. Your unpublished changes stay in the draft."
         onConfirm={async () => { const result = await write<{ version: number }>(`${configPath(game)}/rollback`, { method: 'POST', body: JSON.stringify({ version: restoring!.version }) }); toast(`Version ${restoring!.version} restored as version ${result.version}.`); }} />
     </>
-  );
-}
-
-/* ─── Delivery health ─── */
-const DAYS = [{ value: '7', label: '7 days' }, { value: '14', label: '14 days' }, { value: '30', label: '30 days' }];
-const SOURCE_WORDS: Record<string, string> = { fresh: 'Fresh from the server', cached: 'Cached on the device', default: 'Built-in defaults' };
-
-function Delivery({ game }: { game: Game }): ReactElement {
-  const [days, setDays] = useState('7');
-  const path = `${configPath(game)}/health?days=${days}`;
-  const query = useRead<ConfigHealth>(path);
-  return (
-    <Region query={query} path={path} skeleton={<Skeleton rows={4} columns={3} />}>{(health) => {
-      const sources = Object.entries(health.sources).sort((a, b) => b[1] - a[1]);
-      const reasons = Object.entries(health.failure_reasons).sort((a, b) => b[1] - a[1]);
-      const versions = Object.entries(health.by_app_version).sort((a, b) => (b[1].applied + b[1].failed) - (a[1].applied + a[1].failed));
-      return (
-        <>
-          <div className="xp-answer-row"><p className="answer-line">{health.summary}{health.published_version == null ? ' Add a variable and publish it first.' : ''}</p><Segmented label="Days" value={days} onChange={setDays} options={DAYS} /></div>
-          {health.tests_missing_keys.map((item) => <p key={item.experiment_id} className="xp-warning" role="alert"><Tag kind="warn">Test can’t reach every build</Tag> {item.keys.join(', ')} isn’t in version {item.versions_without_keys.join(', ')}.</p>)}
-          {health.reports && (sources.length > 1 || reasons.length || versions.length > 1) ? <div className="xp-grid">
-            {sources.length > 1 ? <section className="panel">
-              <div className="panel-header"><h2>Launches by where config came from</h2></div>
-              <table className="xp-table"><tbody>{sources.map(([source, count]) => <tr key={source}><td>{SOURCE_WORDS[source] ?? source}</td><td className="num"><Share part={count} whole={health.applied} unit="launches" /></td></tr>)}</tbody></table>
-            </section> : null}
-            {reasons.length ? <section className="panel">
-              <div className="panel-header"><h2>Failed fetches</h2></div>
-              <table className="xp-table"><tbody>{reasons.map(([reason, count]) => <tr key={reason}><td>{reason.replace(/_/g, ' ')}</td><td className="num"><Share part={count} whole={health.failed} unit="events" /></td></tr>)}</tbody></table>
-            </section> : null}
-            {versions.length > 1 ? <section className="panel">
-              <div className="panel-header"><h2>By app version</h2></div>
-              <table className="xp-table xp-stack"><thead><tr><th>Version</th><th className="num">Got config</th><th className="num">Failed</th></tr></thead>
-                <tbody>{versions.map(([version, row]) => <tr key={version}><td data-label="Version">{version}</td><td className="num" data-label="Got config">{number(row.applied)}</td><td className="num" data-label="Failed">{number(row.failed)}</td></tr>)}</tbody></table>
-            </section> : null}
-          </div> : null}
-        </>
-      );
-    }}</Region>
   );
 }
 
