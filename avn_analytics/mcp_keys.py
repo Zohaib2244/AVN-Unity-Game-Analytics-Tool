@@ -1,7 +1,9 @@
-"""Keys for the read-only MCP server (see mcp_server.py).
+"""Keys for the MCP server (see mcp_server.py).
 
 An admin makes a key, names it and picks what it may read: whole workspaces (including games
-added to them later) and/or single games. A key never writes anything. The key text is kept
+added to them later) and/or single games. A key only reads unless the admin lets it write
+(mcp_write.py: findings, the next-build list and config drafts), which a key used in a link
+can't, because addresses end up in logs. The key text is kept
 as is, so the admin can show it again and hand it to someone; whoever holds it can read what
 it allows, so switch it off or regenerate it when it leaks. A key is sent in the
 `Authorization: Bearer` header; a key that has `url_access` on may also be put in the URL path,
@@ -69,6 +71,7 @@ class McpKeys:
         item["game_ids"] = json.loads(item["game_ids"])
         item["url_access"] = bool(item["url_access"])
         item["enabled"] = bool(item["enabled"])
+        item["can_write"] = bool(item.get("can_write"))
         return item
 
     def _use_totals(self, key_id=None):
@@ -158,8 +161,14 @@ class McpKeys:
             raise HTTPException(400, "Give the key a name of 1 to 80 characters")
         return name
 
-    def create(self, actor, name, workspace_ids, game_ids, url_access=False):
+    @staticmethod
+    def _checked_access(url_access, can_write):
+        if url_access and can_write:
+            raise HTTPException(400, "A key that works as a link can't write. Use a second key.")
+
+    def create(self, actor, name, workspace_ids, game_ids, url_access=False, can_write=False):
         name = self._name(name)
+        self._checked_access(url_access, can_write)
         records = self.storage.records
         with registry_lock:
             workspace_ids, game_ids = self._checked_scope(workspace_ids, game_ids)
@@ -174,6 +183,7 @@ class McpKeys:
                         "workspace_ids": workspace_ids,
                         "game_ids": game_ids,
                         "url_access": bool(url_access),
+                        "can_write": bool(can_write),
                         "created_by": getattr(actor, "email", str(actor)),
                         "created_at": timestamp(),
                     }
@@ -193,6 +203,8 @@ class McpKeys:
             )
             enabled = bool(changes.get("enabled", key["enabled"]))
             url_access = bool(changes.get("url_access", key["url_access"]))
+            can_write = bool(changes.get("can_write", key.get("can_write")))
+            self._checked_access(url_access, can_write)
             row = records.one("mcp_keys", id=key_id)
             records.write(
                 "mcp_keys",
@@ -204,6 +216,7 @@ class McpKeys:
                         "game_ids": game_ids,
                         "enabled": enabled,
                         "url_access": url_access,
+                        "can_write": can_write,
                     }
                 ],
             )

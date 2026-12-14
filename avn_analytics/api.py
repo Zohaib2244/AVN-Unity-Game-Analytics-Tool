@@ -43,6 +43,7 @@ from . import (
     events,
     features,
     game_info,
+    game_memory,
     group_library,
     highlights,
     ingest_meter,
@@ -242,7 +243,13 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
     )
     mcp_keys = McpKeys(storage, accounts)
     connect = Connect(storage, accounts, settings)
-    mcp_server = McpServer(settings, accounts, nutbot, mcp_keys)
+    mcp_server = McpServer(
+        settings,
+        accounts,
+        nutbot,
+        mcp_keys,
+        invalidate_reads=read_cache.invalidate if admin else None,
+    )
     export_slot = BoundedSemaphore(1)
 
     async def usage_loop(stop):
@@ -644,6 +651,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             [str(item) for item in body.workspace_ids],
             [str(item) for item in body.game_ids],
             body.url_access,
+            body.can_write,
         )
         return mcp_key_view(request, key)
 
@@ -2182,6 +2190,28 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         if row["actor"] != principal.email:
             manager(game_id, principal)
         releases.delete_note(storage, str(game_id), str(note_id))
+
+    @admin_api.get("/v1/games/{game_id}/next-build")
+    def next_build_list(game_id: UUID, principal: Current):
+        usage.mark("registry")
+        return game_memory.next_build(storage, str(game_id))
+
+    @admin_api.post("/v1/games/{game_id}/next-build", status_code=201)
+    def next_build_add(game_id: UUID, body: game_memory.NextBuildIn, principal: Current):
+        return game_memory.add_item(storage, str(game_id), body, principal.email)
+
+    @admin_api.patch("/v1/games/{game_id}/next-build/{item_id}")
+    def next_build_change(
+        game_id: UUID, item_id: UUID, body: game_memory.NextBuildChange, principal: Current
+    ):
+        return game_memory.change_item(storage, str(game_id), str(item_id), body)
+
+    @admin_api.delete("/v1/games/{game_id}/next-build/{item_id}", status_code=204)
+    def next_build_delete(game_id: UUID, item_id: UUID, principal: Current):
+        row = game_memory.item(storage, str(game_id), str(item_id))
+        if row["actor"] != principal.email:
+            manager(game_id, principal)
+        game_memory.delete_item(storage, str(game_id), str(item_id))
 
     add_config_routes(admin_api, storage, Current, Manager)
     app.include_router(admin_api)

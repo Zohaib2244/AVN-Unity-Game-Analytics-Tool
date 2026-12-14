@@ -907,6 +907,7 @@ class McpKeyCreate(StrictModel):
     workspace_ids: list[UUID] = Field(default_factory=list, max_length=200)
     game_ids: list[UUID] = Field(default_factory=list, max_length=200)
     url_access: bool = False
+    can_write: bool = False
 
 
 class McpKeyUpdate(StrictModel):
@@ -915,6 +916,7 @@ class McpKeyUpdate(StrictModel):
     game_ids: list[UUID] | None = Field(default=None, max_length=200)
     url_access: bool | None = None
     enabled: bool | None = None
+    can_write: bool | None = None
 
 
 class WorkspaceCreate(StrictModel):

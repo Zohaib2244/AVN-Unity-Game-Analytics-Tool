@@ -37,6 +37,7 @@ TOMBSTONES = frozenset(
         "game_features",
         "rc_overrides",
         "history_notes",
+        "next_build",
     }
 )
 VERSIONED = TOMBSTONES | {

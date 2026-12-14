@@ -1,12 +1,15 @@
-"""The read-only MCP server for outside agents (Claude Code, Codex, the Claude app, ...).
+"""The MCP server for outside agents (Claude Code, Codex, the Claude app, ...).
 
 NutBot's tools already answer most questions; this serves the ones that only read, to anyone
-holding an MCP key (mcp_keys.py). The list below is the whole surface: a tool that is not named
-here cannot be called, whatever its name, so a new NutBot tool that changes data stays out until
-someone adds it on purpose (tests/test_mcp.py checks that nothing here can write).
+holding an MCP key (mcp_keys.py). The list below is the whole NutBot surface: a tool that is not
+named here cannot be called, whatever its name, so a new NutBot tool that changes data stays out
+until someone adds it on purpose (tests/test_mcp.py checks that a read key can't write).
 
-A key sees only the games its scope allows; every call also runs with no rights to write, and
-the tools' own date and filter defaults are replaced by "the last 30 days, test data hidden".
+A key the admin lets write also gets mcp_write.py's tools: they keep the game's memory and draft
+config, and never change what players get.
+
+A key sees only the games its scope allows; NutBot's tools run with no rights to write, and their
+own date and filter defaults are replaced by "the last 30 days, test data hidden".
 """
 
 import copy
@@ -17,8 +20,9 @@ from collections import defaultdict, deque
 
 from fastapi import HTTPException
 
-from . import mcp_protocol, usage
+from . import mcp_protocol, mcp_write, usage
 from .nutbot import TOOLS, Run
+from .nutbot_base import ToolError
 from .nutbot_extras import EXTRA_READ_ONLY
 from .nutbot_playertools import PLAYER_READ_ONLY
 from .nutbot_systems import SYSTEM_READ_ONLY
@@ -66,6 +70,18 @@ INSTRUCTIONS = (
     "kept short, so ask for a narrower range or fewer rows when one is cut."
 )
 
+# Said instead of the read-only instructions to a key that may write.
+MANAGER_INSTRUCTIONS = (
+    "You help manage mobile games. Call list_games first, then pass game_id to every other tool. "
+    "Before advising, read get_history (builds, config changes, findings, decisions) and "
+    "get_next_build, so you don't repeat what was already tried. Judge results from the "
+    "analytics tools and say how many players they rest on. Record what you learn or what is "
+    "decided with record_finding. Put changes that need a build in add_to_next_build, and mark "
+    "them done with the version once they ship. Change config only with draft_config_value and "
+    "tell the person to publish it: you never change what players get. Dates are YYYY-MM-DD in "
+    "UTC; editor and development builds are left out unless include_test_data is true."
+)
+
 LIST_GAMES = {
     "name": "list_games",
     "description": "The games this key can read: id, name, platform, bundle id and workspace. "
@@ -102,12 +118,21 @@ def external_tool(tool):
     return tool
 
 
+def write_tool(tool):
+    """A writing tool as an outside agent sees it."""
+    listed = external_tool(tool)
+    reads = tool["name"] in mcp_write.READS
+    listed["annotations"]["readOnlyHint"] = reads
+    return listed
+
+
 class McpServer:
-    def __init__(self, settings, accounts, nutbot, keys):
+    def __init__(self, settings, accounts, nutbot, keys, invalidate_reads=None):
         self.settings = settings
         self.accounts = accounts
         self.nutbot = nutbot
         self.keys = keys
+        self.invalidate_reads = invalidate_reads
         self._recent = defaultdict(deque)
         self._lock = threading.Lock()
         self._query_slots = threading.BoundedSemaphore(settings.mcp_concurrent_queries)
@@ -123,16 +148,22 @@ class McpServer:
             "openWorldHint": False,
         }
         self.tools = [list_games, *(external_tool(by_name[name]) for name in READ_ONLY_TOOLS)]
+        self.write_tools = [write_tool(tool) for tool in mcp_write.WRITE_TOOLS]
+
+    def _names(self, key):
+        extra = mcp_write.WRITE_NAMES if key.get("can_write") else ()
+        return (*LOCAL_TOOLS, *READ_ONLY_TOOLS, *extra)
 
     # ---- one JSON-RPC message from someone holding a key
 
     def handle(self, key, payload):
+        writes = bool(key.get("can_write"))
         return mcp_protocol.handle(
             payload,
-            tools=self.tools,
+            tools=[*self.tools, *self.write_tools] if writes else self.tools,
             call=lambda name, arguments: self._call(key, name, arguments),
             name="avn-analytics",
-            instructions=INSTRUCTIONS,
+            instructions=MANAGER_INSTRUCTIONS if writes else INSTRUCTIONS,
         )
 
     def _within_rate(self, key_id):
@@ -147,7 +178,7 @@ class McpServer:
         return True
 
     def _call(self, key, name, arguments):
-        if name in (*LOCAL_TOOLS, *READ_ONLY_TOOLS):
+        if name in self._names(key):
             usage.note(what=name, shape=usage.argument_shape(arguments))
         text, error = self._call_tool(key, name, arguments)
         if error:
@@ -155,7 +186,7 @@ class McpServer:
         return text, error
 
     def _call_tool(self, key, name, arguments):
-        if not isinstance(arguments, dict) or name not in (*LOCAL_TOOLS, *READ_ONLY_TOOLS):
+        if not isinstance(arguments, dict) or name not in self._names(key):
             return f"There is no tool called {name}.", True
         needs_slot = name != "list_games"
         # Return a tool error immediately so excess queries never queue in the admin server.
@@ -187,6 +218,8 @@ class McpServer:
         if game_id not in {game["id"] for game in games}:
             return "You can't look at that game.", True
         usage.note(game_id=game_id)
+        if name in mcp_write.WRITE_NAMES:
+            return self._write(key, game_id, name, arguments)
         run = Run(
             token="mcp",
             principal=self.keys.principal(key),
@@ -196,6 +229,18 @@ class McpServer:
             defaults=self.nutbot._defaults({}),
         )
         return self.nutbot._answer_tool(run, name, {**arguments, "game_id": game_id})
+
+    def _write(self, key, game_id, name, arguments):
+        actor = self.keys.principal(key).email
+        try:
+            result = mcp_write.run(self.nutbot.storage, game_id, name, arguments, actor)
+        except ToolError as error:
+            return str(error), True
+        except HTTPException as error:
+            return str(error.detail), True
+        if name not in mcp_write.READS and self.invalidate_reads:
+            self.invalidate_reads(game_id)
+        return json.dumps(result, ensure_ascii=False, default=str), False
 
     def _list_games(self, games):
         names = self.accounts.workspace_names()

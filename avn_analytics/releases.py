@@ -28,7 +28,7 @@ from .models import timestamp
 MIN_PLAYERS = 3  # a build seen by fewer, with no release record, is somebody's test build
 MAX_ENTRIES = 300
 MAX_CHANGES = 100
-NOTE_KINDS = ("ads", "marketing", "store", "balance", "outage", "other")
+NOTE_KINDS = ("finding", "decision", "ads", "marketing", "store", "balance", "outage", "other")
 DICTIONARY_ACTIONS = {
     "dictionary.set": "edited",
     "dictionary.delete": "removed",
@@ -83,7 +83,9 @@ class HistoryNoteIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     at: datetime
-    kind: Literal["ads", "marketing", "store", "balance", "outage", "other"] = "other"
+    kind: Literal[
+        "finding", "decision", "ads", "marketing", "store", "balance", "outage", "other"
+    ] = "other"
     title: Annotated[str, Field(min_length=1, max_length=120)]
     details: Annotated[str, Field(max_length=2000)] = ""
 
