@@ -99,15 +99,22 @@ describe('audience rules', () => {
   });
   it('turns the shared rule rows into event conditions and back', () => {
     const rows = [
-      { event: 'AD_ANALYSIS', param: 'FORMAT', op: 'eq', value: 'Rewarded, Interstitial', does: 'did' as const },
-      { event: 'Shop', param: '', op: 'eq', value: '', does: 'didnt' as const },
+      { event: 'AD_ANALYSIS', param: 'FORMAT', op: 'eq', value: 'Rewarded, Interstitial', does: 'did' as const, min_count: 2, days: 7 },
+      { event: 'Shop', param: '', op: 'eq', value: '', does: 'didnt' as const, min_count: 1, days: 30 },
     ];
     const { conditions, error } = toEventConditions(rows);
     expect(error).toBe('');
-    expect(conditions).toEqual([{ event: 'AD_ANALYSIS', param: 'FORMAT', values: ['Rewarded', 'Interstitial'], missing: false }, { event: 'Shop', missing: true }]);
+    expect(conditions).toEqual([{ event: 'AD_ANALYSIS', param: 'FORMAT', values: ['Rewarded', 'Interstitial'], op: 'eq', missing: false, min_count: 2, days: 7 }, { event: 'Shop', missing: true, min_count: 1, days: 30 }]);
     expect(fromEventConditions(conditions)).toEqual(rows);
-    expect(toEventConditions([{ ...rows[0]!, op: 'gt' }]).error).toMatch(/equals/);
+    expect(toEventConditions([{ ...rows[0]!, op: 'gt', value: '5' }]).conditions[0]).toMatchObject({ op: 'gt', value: '5' });
+    expect(toEventConditions([{ ...rows[0]!, op: 'gt', value: 'high' }]).error).toMatch(/number/);
+    expect(toEventConditions([{ ...rows[0]!, op: 'ne' }]).conditions[0]).toMatchObject({ op: 'neq', values: ['Rewarded', 'Interstitial'] });
     expect(toEventConditions([{ ...rows[0]!, value: ' ' }]).error).toMatch(/Give a value/);
+  });
+  it('fills defaults when reading rules saved before event counts and windows existed', () => {
+    expect(fromEventConditions([{ event: 'Shop', missing: true }])).toEqual([
+      { event: 'Shop', param: '', op: 'eq', value: '', does: 'didnt', min_count: 1, days: 30 },
+    ]);
   });
 });
 

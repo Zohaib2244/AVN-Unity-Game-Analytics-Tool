@@ -8,7 +8,10 @@ access can prepare drafts. Only an admin can change the game's AI mode and plann
 
 Audience rules can combine device and request data with behaviour from event history. The config
 service checks static rules on each request. A background pass computes behavioural memberships
-for players active in the last 30 days. Audience edits publish a fresh snapshot when the audience
+for players active in the last 30 days. Custom event rules can count an event at least N times
+inside a 1–30 day window, optionally matching a parameter with equality, inequality, contains or
+numeric comparisons. “Didn't” rules match players with fewer than N qualifying events; old rules
+default to one event in 30 days. Audience edits publish a fresh snapshot when the audience
 is in use. The pass replaces membership generations when the audience rules change.
 
 A test needs a published config and a build manifest containing its keys. The first variant is the

@@ -35,7 +35,7 @@ export type ConfigHealth = {
 
 /* ─── audiences ─── */
 export type NumberRange = { min?: number | null; max?: number | null };
-export type EventCondition = { event: string; param?: string | null; values?: string[]; missing?: boolean };
+export type EventCondition = { event: string; param?: string | null; values?: string[]; missing?: boolean; min_count?: number; days?: number; op?: 'eq' | 'neq' | 'contains' | 'gt' | 'gte' | 'lt' | 'lte'; value?: string | null };
 export type AudienceRules = {
   platforms?: string[]; countries?: string[]; min_version?: string | null; max_version?: string | null;
   device_tiers?: Array<'low' | 'mid' | 'high'>; ram_mb?: NumberRange | null; days_since_install?: NumberRange | null;

@@ -17,7 +17,7 @@ import { LEAD_ONLY, audiencesPath, catalogPath, useDebounced } from '../experime
 import type { Audience, AudiencePreview } from '../experiments/types';
 import { CONDITIONS, draftFromRules, isFilled, previewWords, rulesFromDraft, without, type AudienceDraft, type ConditionId, type RangeText } from './model';
 
-const blankRule = (): AudienceEventRule => ({ event: '', param: '', op: 'eq', value: '', does: 'did' });
+const blankRule = (): AudienceEventRule => ({ event: '', param: '', op: 'eq', value: '', does: 'did', min_count: 1, days: 30 });
 const TIERS = [{ value: 'low', label: 'Low-end' }, { value: 'mid', label: 'Mid' }, { value: 'high', label: 'High-end' }] as const;
 const PAYERS = [{ value: 'yes', label: 'Has paid' }, { value: 'no', label: 'Never paid' }] as const;
 const INSTALLS = [{ value: 'yes', label: 'Organic' }, { value: 'no', label: 'Paid' }] as const;
@@ -84,7 +84,13 @@ export function AudienceEditor({ game, open: isOpen, audience: target, lead, onC
       case 'seen': return <Between id="aud-seen" label="Days since last seen" value={draft.seen} onChange={(seen) => set({ seen })} />;
       case 'events': return (
         <RuleList<AudienceEventRule> rules={draft.events} catalog={catalog.data ?? { events: [] }} blank={blankRule} onChange={(events) => set({ events })} addLabel="Add event" empty=""
-          before={(rule, _index, update) => <select className="rule-op" aria-label="Did or didn’t" value={rule.does} onChange={(event) => update({ does: event.target.value as AudienceEventRule['does'] })}><option value="did">Sent</option><option value="didnt">Never sent</option></select>} />
+          before={(rule, _index, update) => <select className="rule-op" aria-label="Did or didn’t" value={rule.does} onChange={(event) => update({ does: event.target.value as AudienceEventRule['does'] })}><option value="did">Did</option><option value="didnt">Didn’t</option></select>}
+          after={(rule, _index, update) => <div className="aud-event-window">
+            <label>{rule.does === 'did' ? 'at least' : 'fewer than'} <input aria-label={rule.does === 'did' ? 'At least this many times' : 'Fewer than this many times'} type="number" min={1} max={1000000} value={rule.min_count} onChange={(event) => update({ min_count: Number(event.target.value) })} /> times</label>
+            <label>in the last <input aria-label="Event look-back days" type="number" min={1} max={30} value={rule.days} onChange={(event) => update({ days: Number(event.target.value) })} /> days</label>
+          </div>}
+          needTags allowedOps={['eq', 'ne', 'contains', 'gt', 'gte', 'lt', 'lte']}
+          opLabels={{ eq: 'is', ne: 'is not', contains: 'contains', gt: 'is more than', gte: 'is at least', lt: 'is less than', lte: 'is at most' }} />
       );
       case 'random': return <span className="suffixed"><input id="aud-random" aria-label="Random share" inputMode="decimal" placeholder="10" value={draft.random} onChange={(event) => set({ random: event.target.value })} />% of the players who match</span>;
     }

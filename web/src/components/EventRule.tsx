@@ -24,6 +24,9 @@ export type RuleListProps<T extends EventRule> = {
   onChange: (rules: T[]) => void;
   before?: (rule: T, index: number, set: RuleSetter<T>, catalog: Catalog) => ReactNode;
   after?: (rule: T, index: number, set: RuleSetter<T>, catalog: Catalog) => ReactNode;
+  opLabels?: Record<string, string>;
+  allowedOps?: string[];
+  needTags?: boolean;
   addLabel?: string;
   empty?: string;
 };
@@ -40,22 +43,23 @@ function ruleOptions(items: string[], chosen: string, blank?: string): Array<{ v
 export const paramKeys = (event: CatalogEvent | undefined): string[] => (event?.params || []).map((param) => param.key);
 
 /** The event, parameter, condition and value fields of one rule. */
-export function RuleFields<T extends EventRule>({ rule, catalog, set, listId, name = '', fixed = false, paramOnly = false, paramBlank }: { rule: T; catalog: Catalog; set: RuleSetter<T>; listId: string; /** A prefix for the fields' accessible names ("Step 2 "). */ name?: string; /** Keep all four fields in place (disabled when they do not apply), for rows laid out as a table. */ fixed?: boolean; /** Only the parameter test: the event is chosen elsewhere (the column editor's first step). */ paramOnly?: boolean; /** The parameter field's empty choice. */ paramBlank?: string }): ReactElement {
+export function RuleFields<T extends EventRule>({ rule, catalog, set, listId, name = '', fixed = false, paramOnly = false, paramBlank, opLabels, allowedOps, needTags }: { rule: T; catalog: Catalog; set: RuleSetter<T>; listId: string; /** A prefix for the fields' accessible names ("Step 2 "). */ name?: string; /** Keep all four fields in place (disabled when they do not apply), for rows laid out as a table. */ fixed?: boolean; /** Only the parameter test: the event is chosen elsewhere (the column editor's first step). */ paramOnly?: boolean; /** The parameter field's empty choice. */ paramBlank?: string; /** Plain language labels for the shared operator choices. */ opLabels?: Record<string, string>; allowedOps?: string[]; needTags?: boolean }): ReactElement {
   const event = catalog.events.find((item) => item.name === rule.event);
   const values = event?.params.find((param) => param.key === rule.param)?.values || [];
   const needsValue = !!rule.param && !valuelessOp(rule.op || 'eq');
   const noEvents = !catalog.events.length && !rule.event;
   return (
     <>
-      {paramOnly ? null : <Pick className="rule-event" field="event" label={name ? `${name}event` : 'Event'} value={rule.event} searchLabel="Search events" disabled={noEvents}
+      {paramOnly ? null : <>{needTags ? <span className="need required aud-condition-need">Required</span> : null}<Pick className="rule-event" field="event" label={name ? `${name}event` : 'Event'} value={rule.event} searchLabel="Search events" disabled={noEvents}
         options={ruleOptions(catalog.events.map((item) => item.name), rule.event, rule.event ? undefined : noEvents ? 'No events in these days' : 'Pick an event…')}
-        onChange={(event) => { if (event) set({ event, param: '', op: 'eq', value: '', ...('of' in rule ? { of: '' } : {}) } as Partial<T>); }} />}
+        onChange={(event) => { if (event) set({ event, param: '', op: 'eq', value: '', ...('of' in rule ? { of: '' } : {}) } as Partial<T>); }} /> </>}
+      {needTags ? <span className="need optional aud-condition-need">Optional</span> : null}
       <Pick className="rule-param" field="param" label={name ? `${name}parameter` : 'Only when this parameter…'} value={rule.param} searchLabel="Search parameters" disabled={!event?.params.length && !rule.param}
         options={ruleOptions(paramKeys(event), rule.param, paramBlank ?? (fixed ? 'Any parameters' : '+ only when a parameter…'))}
-        onChange={(param) => set(param ? { param, op: 'exists', value: '' } as Partial<T> : { param: '', op: 'eq', value: '' } as Partial<T>)} />
+        onChange={(param) => set(param ? { param, op: allowedOps?.[0] ?? 'exists', value: '' } as Partial<T> : { param: '', op: 'eq', value: '' } as Partial<T>)} />
       {rule.param || fixed ? (
         <select className="rule-op" data-field="op" aria-label={name ? `${name}condition` : 'Condition'} disabled={!rule.param} value={rule.op || 'eq'} onChange={(e) => set((valuelessOp(e.target.value) ? { op: e.target.value, value: '' } : { op: e.target.value }) as Partial<T>)}>
-          {RULE_OPS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          {RULE_OPS.filter(([key]) => !allowedOps || allowedOps.includes(key)).map(([key, label]) => <option key={key} value={key}>{opLabels?.[key] ?? label}</option>)}
         </select>
       ) : null}
       {needsValue || fixed ? (
@@ -68,7 +72,7 @@ export function RuleFields<T extends EventRule>({ rule, catalog, set, listId, na
   );
 }
 
-export function RuleList<T extends EventRule>({ rules, catalog, blank, onChange, before, after, addLabel = 'Add', empty = '' }: RuleListProps<T>): ReactElement {
+export function RuleList<T extends EventRule>({ rules, catalog, blank, onChange, before, after, opLabels, allowedOps, needTags, addLabel = 'Add', empty = '' }: RuleListProps<T>): ReactElement {
   const id = useId();
   const setAt = (index: number): RuleSetter<T> => (patch) => onChange(rules.map((rule, position) => (position === index ? { ...rule, ...patch } : rule)));
   return (
@@ -78,7 +82,7 @@ export function RuleList<T extends EventRule>({ rules, catalog, blank, onChange,
         return (
           <div className="rule-row" key={index} data-rule={index}>
             {before?.(rule, index, set, catalog)}
-            <RuleFields rule={rule} catalog={catalog} set={set} listId={`${id}-values-${index}`} />
+            <RuleFields rule={rule} catalog={catalog} set={set} listId={`${id}-values-${index}`} opLabels={opLabels} allowedOps={allowedOps} needTags={needTags} />
             {after?.(rule, index, set, catalog)}
             <button type="button" className="icon-button rule-remove" aria-label="Remove this rule" title="Remove" onClick={() => onChange(rules.filter((_, position) => position !== index))}><Ico name="close" size={14} /></button>
           </div>

@@ -76,7 +76,7 @@ export const CONDITIONS = [
   { id: 'level', label: 'Highest level completed', group: 'Player history' },
   { id: 'active', label: 'Days played', group: 'Player history' },
   { id: 'seen', label: 'Days since last seen', group: 'Player history' },
-  { id: 'events', label: 'Events in the last 30 days', group: 'Player history' },
+  { id: 'events', label: 'Custom events', group: 'Player behaviour' },
   { id: 'random', label: 'Random share of players', group: 'Sample' },
 ] as const;
 export type ConditionId = (typeof CONDITIONS)[number]['id'];

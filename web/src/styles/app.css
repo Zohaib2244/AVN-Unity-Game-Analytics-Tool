@@ -1120,7 +1120,7 @@ th.sortable.num .sort-arrow { order: -1; }
 .chip-event .rule-row > :is(select, input, .rule-pick) { width: 100%; min-width: 0; }
 .rule-row .rule-pick { max-width: 100%; }
 .rule-pick > .select { width: 100%; min-height: 38px; justify-content: space-between; font-size: var(--fs-label); }
-.rule-pick > .select span { overflow: hidden; text-overflow: ellipsis; }
+.rule-pick > .select span { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rule-pick > .select svg { flex: none; }
 .rule-pick .pop-bg { display: none; }
 /* The nested RuleFields popover uses the viewport as its containing block. */
@@ -2055,7 +2055,7 @@ button.form-section-head:focus-visible { outline: 2px solid var(--accent); outli
 
 .conditions { display: grid; gap: 10px; min-width: 0; justify-items: stretch; }
 .conditions-empty { margin: 0; color: var(--muted); }
-.condition { display: grid; gap: 8px; min-width: 0; padding: 8px 10px 12px 12px; border: var(--bw) solid var(--line); border-radius: var(--r-ctl); background: var(--panel); }
+.condition { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; padding: 8px 10px 12px 12px; border: var(--bw) solid var(--line); border-radius: var(--r-ctl); background: var(--panel); }
 .condition-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-sm); font-weight: 600; }
 .condition-remove { display: grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: var(--r-ctl); background: none; color: var(--muted); cursor: pointer; }
 .condition-remove:hover:not(:disabled) { background: var(--raise); color: var(--text); }
@@ -2129,9 +2129,16 @@ button.form-section-head:focus-visible { outline: 2px solid var(--accent); outli
 @media (prefers-reduced-motion: reduce) { .choice, .form-section-arrow, .release-pick { transition: none; } }
 .xp-fieldset.xp-variant { align-content: start; padding: 12px 14px; border: var(--bw) solid var(--line); border-radius: var(--r-card); background: var(--nested); }
 /* An event rule inside its condition box needs no second box around it. */
-.condition .rule-list { align-items: stretch; gap: 8px; }
-.condition .rule-row { margin: 0; padding: 0; border: 0; background: none; }
+.condition .rule-list { width: 100%; min-width: 0; align-items: stretch; gap: 8px; }
+.condition .rule-row { width: 100%; min-width: 0; box-sizing: border-box; margin: 0; padding: 0; border: 0; background: none; }
 .condition .rule-row > select.rule-op[aria-label="Did or didn’t"] { min-width: 0; }
+.condition .rule-row > .rule-pick { flex: 1 1 220px; min-width: 0; max-width: 100%; }
+.condition .rule-row > .rule-pick > .select { min-width: 0; overflow: hidden; }
+.condition .rule-row > .rule-pick > .select span { flex: 1 1 0; min-width: 0; }
+.aud-event-window { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; color: var(--muted); font-size: var(--fs-label); }
+.aud-event-window label { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.aud-event-window input { width: 76px; min-width: 0; min-height: 38px; }
+.aud-condition-need { white-space: nowrap; }
 .condition .rule-list > .btn, .condition .rule-list > button:not(.icon-button) { align-self: flex-start; }
 /* A pop-up in the middle of the screen is itself moved into place, which throws a picker's screen
    position off (it opened out of sight). There the list opens in the flow, under its button. */

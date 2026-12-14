@@ -3,7 +3,7 @@ import { CONDITIONS, draftFromRules, isFilled, previewWords, rulesFromDraft, wit
 
 describe('audience drafts', () => {
   it('keeps only the rules that were filled in and round-trips them', () => {
-    const rules = { platforms: ['android'], countries: ['US', 'GB'], device_tiers: ['low' as const], ram_mb: { max: 3072 }, payer: false, level_completed: { min: 5, max: 20 }, organic: true, events: [{ event: 'Shop', missing: true }] };
+    const rules = { platforms: ['android'], countries: ['US', 'GB'], device_tiers: ['low' as const], ram_mb: { max: 3072 }, payer: false, level_completed: { min: 5, max: 20 }, organic: true, events: [{ event: 'Shop', missing: true, min_count: 1, days: 30 }] };
     const draft = draftFromRules(rules);
     expect(rulesFromDraft(draft)).toEqual({ rules, error: '' });
     expect(rulesFromDraft(draftFromRules({}))).toEqual({ rules: {}, error: '' });

@@ -254,7 +254,7 @@ def preview(storage, game_id, rules: AudienceRules, now=None):
     rules.setdefault("salt", "preview")
     now_us = _now_us(now)
     players = audience_reads.recent_players(storage, game_id, now_us - MEMBER_DAYS * DAY_US)
-    sets = audience_reads.event_sets(storage, game_id, rules)
+    sets = audience_reads.event_sets(storage, game_id, rules, now_us)
     week = now_us - 7 * DAY_US
     fortnight = now_us - 14 * DAY_US
     matched = seen_week = new = payers = 0
@@ -366,7 +366,7 @@ def refresh_step(storage, game_id, now=None, *, force=False):
         if audience_id not in pending_ids and not (row["protected"] and protected_due):
             continue
         rules = {**json.loads(row["rules"]), "salt": audience_id}
-        event_sets = audience_reads.event_sets(storage, game_id, rules)
+        event_sets = audience_reads.event_sets(storage, game_id, rules, now_us)
         matching = [
             player
             for player, data in players.items()

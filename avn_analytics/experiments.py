@@ -1073,7 +1073,7 @@ def plan(storage, game_id, query, now=None):
             "salt": query.audience_id,
         }
     players = audience_reads.recent_players(storage, game_id, now_us - 30 * DAY_US)
-    sets = audience_reads.event_sets(storage, game_id, rules)
+    sets = audience_reads.event_sets(storage, game_id, rules, now_us)
     matched = {
         player_id: player
         for player_id, player in players.items()

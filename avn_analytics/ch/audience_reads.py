@@ -3,6 +3,8 @@
 from . import filters, players
 from .filters import Binder, micros
 
+MAX_EVENT_MATCHES = 250_000
+
 
 def recent_players(storage, game_id, since_us):
     b = Binder()
@@ -39,19 +41,39 @@ def recent_players(storage, game_id, since_us):
     }
 
 
-def event_sets(storage, game_id, rules):
+def event_sets(storage, game_id, rules, now_us):
     sets = []
     for condition in rules.get("events") or []:
         b = Binder()
-        where = f"events.game_id = {b.game(game_id)} AND events.name = {b.text(condition['event'])}"
-        if key := condition.get("param"):
-            where += (
-                f" AND {filters.has(b, key)} "
-                f"AND {filters.param(b, key)} IN {b.texts(condition['values'])}"
-            )
-        rows = storage.records.query(
-            f"SELECT DISTINCT events.player AS player FROM events WHERE {where}", b.values
+        days = int(condition.get("days", 30))
+        minimum = b.integer(now_us - days * 86_400_000_000)
+        where = (
+            f"events.game_id = {b.game(game_id)} AND events.name = {b.text(condition['event'])}"
+            f" AND events.client_time >= fromUnixTimestamp64Micro({minimum}, 'UTC')"
         )
+        key = condition.get("param")
+        if key:
+            op = condition.get("op", "eq")
+            if op in ("eq", "neq"):
+                sql_op = "ne" if op == "neq" else op
+                tests = [
+                    filters.rule_test_sql(b, key, sql_op, value) for value in condition["values"]
+                ]
+                predicate = "(" + (" OR " if op == "eq" else " AND ").join(tests) + ")"
+            else:
+                predicate = filters.rule_test_sql(b, key, op, condition["value"])
+            where += f" AND {predicate}"
+        minimum_count = b.integer(condition.get("min_count", 1))
+        having = f"count() >= {minimum_count}"
+        rows = storage.records.query(
+            f"""SELECT events.player AS player FROM events FINAL
+                WHERE {where} AND events.player != ''
+                GROUP BY events.player HAVING {having}
+                LIMIT {MAX_EVENT_MATCHES + 1}""",
+            b.values,
+        )
+        if len(rows) > MAX_EVENT_MATCHES:
+            raise ValueError("This event rule matches too many players. Narrow the event window.")
         sets.append(({row["player"] for row in rows}, bool(condition.get("missing"))))
     return sets
 
