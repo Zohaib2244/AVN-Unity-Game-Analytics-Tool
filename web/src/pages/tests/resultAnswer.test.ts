@@ -25,4 +25,11 @@ describe('the result answer', () => {
     const running = test('running');
     expect(resultAnswer({ ...running, results: { ...running.results!, state: 'broken' } }, null).lead).toBe('The player split is unreliable');
   });
+
+  it('says how far a test without an answer has got, and that the first day starts small', () => {
+    const running = test('running');
+    const waiting = { ...running, ramp_until: new Date(Date.now() + 3_600_000).toISOString(), results: { ...running.results!, players: 34, metrics: {} } };
+    expect(resultAnswer(waiting, null).confidence).toBe('34 players so far. For its first day it takes only a small share, as a safety step.');
+    expect(resultAnswer({ ...waiting, ramp_until: null, results: { ...waiting.results, players: 0 } }, null).confidence).toBe('No player has reached the test yet.');
+  });
 });

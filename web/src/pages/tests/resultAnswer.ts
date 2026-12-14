@@ -5,6 +5,12 @@ export function stoppedBySafety(test: Pick<Experiment, 'end_reason'>): boolean {
   return test.end_reason === 'safety check';
 }
 
+/** How far a test without an answer has got, and why it may look slow on its first day. */
+function soFar(players: number, rampUntil: string | null): string {
+  const reached = players ? `${players.toLocaleString('en-US')} ${players === 1 ? 'player' : 'players'} so far.` : 'No player has reached the test yet.';
+  return rampUntil && Date.parse(rampUntil) > Date.now() ? `${reached} For its first day it takes only a small share, as a safety step.` : reached;
+}
+
 export function resultAnswer(test: ExperimentDetail, audienceName: string | null): { lead: string; confidence?: string; next?: string } {
   const names = Object.fromEntries(test.variants.map((variant) => [variant.id, variant.name]));
   if (test.decision) return { lead: decisionWords(test.decision, names, audienceName) };
@@ -35,6 +41,7 @@ export function resultAnswer(test: ExperimentDetail, audienceName: string | null
     : 'Let the test collect more results.';
   if (!comparison || !best || !control) return {
     lead: test.status === 'ended' ? 'No clear winner' : 'Waiting for enough results',
+    ...(test.status === 'running' ? { confidence: soFar(results?.players ?? 0, test.ramp_until) } : {}),
     next,
   };
 
