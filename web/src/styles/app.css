@@ -2021,3 +2021,8 @@ a.xp-key, button.xp-key { color: var(--accent-text); text-align: left; }
 .curve-few { fill: var(--panel); opacity: .6; pointer-events: none; }
 .scope-pop .level-scope-controls { display: grid; gap: 12px; justify-items: start; padding: 14px 16px; }
 @media (max-width: 560px) { .levels-chart .curve-tools { display: none; } }
+
+.xp-test-answer { display: grid; gap: 8px; padding: 16px; overflow-wrap: anywhere; }
+.xp-test-answer h2, .xp-test-answer p { margin: 0; }
+.xp-test-answer h2 { color: var(--text); font-size: var(--fs-lg); }
+.xp-test-answer p { color: var(--muted); }

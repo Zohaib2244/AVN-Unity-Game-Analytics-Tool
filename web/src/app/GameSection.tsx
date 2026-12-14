@@ -42,11 +42,13 @@ const LiveEventsPage = page(() => import('@/pages/LiveEvents'), 'LiveEventsPage'
 const PerformancePage = page(() => import('@/pages/Performance'), 'PerformancePage');
 const HistoryPage = page(() => import('@/pages/History'), 'HistoryPage');
 const ConfigPage = page(() => import('@/pages/Config'), 'ConfigPage');
+const AudiencesPage = page(() => import('@/pages/Audiences'), 'AudiencesPage');
+const TestsPage = page(() => import('@/pages/Tests'), 'TestsPage');
 const GameSettingsPage = page(() => import('@/pages/GameSettings'), 'GameSettingsPage');
 
 const PAGES: Record<Section, PageComponent> = {
   overview: GameOverviewPage, retention: RetentionPage, levels: LevelsPage, players: PlayersPage, sessions: SessionsPage, ads: AdsPage, acquisition: AcquisitionPage, performance: PerformancePage, exports: ExportsPage,
-  dictionary: DictionaryPage, 'event-setup': EventSetupPage, live: LiveEventsPage, history: HistoryPage, config: ConfigPage, settings: GameSettingsPage,
+  dictionary: DictionaryPage, 'event-setup': EventSetupPage, live: LiveEventsPage, history: HistoryPage, config: ConfigPage, audiences: AudiencesPage, tests: TestsPage, settings: GameSettingsPage,
 };
 
 /** The game and section of the current address, or null outside a game. Used by the shell and pages. */
