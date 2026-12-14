@@ -53,7 +53,7 @@ export function DeliveryReport({ stats, days, chart, onDays, onChart }: { stats:
   const totals = stats.totals;
   return <div className="rc-delivery">
     <div className="xp-answer-row"><p className="answer-line">{stats.summary}</p><Segmented label="Range" value={days} onChange={onDays} options={RANGES} /></div>
-    {!totals.served && !totals.applied && !totals.missed ? <div className="rc-empty"><span>Publish a config and run a build with the SDK.</span></div> : <>
+    {!totals.served && !totals.applied && !totals.missed ? null : <>
       <div className="kpis four">
         <Metric label="Served" value={number(totals.served)} note="successful server replies" />
         <Metric label="Players reached" value={number(totals.players)} note="unique players with a reply" />
