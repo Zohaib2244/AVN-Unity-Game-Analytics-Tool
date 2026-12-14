@@ -15,7 +15,44 @@ function Harness() {
   return <RuleList rules={rules} catalog={catalog} onChange={setRules} blank={(c) => ({ event: c.events[0]?.name || '', param: '', op: 'eq', value: '' })} addLabel="Add a condition" empty="No conditions yet." />;
 }
 
+type AudienceRule = EventRule & { does: 'did' | 'didnt'; min_count: number; days: number };
+function AudienceHarness() {
+  const [rules, setRules] = useState<AudienceRule[]>([{ event: 'level_start', param: 'level', op: 'eq', value: '4', does: 'did', min_count: 2, days: 7 }]);
+  const [saved, setSaved] = useState(false);
+  return <form onSubmit={(event) => { event.preventDefault(); setSaved(true); }}><RuleList rules={rules} catalog={catalog} onChange={setRules} blank={() => ({ event: '', param: '', op: 'eq', value: '', does: 'did', min_count: 1, days: 30 })} addLabel="Add event"
+    before={(rule, _index, update) => <select aria-label="Did or didn’t" value={rule.does} onChange={(event) => update({ does: event.target.value as AudienceRule['does'] })}><option value="did">Did</option><option value="didnt">Didn’t</option></select>}
+    after={(rule, _index, update) => <><label>{rule.does === 'did' ? 'at least' : 'fewer than'} <input aria-label="At least this many times" type="number" value={rule.min_count} onChange={(event) => update({ min_count: Number(event.target.value) })} /> times</label><label>in the last <input aria-label="Event look-back days" type="number" value={rule.days} onChange={(event) => update({ days: Number(event.target.value) })} /> days</label></>}
+    needTags allowedOps={['eq', 'ne', 'contains', 'gt', 'gte', 'lt', 'lte']}
+    opLabels={{ eq: 'is', ne: 'is not', contains: 'contains', gt: 'is more than', gte: 'is at least', lt: 'is less than', lte: 'is at most' }} /><button type="submit">Save</button>{saved ? <span>Saved</span> : null}</form>;
+}
+
 describe('RuleList', () => {
+  it('shows event counts, look-back and plain-language parameter operators', async () => {
+    const user = userEvent.setup();
+    render(<AudienceHarness />);
+    expect(screen.getByLabelText('Event')).toHaveTextContent('level_start');
+    expect(screen.getAllByText('Required')).toHaveLength(1);
+    expect(screen.getAllByText('Optional')).toHaveLength(1);
+    expect(screen.getByLabelText('At least this many times')).toHaveValue(2);
+    expect(screen.getByLabelText('Event look-back days')).toHaveValue(7);
+    await user.click(screen.getByLabelText('Only when this parameter…'));
+    await user.click(screen.getByRole('radio', { name: '+ only when a parameter…' }));
+    await user.click(screen.getByLabelText('Only when this parameter…'));
+    await user.click(screen.getByRole('radio', { name: 'level' }));
+    expect(screen.getByLabelText('Condition')).toHaveDisplayValue('is');
+    expect(screen.getByLabelText('Value')).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'any value' })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Did or didn’t'), { target: { value: 'didnt' } });
+    expect(screen.getByText('fewer than', { exact: false })).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('Condition'), 'gte');
+    expect(screen.getByLabelText('Condition')).toHaveDisplayValue('is at least');
+    await user.click(screen.getByLabelText('Event'));
+    const search = screen.getByRole('searchbox', { name: 'Search events' });
+    await user.type(search, 'purchase');
+    await user.keyboard('{Enter}');
+    expect(screen.queryByText('Saved')).not.toBeInTheDocument();
+  });
+
   it('opens a low catalog picker above its trigger and closes when the trigger scrolls away', async () => {
     const user = userEvent.setup();
     render(<Harness />);

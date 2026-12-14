@@ -20,7 +20,10 @@ RULES = {
         "days_since_install {min,max}, random_percent. Behaviour (from history): payer (bool), "
         "lifetime_revenue {min,max} USD, level_completed {min,max}, active_days {min,max} in "
         "the last 30 days, days_since_seen {min,max}, media_sources, campaigns, organic (bool), "
-        "events [{event, param, values, missing}]."
+        "events [{event, param, op, values or value, min_count, days, missing}]. Event rules "
+        "count matching events in the last 1-30 days; min_count defaults to 1. missing=true "
+        "matches players with fewer than min_count matching events. Parameter ops are eq/neq "
+        "(values list), contains, gt, gte, lt and lte (one value; numeric ops compare numbers)."
     ),
 }
 VARIANTS = {

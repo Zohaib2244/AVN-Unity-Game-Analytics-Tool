@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from stores import make_storage
 
 from avn_analytics import audiences, remote_config
-from avn_analytics.experiment_models import AudienceIn
+from avn_analytics.experiment_models import AudienceIn, AudienceRules, EventCondition
 from avn_analytics.models import Batch, GameCreate
 
 ACTOR = "Test lead"
@@ -89,3 +89,64 @@ def test_behaviour_audiences_and_protected_players_are_worked_out_by_the_worker(
     assert not audiences.memberships(storage, game_id, snapshot, "free-2")
     with pytest.raises(HTTPException, match="Another audience"):
         audiences.save(storage, game_id, AudienceIn(name="payers", rules={}), ACTOR, manages=True)
+
+
+def test_custom_event_conditions_count_windows_and_parameter_operators_match_preview(storage):
+    game_id = _game(storage)
+    events = []
+    for player, count, base_day in (("often", 3, 1), ("once", 1, 1), ("old", 2, 8)):
+        for index in range(count):
+            events.append(
+                _event(
+                    player,
+                    "ShopPurchase",
+                    NOW - timedelta(days=base_day, minutes=index),
+                    {"SKU": "sku-A" if index < count - 1 else "sku-B", "AMOUNT": index + 4},
+                )
+            )
+    events.append(_event("unrelated", "session_start", NOW - timedelta(days=1)))
+    _send(storage, game_id, events)
+
+    cases = [
+        ({"event": "ShopPurchase", "min_count": 2, "days": 3}, 1),
+        ({"event": "ShopPurchase", "min_count": 2, "days": 3, "missing": True}, 3),
+        ({"event": "ShopPurchase", "param": "AMOUNT", "op": "gt", "value": "4", "min_count": 2}, 1),
+        (
+            {"event": "ShopPurchase", "param": "AMOUNT", "op": "gte", "value": "5", "min_count": 2},
+            1,
+        ),
+        ({"event": "ShopPurchase", "param": "AMOUNT", "op": "lt", "value": "6"}, 3),
+        ({"event": "ShopPurchase", "param": "AMOUNT", "op": "lte", "value": "4"}, 3),
+        ({"event": "ShopPurchase", "param": "SKU", "values": ["sku-A"]}, 2),
+        ({"event": "ShopPurchase", "param": "SKU", "values": ["sku-A"], "min_count": 2}, 1),
+        ({"event": "ShopPurchase", "param": "SKU", "op": "neq", "values": ["sku-A"]}, 3),
+        ({"event": "ShopPurchase", "param": "SKU", "op": "contains", "value": "sku-"}, 3),
+    ]
+    for condition, expected in cases:
+        rules = AudienceRules.model_validate({"events": [condition]})
+        preview = audiences.preview(storage, game_id, rules, now=NOW)
+        assert preview["players_30d"] == expected, condition
+
+    rules = AudienceRules.model_validate({"events": [cases[0][0]]})
+    saved = audiences.save(
+        storage, game_id, AudienceIn(name="Frequent shop buyers", rules=rules), ACTOR, manages=True
+    )
+    assert audiences.refresh_step(storage, game_id, NOW, force=True)
+    member = next(
+        item for item in audiences.list_audiences(storage, game_id) if item["id"] == saved["id"]
+    )
+    assert member["members"] == audiences.preview(storage, game_id, rules, now=NOW)["players_30d"]
+
+
+def test_custom_event_condition_defaults_and_validation():
+    old = EventCondition.model_validate({"event": "ShopPurchase"})
+    assert old.min_count == 1 and old.days == 30 and old.op == "eq"
+    assert (
+        AudienceRules.model_validate({"events": [{"event": "ShopPurchase"}]}).events[0].days == 30
+    )
+    with pytest.raises(ValueError, match="less than or equal to 30"):
+        EventCondition.model_validate({"event": "ShopPurchase", "days": 31})
+    with pytest.raises(ValueError, match="need a number"):
+        EventCondition.model_validate(
+            {"event": "ShopPurchase", "param": "AMOUNT", "op": "gt", "value": "high"}
+        )

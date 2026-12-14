@@ -174,11 +174,32 @@ class EventCondition(Strict):
     param: Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,79}$")] | None = None
     values: list[Annotated[str, Field(max_length=128)]] = Field(default_factory=list, max_length=50)
     missing: bool = False
+    min_count: int = Field(default=1, ge=1, le=1_000_000)
+    days: int = Field(default=30, ge=1, le=30)
+    op: Literal["eq", "neq", "contains", "gt", "gte", "lt", "lte"] = "eq"
+    value: Annotated[str, Field(max_length=128)] | None = None
 
     @model_validator(mode="after")
     def complete(self):
-        if bool(self.param) != bool(self.values):
-            raise ValueError("A parameter needs values, and values need a parameter")
+        if self.op in ("eq", "neq"):
+            if bool(self.param) != bool(self.values):
+                raise ValueError("An is/is not test needs a parameter and at least one value")
+            if self.value is not None:
+                raise ValueError("Use values for is/is not tests")
+        elif self.param:
+            if self.values:
+                raise ValueError("This operator takes one value, not a list")
+            if self.value is None or not self.value.strip():
+                raise ValueError("This operator needs one value")
+            if self.op in ("gt", "gte", "lt", "lte"):
+                try:
+                    number = float(self.value)
+                except ValueError:
+                    raise ValueError("Numeric comparisons need a number") from None
+                if not math.isfinite(number):
+                    raise ValueError("Numeric comparisons need a finite number")
+        elif self.values or self.value is not None:
+            raise ValueError("A value needs a parameter")
         return self
 
 

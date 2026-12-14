@@ -237,24 +237,40 @@ export function rulesSummary(rules: AudienceRules): string {
   return parts.length ? parts.join(' · ') : 'Every player';
 }
 
-export type AudienceEventRule = EventRule & { does: 'did' | 'didnt' };
+export type AudienceEventRule = EventRule & { does: 'did' | 'didnt'; min_count: number; days: number };
 
-/** The shared event-rule rows as an audience's event conditions (audiences test a parameter for equal values only). */
+/** The shared event-rule rows as an audience's event conditions. */
 export function toEventConditions(rules: AudienceEventRule[]): { conditions: EventCondition[]; error: string } {
   const conditions: EventCondition[] = [];
   for (const rule of rules) {
     if (!rule.event) return { conditions: [], error: 'Pick an event for each event rule, or remove the rule.' };
-    if (!rule.param) { conditions.push({ event: rule.event, missing: rule.does === 'didnt' }); continue; }
-    if ((rule.op || 'eq') !== 'eq') return { conditions: [], error: `Audiences can only check that ${rule.param} equals a value.` };
-    const values = rule.value.split(',').map((item) => item.trim()).filter(Boolean);
-    if (!values.length) return { conditions: [], error: `Give a value for ${rule.param}.` };
-    conditions.push({ event: rule.event, param: rule.param, values, missing: rule.does === 'didnt' });
+    if (!Number.isInteger(rule.min_count) || rule.min_count < 1 || rule.min_count > 1_000_000) return { conditions: [], error: 'Event count must be from 1 to 1,000,000.' };
+    if (!Number.isInteger(rule.days) || rule.days < 1 || rule.days > 30) return { conditions: [], error: 'Event look-back must be from 1 to 30 days.' };
+    const op = rule.op || 'eq';
+    const condition: EventCondition = { event: rule.event, missing: rule.does === 'didnt', min_count: rule.min_count, days: rule.days };
+    if (rule.param) {
+      condition.param = rule.param;
+      if (op === 'eq' || op === 'ne') {
+        const values = rule.value.split(',').map((item) => item.trim()).filter(Boolean);
+        if (!values.length) return { conditions: [], error: `Give a value for ${rule.param}.` };
+        condition.op = op === 'ne' ? 'neq' : 'eq';
+        condition.values = values;
+      } else {
+        if (!rule.value.trim()) return { conditions: [], error: `Give a value for ${rule.param}.` };
+        if (['gt', 'gte', 'lt', 'lte'].includes(op) && !Number.isFinite(Number(rule.value))) return { conditions: [], error: `Give a number for ${rule.param}.` };
+        condition.op = op as EventCondition['op'];
+        condition.value = rule.value.trim();
+      }
+    }
+    conditions.push(condition);
   }
   return { conditions, error: '' };
 }
 
 export const fromEventConditions = (conditions: EventCondition[] = []): AudienceEventRule[] => conditions.map((item) => ({
-  event: item.event, param: item.param ?? '', op: 'eq', value: (item.values ?? []).join(', '), does: item.missing ? 'didnt' : 'did',
+  event: item.event, param: item.param ?? '', op: item.op === 'neq' ? 'ne' : item.op ?? 'eq',
+  value: item.values?.join(', ') ?? item.value ?? '', does: item.missing ? 'didnt' : 'did',
+  min_count: item.min_count ?? 1, days: item.days ?? 30,
 }));
 
 /* ─── tests ─── */
