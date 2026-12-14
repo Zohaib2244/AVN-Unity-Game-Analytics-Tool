@@ -409,9 +409,10 @@ def test_the_first_day_share_is_a_game_setting(storage):
     # published at once, so a running test widens without anyone publishing
     assert after["version"] == before["version"] + 1
     # with the ramp off, a test starts at its whole share
-    experiments.pause(storage, game_id, draft["id"], ACTOR)
-    other = _draft(storage, game_id, name="Second", layer="other")
-    started = experiments.start(storage, game_id, other["id"], ACTOR, now=NOW)
+    other = _game(storage)
+    _setup_config(storage, other)
+    remote_config.save_settings(storage, other, {"ramp_percent": 100}, ACTOR)
+    started = experiments.start(storage, other, _draft(storage, other)["id"], ACTOR, now=NOW)
     assert started["experiment"]["ramp_until"] is None
 
 
