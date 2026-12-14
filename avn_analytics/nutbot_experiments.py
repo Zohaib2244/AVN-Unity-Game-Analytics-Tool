@@ -290,6 +290,8 @@ class ExperimentTools:
 
     def _sees(self, run):
         principal = run.principal
+        if getattr(principal, "source", "") == "mcp":
+            return lambda game_id: str(game_id) in principal.games
         if principal.email == experiment_ai.AGENT_PRINCIPAL:
             workspace = run.workspace_id
             return lambda game_id: self.accounts.workspace_of_game(str(game_id)) == workspace

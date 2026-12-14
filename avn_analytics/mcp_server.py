@@ -5,8 +5,8 @@ holding an MCP key (mcp_keys.py). The list below is the whole NutBot surface: a 
 named here cannot be called, whatever its name, so a new NutBot tool that changes data stays out
 until someone adds it on purpose (tests/test_mcp.py checks that a read key can't write).
 
-A key the admin lets write also gets mcp_write.py's tools: they keep the game's memory and draft
-config, and never change what players get.
+A key the admin lets write also gets mcp_write.py's memory tools and NutBot's test tools that
+save drafts and proposals. None of them changes what players get: a person approves that.
 
 A key sees only the games its scope allows; NutBot's tools run with no rights to write, and their
 own date and filter defaults are replaced by "the last 30 days, test data hidden".
@@ -23,6 +23,7 @@ from fastapi import HTTPException
 from . import mcp_protocol, mcp_write, usage
 from .nutbot import TOOLS, Run
 from .nutbot_base import ToolError
+from .nutbot_experiments import EXPERIMENT_READ_ONLY, EXPERIMENT_WRITES
 from .nutbot_extras import EXTRA_READ_ONLY
 from .nutbot_playertools import PLAYER_READ_ONLY
 from .nutbot_systems import SYSTEM_READ_ONLY
@@ -60,6 +61,7 @@ READ_ONLY_TOOLS = (
     *SYSTEM_READ_ONLY,
     *PLAYER_READ_ONLY,
     *EXTRA_READ_ONLY,  # includes get_history and get_about_game
+    *EXPERIMENT_READ_ONLY,  # each game's AI setting (Tests → AI) must allow these
 )
 LOCAL_TOOLS = ("list_games",)
 
@@ -77,9 +79,12 @@ MANAGER_INSTRUCTIONS = (
     "get_next_build, so you don't repeat what was already tried. Judge results from the "
     "analytics tools and say how many players they rest on. Record what you learn or what is "
     "decided with record_finding. Put changes that need a build in add_to_next_build, and mark "
-    "them done with the version once they ship. Change config only with draft_config_value and "
-    "tell the person to publish it: you never change what players get. Dates are YYYY-MM-DD in "
-    "UTC; editor and development builds are left out unless include_test_data is true."
+    "them done with the version once they ship. For A/B tests: plan_experiment, then "
+    "draft_experiment, then propose_change so a person can start it; read results with "
+    "get_experiment_results. A config value changes only through propose_change (kind config). "
+    "You never change what players get: tell the person what is waiting in Tests → AI. If a tool "
+    "says access is off, ask them to set it to Propose there. Dates are YYYY-MM-DD in UTC; editor "
+    "and development builds are left out unless include_test_data is true."
 )
 
 LIST_GAMES = {
@@ -118,11 +123,13 @@ def external_tool(tool):
     return tool
 
 
+WRITE_NAMES = (*mcp_write.WRITE_NAMES, *sorted(EXPERIMENT_WRITES))
+
+
 def write_tool(tool):
     """A writing tool as an outside agent sees it."""
     listed = external_tool(tool)
-    reads = tool["name"] in mcp_write.READS
-    listed["annotations"]["readOnlyHint"] = reads
+    listed["annotations"]["readOnlyHint"] = False
     return listed
 
 
@@ -148,10 +155,11 @@ class McpServer:
             "openWorldHint": False,
         }
         self.tools = [list_games, *(external_tool(by_name[name]) for name in READ_ONLY_TOOLS)]
-        self.write_tools = [write_tool(tool) for tool in mcp_write.WRITE_TOOLS]
+        drafting = [by_name[name] for name in sorted(EXPERIMENT_WRITES)]
+        self.write_tools = [write_tool(tool) for tool in (*mcp_write.WRITE_TOOLS, *drafting)]
 
     def _names(self, key):
-        extra = mcp_write.WRITE_NAMES if key.get("can_write") else ()
+        extra = WRITE_NAMES if key.get("can_write") else ()
         return (*LOCAL_TOOLS, *READ_ONLY_TOOLS, *extra)
 
     # ---- one JSON-RPC message from someone holding a key
@@ -222,13 +230,16 @@ class McpServer:
             return self._write(key, game_id, name, arguments)
         run = Run(
             token="mcp",
-            principal=self.keys.principal(key),
+            principal=self.keys.principal(key, games),
             game_id=game_id,
             workspace_id=self.accounts.workspace_of_game(game_id),
             can_write=False,
             defaults=self.nutbot._defaults({}),
         )
-        return self.nutbot._answer_tool(run, name, {**arguments, "game_id": game_id})
+        result = self.nutbot._answer_tool(run, name, {**arguments, "game_id": game_id})
+        if name in EXPERIMENT_WRITES and not result[1] and self.invalidate_reads:
+            self.invalidate_reads(game_id)
+        return result
 
     def _write(self, key, game_id, name, arguments):
         actor = self.keys.principal(key).email
@@ -238,7 +249,7 @@ class McpServer:
             return str(error), True
         except HTTPException as error:
             return str(error.detail), True
-        if name not in mcp_write.READS and self.invalidate_reads:
+        if self.invalidate_reads:
             self.invalidate_reads(game_id)
         return json.dumps(result, ensure_ascii=False, default=str), False
 

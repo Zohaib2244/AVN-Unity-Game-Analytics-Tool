@@ -46,6 +46,7 @@ class McpPrincipal:
     is_admin: bool = False
     source: str = "mcp"
     roles: dict = field(default_factory=dict)
+    games: frozenset = frozenset()  # what the key may read, for tools that look across games
 
     def __post_init__(self):
         object.__setattr__(self, "email", f"mcp:{self.name}")
@@ -136,8 +137,8 @@ class McpKeys:
     def can_read(self, key, game_id):
         return any(game["id"] == game_id for game in self.games(key))
 
-    def principal(self, key):
-        return McpPrincipal(key["id"], key["name"])
+    def principal(self, key, games=()):
+        return McpPrincipal(key["id"], key["name"], games=frozenset(game["id"] for game in games))
 
     # ---- changing (admin only; the caller has checked)
 

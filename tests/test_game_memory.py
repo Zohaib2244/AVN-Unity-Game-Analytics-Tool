@@ -90,7 +90,7 @@ def test_a_writing_key_saves_memory_and_the_next_build_list(world):
     by_name = {tool["name"]: tool for tool in listed}
     assert set(WRITE_NAMES) <= set(by_name)
     assert by_name["record_finding"]["annotations"]["readOnlyHint"] is False
-    assert by_name["get_config_draft"]["annotations"]["readOnlyHint"] is True
+    assert by_name["get_config"]["annotations"]["readOnlyHint"] is True
 
     # The website's copy is cached; an agent's write has to show up in it.
     history = f"/v1/games/{game}/history"
@@ -123,10 +123,10 @@ def test_a_writing_key_saves_memory_and_the_next_build_list(world):
     assert "Bad arguments" in refused(admin, key["secret"], "add_to_next_build", title="")
 
 
-def test_a_writing_key_only_drafts_config(world):
+def test_a_writing_key_only_drafts_and_proposes(world):
     admin, game = world
-    key = make_key(admin, game_ids=[game], can_write=True)
-    assert "turned off" in refused(admin, key["secret"], "get_config_draft")
+    key = make_key(admin, game_ids=[game], can_write=True)["secret"]
+    assert "turned off" in refused(admin, key, "get_config")
     on = admin.put(f"/v1/games/{game}/features/remote_config", headers=AUTH, json={"enabled": True})
     assert on.status_code == 200, on.text
     base = f"/v1/games/{game}/remote-config"
@@ -135,33 +135,42 @@ def test_a_writing_key_only_drafts_config(world):
     published = admin.post(f"{base}/publish", headers=AUTH, json={"note": "first"})
     assert published.status_code == 200, published.text
 
-    drafted = answer(
-        admin, key["secret"], "draft_config_value", key="ad_cooldown", value=120, reason="quits"
+    # The game's own AI switch still has to allow it.
+    assert "Tests → AI" in refused(admin, key, "get_config")
+    allowed = admin.put(f"{base}/settings", headers=AUTH, json={"ai_mode": "propose"})
+    assert allowed.status_code == 200, allowed.text
+    assert answer(admin, key, "get_config")["published_version"] == 1
+
+    test = answer(
+        admin,
+        key,
+        "draft_experiment",
+        name="Longer ad wait",
+        hypothesis="Players leave after early ads",
+        variants=[
+            {"id": "control", "name": "Now", "values": {}},
+            {"id": "longer", "name": "120s", "values": {"ad_cooldown": 120}},
+        ],
+        goal="retention_d1",
     )
-    assert (drafted["was"], drafted["draft"], drafted["published"]) == (90, 120, False)
+    assert test["status"] == "draft"
+    proposed = answer(
+        admin,
+        key,
+        "propose_change",
+        kind="config",
+        title="Wait longer between ads",
+        reasoning="Day-1 players leave after the first ad",
+        key="ad_cooldown",
+        value=120,
+    )
+    assert proposed["status"] == "pending"
     page = admin.get(base, headers=AUTH).json()
     assert page["published_version"] == 1
-    assert [variable["default"] for variable in page["variables"]] == [120]
-    assert page["unpublished"]
-
-    too_high = refused(
-        admin, key["secret"], "draft_config_value", key="ad_cooldown", value=9999, reason="x"
-    )
-    assert "maximum" in too_high
-    assert "no variable" in refused(
-        admin, key["secret"], "draft_config_value", key="nope", value=1, reason="x"
-    )
-    asked = answer(
-        admin,
-        key["secret"],
-        "request_config_variable",
-        key="coin_reward",
-        type="int",
-        default=100,
-        why="Players run out of coins",
-    )
-    assert asked["status"] == "requested"
-    assert admin.get(base, headers=AUTH).json()["published_version"] == 1
+    assert [variable["default"] for variable in page["variables"]] == [90]
+    tests = admin.get(f"/v1/games/{game}/experiments", headers=AUTH)
+    assert tests.status_code == 200, tests.text
+    assert "Longer ad wait" in tests.text
 
 
 def test_a_writing_key_stays_inside_its_games(world):

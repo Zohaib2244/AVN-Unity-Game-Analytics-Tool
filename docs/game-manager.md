@@ -10,7 +10,9 @@ read it and carry on where the last one stopped.
    build list and config drafts**.
 2. Choose **Connect** and follow the steps for Claude Code or Codex on the computer that has the
    game project.
-3. Add the job description below to the game project's `AGENTS.md` (or `CLAUDE.md`).
+3. For tests and config: switch Remote Config on for the game (**Experimental** page), then set
+   **Tests → AI** to **Propose**.
+4. Add the job description below to the game project's `AGENTS.md` (or `CLAUDE.md`).
 
 ## Job description to paste into the game project
 
@@ -25,7 +27,10 @@ This game's analytics and history are in the `avn-analytics` MCP server.
 - Save what was decided or learned with `record_finding`: why, what was done, how it turned out.
 - Changes that need a build go in `add_to_next_build`. When one ships, mark it done with the
   version.
-- Config changes are drafts only (`draft_config_value`). Tell me what to publish and why.
+- A/B tests: `plan_experiment`, `draft_experiment`, then `propose_change` so I can start it. Read
+  `get_experiment_results` and tell me in plain words what is ahead and what to do.
+- Config values change only through `propose_change` (kind `config`). Tell me what is waiting for
+  me in **Tests → AI**.
 - Weekly review, when I ask for it: what shipped, how the numbers moved, what we learned, then
   two lists: change now with Remote Config, and change in the next build.
 - Commit messages are the change log players' numbers are compared against: say plainly what
@@ -38,8 +43,9 @@ This game's analytics and history are in the `avn-analytics` MCP server.
 |---|---|
 | Read the game's analytics, history, config and next-build list | Publish or roll back config |
 | Save findings and decisions to the timeline | Delete anything |
+| Draft A/B tests and audiences | Start, stop or ship a test |
 | Add, finish and drop next-build items | Change events, the dictionary or settings |
-| Draft a config value, or ask for a new variable | See games outside its key |
+| Propose a config change, or ask for a new variable | See games outside its key |
 
 A key that works as a link (for ChatGPT) can only read.
 
