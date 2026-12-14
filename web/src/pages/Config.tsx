@@ -12,14 +12,13 @@ import { ConfirmDelete, ConfirmDialog, DialogShell, Empty, Heading, Skeleton, us
 import { Field, FormError } from '@/components/forms';
 import { Share } from '@/components/Share';
 import { actionWords, auditDetail, auditTarget, boundsText, changeWords, serverMessage, targetingWords, TYPE_LABELS, valueText } from './experiments/model';
-import { Facts, LEAD_ONLY, Region, RemoteConfigGate, Tabs, configPath, useConfig, useRoles, useTab } from './experiments/parts';
+import { Facts, LEAD_ONLY, Region, RemoteConfigGate, Tabs, configPath, useAudiences, useConfig, useRoles, useTab } from './experiments/parts';
 import type { Audience, AuditRow, ConfigHealth, ConfigOverview, ConfigSettings, ConfigVersion, Override, Variable, VariableRequest } from './experiments/types';
 import { OverrideDrawer, VariableDrawer } from './config/editors';
 
 const TABS = ['variables', 'overrides', 'requests', 'history', 'delivery', 'settings'] as const;
 type Tab = (typeof TABS)[number];
 const SHOWN_CHANGES = 6;
-// Audiences arrive with A/B tests; until then an override is targeted by platform, country and version.
 const NO_AUDIENCES: Audience[] = [];
 
 export function ConfigPage({ game }: { game: Game }): ReactElement {
@@ -28,6 +27,7 @@ export function ConfigPage({ game }: { game: Game }): ReactElement {
 
 function ConfigBody({ game }: { game: Game }): ReactElement {
   const query = useConfig(game);
+  const audiences = useAudiences(game).data?.audiences ?? NO_AUDIENCES;
   const [tab, setTab] = useTab<Tab>(game, 'config', TABS, 'variables');
   return (
     <>
@@ -47,11 +47,11 @@ function ConfigBody({ game }: { game: Game }): ReactElement {
             ]} />
             <div role="tabpanel" aria-labelledby={`tab-Config-${tab}`} className="xp-tabpanel">
               {tab === 'variables' ? <Variables game={game} data={data} /> : null}
-              {tab === 'overrides' ? <Overrides game={game} data={data} audiences={NO_AUDIENCES} goTo={setTab} /> : null}
+              {tab === 'overrides' ? <Overrides game={game} data={data} audiences={audiences} goTo={setTab} /> : null}
               {tab === 'requests' ? <Requests game={game} requests={data.requests} /> : null}
               {tab === 'history' ? <History game={game} current={data.published_version} /> : null}
               {tab === 'delivery' ? <Delivery game={game} /> : null}
-              {tab === 'settings' ? <Settings game={game} settings={data.settings} /> : null}
+              {tab === 'settings' ? <><TestLimits game={game} settings={data.settings} /><Settings game={game} settings={data.settings} /></> : null}
             </div>
           </>
         );
@@ -337,6 +337,62 @@ function Delivery({ game }: { game: Game }): ReactElement {
         </>
       );
     }}</Region>
+  );
+}
+
+/* ─── Who a test may take ─── */
+function TestLimits({ game, settings }: { game: Game; settings: ConfigSettings }): ReactElement {
+  const { lead } = useRoles();
+  const { toast } = useNotify();
+  const [ramp, setRamp] = useState(String(settings.ramp_percent));
+  const [holdout, setHoldout] = useState(String(settings.holdout_percent));
+  const [payers, setPayers] = useState(settings.protect_payers);
+  const [paidDays, setPaidDays] = useState(String(settings.protect_new_paid_days));
+  const [countries, setCountries] = useState(settings.protect_countries.join(', '));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const save = async () => {
+    const body = {
+      ramp_percent: Number(ramp), holdout_percent: Number(holdout), protect_payers: payers, protect_new_paid_days: Number(paidDays),
+      protect_countries: countries.split(/[\s,]+/).filter(Boolean).map((code) => code.toUpperCase()),
+    };
+    if (!(Number.isInteger(body.ramp_percent) && body.ramp_percent >= 1 && body.ramp_percent <= 100)) { setError('Day one takes 1 to 100% of a test’s players.'); return; }
+    if (!(holdout.trim() && body.holdout_percent >= 0 && body.holdout_percent <= 20)) { setError('Hold out 0 to 20% of players.'); return; }
+    if (!(paidDays.trim() && Number.isInteger(body.protect_new_paid_days) && body.protect_new_paid_days >= 0 && body.protect_new_paid_days <= 60)) { setError('Paid installs stay out for 0 to 60 days.'); return; }
+    if (body.protect_countries.some((code) => !/^[A-Z]{2}$/.test(code))) { setError('Use two-letter country codes, such as US, IN.'); return; }
+    setBusy(true); setError('');
+    try { await write(`${configPath(game)}/settings`, { method: 'PUT', body: JSON.stringify(body) }); toast('Test settings saved.'); }
+    catch (caught) { setError(serverMessage(errorMessage(caught))); }
+    finally { setBusy(false); }
+  };
+  return (
+    <section className="panel settings-section">
+      <div className="panel-header"><h2>Tests</h2></div>
+      {lead ? (
+        <form className="panel-body xp-form" noValidate onSubmit={(event) => { event.preventDefault(); void save(); }}>
+          <div className="group-fields">
+          <Field label="Share of a test’s players on day one (%)" htmlFor="test-ramp"><input id="test-ramp" type="number" min={1} max={100} value={ramp} onChange={(event) => setRamp(event.target.value)} /></Field>
+          <Field label="Players kept out of every test (%)" htmlFor="test-holdout"><input id="test-holdout" type="number" min={0} max={20} value={holdout} onChange={(event) => setHoldout(event.target.value)} /></Field>
+          <Field label="Keep new paid installs out for (days)" htmlFor="test-paid-days"><input id="test-paid-days" type="number" min={0} max={60} value={paidDays} onChange={(event) => setPaidDays(event.target.value)} /></Field>
+          <Field label="Countries kept out (two-letter codes)" htmlFor="test-countries"><input id="test-countries" value={countries} placeholder="None" onChange={(event) => setCountries(event.target.value)} /></Field>
+          </div>
+          <label className="xp-check"><input type="checkbox" checked={payers} onChange={(event) => setPayers(event.target.checked)} /> Keep paying players out</label>
+          {error ? <FormError error={error} /> : null}
+          <div><Button type="submit" variant="primary" loading={busy} loadingLabel="Saving…">Save test settings</Button></div>
+        </form>
+      ) : (
+        <>
+          <Facts rows={[
+            ['Day one', `${settings.ramp_percent}% of a test’s players`],
+            ['Kept out of every test', `${settings.holdout_percent}% of players`],
+            ['Paying players', settings.protect_payers ? 'Kept out' : 'Can join'],
+            ['New paid installs', settings.protect_new_paid_days ? `Kept out for ${settings.protect_new_paid_days} days` : 'Can join'],
+            ['Countries kept out', settings.protect_countries.join(', ') || 'None'],
+          ]} />
+          <p className="help xp-foot">{LEAD_ONLY.replace('does this', 'changes this')}</p>
+        </>
+      )}
+    </section>
   );
 }
 

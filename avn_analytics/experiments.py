@@ -21,7 +21,6 @@ logger = logging.getLogger(__name__)
 
 ACTIVE = ("running", "paused")
 RAMP_HOURS = 24
-RAMP_PERCENT = 10
 ENROL_LAG = timedelta(seconds=30)
 ENROL_WINDOW = timedelta(days=1)
 RESULTS_SECONDS = 1800
@@ -174,6 +173,7 @@ def _layer_salt(storage, game_id, layer):
 def serving(storage, game_id):
     """The running and paused tests as a snapshot carries them (remote_config.serve)."""
     found = []
+    ramp = remote_config.settings(storage, game_id)["ramp_percent"]
     salts = {
         row["layer"]: row["salt"]
         for row in storage.records.rows("experiment_layers", game_id=str(game_id))
@@ -199,7 +199,7 @@ def serving(storage, game_id):
                 "salt": row["salt"],
                 "range": [row["layer_lo"], row["layer_hi"]],
                 "ramp_until": row["ramp_until"],
-                "ramp_percent": RAMP_PERCENT,
+                "ramp_percent": ramp,
                 "audience_id": definition.get("audience_id"),
                 "enrol": "none" if row["status"] == "paused" else definition["enrol"],
                 "variants": variants,
@@ -394,7 +394,11 @@ def start(storage, game_id, experiment_id, actor, now=None, note=""):
             status="running",
             layer_lo=found[0],
             layer_hi=found[1],
-            ramp_until=timestamp(now + timedelta(hours=RAMP_HOURS)),
+            ramp_until=(
+                timestamp(now + timedelta(hours=RAMP_HOURS))
+                if remote_config.settings(storage, game_id)["ramp_percent"] < 100
+                else None
+            ),
             started_at=timestamp(now),
             started_by=actor,
             updated_at=timestamp(now),

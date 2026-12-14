@@ -137,6 +137,8 @@ class Rollback(Strict):
 
 
 class GameSettingsIn(Strict):
+    # The share of a new test's players let in during its first day; 100 turns the ramp off.
+    ramp_percent: int | None = Field(default=None, ge=1, le=100)
     holdout_percent: float | None = Field(default=None, ge=0, le=20)
     kill: bool | None = None
     ai_mode: Literal["off", "advise", "propose"] | None = None

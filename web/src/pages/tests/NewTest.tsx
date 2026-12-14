@@ -118,6 +118,16 @@ function AudienceStep({ draft, audiences, update }: StepProps & { audiences: Aud
         <Field label="Audience"><Pick label="Audience" field="audience" value={draft.audience} searchLabel="Search audiences" options={[{ value: '', label: 'Everyone' }, ...audiences.filter((item) => !item.protected).map((item) => ({ value: item.id, label: item.name }))]} onChange={(audience) => update({ audience })} /></Field>
         <Field label="Share of them in the test (%)" htmlFor="test-share"><input id="test-share" type="number" min={1} max={100} value={draft.share} onChange={(event) => update({ share: event.target.value })} /></Field>
       </div>
+      <fieldset className="xp-fieldset"><legend>Split between variants (%)</legend>
+        <div className="group-fields">
+          {draft.variants.map((variant, index) => (
+            <Field key={variant.id} label={variant.name} htmlFor={`split-${variant.id}`}>
+              <input id={`split-${variant.id}`} type="number" min={1} max={100} placeholder="equal" value={variant.split ?? ''}
+                onChange={(event) => update({ variants: draft.variants.map((item, position) => (position === index ? { ...item, split: event.target.value } : item)) })} />
+            </Field>
+          ))}
+        </div>
+      </fieldset>
       <div className="xp-inline"><span className="xp-group-label">Who enters</span><Segmented<'new' | 'all'> label="Who enters" value={draft.enrol} onChange={(enrol) => update({ enrol })} options={ENROL.map((item) => ({ ...item }))} /></div>
       <details className="group-help"><summary>More choices</summary>
         <div className="group-fields">

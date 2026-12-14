@@ -47,6 +47,7 @@ DEFAULT_SETTINGS = {
     "protect_payers": True,
     "protect_new_paid_days": 7,
     "protect_countries": [],
+    "ramp_percent": 10,
 }
 SNAPSHOT_SETTINGS = (
     "holdout_percent",
@@ -56,6 +57,7 @@ SNAPSHOT_SETTINGS = (
     "protect_payers",
     "protect_new_paid_days",
     "protect_countries",
+    "ramp_percent",
 )
 BUCKETS = 10_000
 MAX_VARIABLES = 300

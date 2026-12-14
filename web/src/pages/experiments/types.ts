@@ -12,6 +12,7 @@ export type AiMode = 'off' | 'advise' | 'propose';
 export type ConfigSettings = {
   holdout_percent: number; kill: boolean; ai_mode: AiMode; agent_runs_per_day: number; refresh_seconds: number;
   protect_payers: boolean; protect_new_paid_days: number; protect_countries: string[];
+  ramp_percent: number;
 };
 export type Build = { platform: string | null; app_version: string | null; build: string | null; keys: string[]; first_seen: string };
 export type RequestStatus = 'requested' | 'accepted' | 'declined' | 'live';

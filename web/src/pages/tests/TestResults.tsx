@@ -109,8 +109,8 @@ function Actions({ game, test, onEdit, onDeleted }: { game: Game; test: Experime
   const act = async (action: 'start' | 'pause' | 'refresh') => {
     setBusy(action);
     try {
-      const result = await write<{ warnings?: string[] }>(`${path}/${action}`, { method: 'POST', body: action === 'refresh' ? undefined : JSON.stringify({ note: '' }) });
-      toast(action === 'start' ? (test.status === 'paused' ? 'Test resumed.' : 'Test started. It ramps up from 10% of its players on day one.') : action === 'pause' ? 'Test paused. Players keep their variant.' : 'Results updated.');
+      const result = await write<{ warnings?: string[]; experiment?: { ramp_until: string | null } }>(`${path}/${action}`, { method: 'POST', body: action === 'refresh' ? undefined : JSON.stringify({ note: '' }) });
+      toast(action === 'start' ? (test.status === 'paused' ? 'Test resumed.' : result?.experiment?.ramp_until ? 'Test started. It takes a smaller share on day one.' : 'Test started.') : action === 'pause' ? 'Test paused. Players keep their variant.' : 'Results updated.');
       for (const warning of result?.warnings ?? []) toast(warning, null, 'warn');
     } catch (error) { toast(serverMessage(errorMessage(error)), null, 'error'); }
     finally { setBusy(''); }

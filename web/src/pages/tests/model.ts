@@ -6,7 +6,8 @@ import type { ExperimentDefinition, Guardrail, MetricName, Variable } from '../e
 export const STEPS = ['What to change', 'Values to compare', 'Who sees it', 'What counts as winning'] as const;
 export const VARIANT_IDS = ['A', 'B', 'C', 'D', 'E'];
 
-export type VariantDraft = { id: string; name: string; texts: Record<string, string>; weight?: number };
+/** `split` is this variant's percentage of the test's players; all empty means an equal split. */
+export type VariantDraft = { id: string; name: string; texts: Record<string, string>; split?: string };
 export type GuardDraft = { metric: MetricName; drop: string };
 export type TestDraft = {
   name: string; hypothesis: string; keys: string[]; variants: VariantDraft[];
@@ -23,14 +24,19 @@ export const blankDraft = (): TestDraft => ({
 export function draftFromTest(test: ExperimentDefinition, variables: Variable[]): TestDraft {
   const types = Object.fromEntries(variables.map((item) => [item.key, item.type]));
   const keys = [...new Set(test.variants.flatMap((variant) => Object.keys(variant.values)))].sort();
+  const weights = test.variants.map((variant) => variant.weight ?? 1);
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  const uneven = weights.some((weight) => weight !== weights[0]);
   return {
     name: test.name, hypothesis: test.hypothesis, keys,
-    variants: test.variants.map((variant) => ({ id: variant.id, name: variant.name, weight: variant.weight, texts: Object.fromEntries(Object.entries(variant.values).map(([key, value]) => [key, valueInput(types[key] ?? 'string', value)])) })),
+    variants: test.variants.map((variant, index) => ({ id: variant.id, name: variant.name, split: uneven ? String(Math.round((weights[index]! / total) * 1000) / 10) : undefined, texts: Object.fromEntries(Object.entries(variant.values).map(([key, value]) => [key, valueInput(types[key] ?? 'string', value)])) })),
     audience: test.audience_id ?? '', share: String(test.share_percent), enrol: test.enrol, layer: test.layer, kind: test.kind, removeProtected: test.remove_when_protected,
     goal: test.goal, guards: test.guardrails.map((guard) => ({ metric: guard.metric, drop: String(Math.round(guard.max_drop * 1000) / 10) })),
     minDays: String(test.min_days), maxDays: String(test.max_days), useLearnings: test.use_learnings, change: '10', lossThreshold: test.loss_threshold,
   };
 }
+
+const customSplit = (draft: TestDraft): boolean => draft.variants.some((variant) => variant.split?.trim());
 
 /** What is wrong on one step, or ''. */
 export function stepError(draft: TestDraft, step: number, variables: Variable[]): string {
@@ -58,6 +64,11 @@ export function stepError(draft: TestDraft, step: number, variables: Variable[])
   if (step === 2) {
     const share = Number(draft.share);
     if (!(share > 0 && share <= 100)) return 'The share is a percentage above 0, up to 100.';
+    if (customSplit(draft)) {
+      const parts = draft.variants.map((variant) => Number(variant.split));
+      if (parts.some((part) => !(part > 0))) return 'Give every variant a share above 0%, or leave all of them empty.';
+      if (Math.abs(parts.reduce((sum, part) => sum + part, 0) - 100) > 0.5) return 'The split between variants adds up to 100%.';
+    }
     if (!/^[a-z][a-z0-9_]{0,31}$/.test(draft.layer)) return 'The layer is lowercase letters, digits and _.';
     return '';
   }
@@ -86,7 +97,7 @@ export function testBody(draft: TestDraft, variables: Variable[]): ExperimentDef
     name: draft.name.trim(), hypothesis: draft.hypothesis, audience_id: draft.audience || null, share_percent: Number(draft.share), layer: draft.layer,
     variants: draft.variants.map((variant, index) => ({
       id: variant.id, name: variant.name.trim() || variant.id,
-      weight: variant.weight,
+      weight: customSplit(draft) ? Number(variant.split) : undefined,
       values: Object.fromEntries(draft.keys.filter((key) => index !== 0 || variant.texts[key] !== undefined).map((key) => {
         const parsed = parseValue(types[key] ?? 'string', variant.texts[key] ?? '');
         return [key, parsed.ok ? parsed.value : null];

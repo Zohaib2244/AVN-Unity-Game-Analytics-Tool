@@ -36,7 +36,7 @@ const config: ConfigOverview = {
     live: true, description: '', source: 'manual', created_at: at, updated_at: at, archived_at: null,
   })),
   overrides: [], published_version: 1, unpublished: [], builds: [], requests: [],
-  settings: { holdout_percent: 5, kill: false, ai_mode: 'advise', agent_runs_per_day: 1, refresh_seconds: 3600, protect_payers: true, protect_new_paid_days: 0, protect_countries: [] },
+  settings: { holdout_percent: 5, kill: false, ai_mode: 'advise', agent_runs_per_day: 1, refresh_seconds: 3600, protect_payers: true, protect_new_paid_days: 0, protect_countries: [], ramp_percent: 10 },
 };
 
 export function abTestsFixture(path: string): unknown {

@@ -391,6 +391,30 @@ def test_a_test_runs_from_draft_to_shipped_with_results(storage):
     assert "test started" in changes and "test ended" in changes
 
 
+def test_the_first_day_share_is_a_game_setting(storage):
+    game_id = _game(storage)
+    _setup_config(storage, game_id)
+    draft = _draft(storage, game_id)
+    experiments.start(storage, game_id, draft["id"], ACTOR, now=NOW)
+
+    def shares():
+        config = remote_config.latest(storage, game_id)
+        return [test["ramp_percent"] for test in experiments.serving(storage, game_id)], config
+
+    served, before = shares()
+    assert served == [10]
+    remote_config.save_settings(storage, game_id, {"ramp_percent": 100}, ACTOR)
+    served, after = shares()
+    assert served == [100]
+    # published at once, so a running test widens without anyone publishing
+    assert after["version"] == before["version"] + 1
+    # with the ramp off, a test starts at its whole share
+    experiments.pause(storage, game_id, draft["id"], ACTOR)
+    other = _draft(storage, game_id, name="Second", layer="other")
+    started = experiments.start(storage, game_id, other["id"], ACTOR, now=NOW)
+    assert started["experiment"]["ramp_until"] is None
+
+
 def test_a_safety_check_stops_a_test_and_returns_players_to_control(storage):
     game_id = _game(storage)
     _setup_config(storage, game_id)

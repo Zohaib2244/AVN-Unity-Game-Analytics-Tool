@@ -32,6 +32,16 @@ describe('the new test draft', () => {
     expect(testBody(draftFromTest(original, variables), variables)).toEqual(original);
   });
 
+  it('splits players unevenly only when the shares add up', () => {
+    const split = (a: string, b: string): TestDraft => ({ ...ready, variants: [{ ...ready.variants[0]!, split: a }, { ...ready.variants[1]!, split: b }] });
+    expect(stepError(split('80', ''), 2, variables)).toMatch(/every variant/);
+    expect(stepError(split('80', '30'), 2, variables)).toMatch(/adds up to 100/);
+    expect(stepError(split('80', '20'), 2, variables)).toBe('');
+    expect(testBody(split('80', '20'), variables).variants.map((variant) => variant.weight)).toEqual([80, 20]);
+    expect(testBody(split('', ''), variables).variants.map((variant) => variant.weight)).toEqual([undefined, undefined]);
+    expect(draftFromTest(testBody(split('80', '20'), variables), variables).variants.map((variant) => variant.split)).toEqual(['80', '20']);
+  });
+
   it('adds variants up to five', () => {
     let draft = blankDraft();
     for (let i = 0; i < 5; i++) draft = addVariant(draft);
