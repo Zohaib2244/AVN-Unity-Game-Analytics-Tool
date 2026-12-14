@@ -370,6 +370,9 @@ READ_POSTS = (
     "/insights/journeys/players",
     "/insights/player-groups",
     "/insights/events/activity",
+    "/audiences/preview",
+    "/experiments/plan",
+    "/learnings/estimate",
 )
 
 

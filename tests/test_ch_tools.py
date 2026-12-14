@@ -282,7 +282,7 @@ def test_tool_limits_do_not_clamp_clickhouse(ch_games):
     assert result["available"] is False and "memory_limit" in result["reason"] and result["hint"]
 
 
-def test_tools_use_clickhouse(ch_games):
+def test_tools_use_clickhouse(ch_games, monkeypatch):
     storage, gid = ch_games.storage, ch_games.sdk
     player = storage.clickhouse.read(
         "SELECT player FROM events WHERE game_id={gid:UUID} ORDER BY player LIMIT 1",
@@ -290,6 +290,9 @@ def test_tools_use_clickhouse(ch_games):
     ).first_row[0]
     bot, run = _bot(ch_games, "clickhouse"), _run(gid)
     bot.accounts = type("Accounts", (), {"games_in": lambda self, *_: []})()
+    # The experiment tests cover the feature and AI mode gates. Exercise the reads here
+    # without enabling the feature on the shared golden game.
+    monkeypatch.setattr(bot, "_ai_mode", lambda _game_id: "advise")
     steps = [{"event": "session_start"}, {"event": "session_end"}]
     asked = {
         "get_context": {},
@@ -359,8 +362,22 @@ def test_tools_use_clickhouse(ch_games):
         "list_saved_groups": {},
         "explain_conditions": {"conditions": [{"event": "session_start", "min_times": 2}]},
     }
-    # Records only, or nothing read at all.
-    records = {"get_report"}
+    asked.update(
+        {
+            "get_config": {},
+            "get_config_health": {},
+            "list_audiences": {},
+            "preview_audience": {"rules": {}},
+            "list_experiments": {},
+            "plan_experiment": {"goal": "retention_d1"},
+            "list_goals": {},
+            "get_learnings": {},
+            "estimate_change": {"variable": "ad_interval", "metric": "retention_d1"},
+            "get_inbox": {},
+        }
+    )
+    # These two need a saved record to read.
+    records = {"get_report", "get_experiment_results"}
     from avn_analytics.mcp_server import READ_ONLY_TOOLS
     from avn_analytics.nutbot import TOOLS, WRITING_TOOLS
 
