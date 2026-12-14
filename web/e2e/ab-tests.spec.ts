@@ -104,8 +104,13 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(page.getByRole('button', { name: 'New Android players' })).toBeVisible();
     await capture('audiences-list');
     await page.getByRole('button', { name: 'New Android players' }).click();
-    await expect(page.getByRole('dialog')).toBeVisible();
+    const editor = page.getByRole('dialog');
+    await expect(editor.getByRole('button', { name: 'Save audience' })).toBeInViewport();
+    await expect.poll(() => editor.evaluate((node) => Math.ceil(node.getBoundingClientRect().right - innerWidth))).toBeLessThanOrEqual(1);
     await capture('audience-editor');
+    await editor.getByRole('button', { name: 'Add event rule' }).scrollIntoViewIfNeeded();
+    await expect(editor.getByRole('button', { name: 'Save audience' })).toBeInViewport();
+    await capture('audience-editor-scrolled');
 
     await open('/games/off/tests');
     await expect(page.getByText('Remote Config isn’t on for this game')).toBeVisible();
