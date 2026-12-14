@@ -275,6 +275,56 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
         except Exception:
             logger.exception("Could not close the old key requests")
 
+    async def planner_loop(stop):
+        while not stop.is_set():
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=10)
+            except TimeoutError:
+                try:
+                    await run_planner_task()
+                except Exception:
+                    logger.exception("Planner run failed")
+
+    async def run_planner_task():
+        from . import experiment_ai
+
+        if (await asyncio.to_thread(materialize.current_control, storage))["desired"] != "running":
+            return
+        task = await asyncio.to_thread(experiment_ai.next_task, storage)
+        if task is None:
+            return
+        chat_id, error = None, ""
+        try:
+            game = storage.get_game(task["game_id"])
+            workspace_id = accounts.workspace_of_game(task["game_id"])
+            principal = Principal(
+                email=experiment_ai.AGENT_PRINCIPAL,
+                name="NutBot planner",
+                is_admin=False,
+                source="local",
+                roles={workspace_id: "member"} if workspace_id else {},
+            )
+            prep = nutbot.prepare(
+                principal, game, workspace_id, {"message": experiment_ai.task_prompt(task)}
+            )
+            chat_id = prep["chat"]["id"]
+            async for event in nutbot.stream(prep):
+                if event.get("type") == "error":
+                    error = str(event.get("message") or "The planner failed")
+        except HTTPException as exception:
+            error = str(exception.detail)
+        except Exception:
+            logger.exception("Could not run the experiment planner")
+            error = "The planner failed"
+        await asyncio.to_thread(
+            experiment_ai.finish_task,
+            storage,
+            task["id"],
+            "failed" if error else "done",
+            chat_id,
+            error,
+        )
+
     @asynccontextmanager
     async def lifespan(app):
         with ExitStack() as connections:
@@ -294,12 +344,23 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
                     storage.usage.complain("initialize", error)
                 # Signal the loop and await any in-flight write before the shutdown flush.
                 stop = asyncio.Event()
+                from . import experiment_ai
+                from .experiment_pass import run
+
+                experiment_ai.recover_tasks(storage)
+
                 flusher = asyncio.create_task(usage_loop(stop))
+                rollout = asyncio.create_task(run(storage, stop))
+                planner = (
+                    asyncio.create_task(planner_loop(stop)) if settings.nutbot_enabled else None
+                )
                 try:
                     yield
                 finally:
                     stop.set()
-                    await flusher
+                    await asyncio.gather(flusher, rollout)
+                    if planner is not None:
+                        await planner
                     await asyncio.to_thread(storage.usage.drain)
             else:
                 close_old_key_requests()
@@ -2213,7 +2274,7 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             manager(game_id, principal)
         game_memory.delete_item(storage, str(game_id), str(item_id))
 
-    add_config_routes(admin_api, storage, Current, Manager)
+    add_config_routes(admin_api, storage, accounts, Current, Manager)
     app.include_router(admin_api)
     return app
 

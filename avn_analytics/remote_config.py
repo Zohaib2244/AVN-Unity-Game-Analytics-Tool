@@ -15,7 +15,7 @@ Writers: the admin app for everything a person changes, under the game's lock, t
 last (RECORDS.md). The ingest app only reads, and notes a build the first time it sees one.
 
 `serve` answers one request from a compiled snapshot; it is pure. Snapshots already carry room
-for audiences and experiments, which this server does not publish yet.
+for audiences and experiments.
 """
 
 import hashlib
@@ -68,7 +68,6 @@ AUDIT_SHOWN = 200
 PROTECTED = "__protected"
 VIA = ("person", "ai", "system")
 SNAPSHOT_CHECK_SECONDS = 5  # how soon the ingest app serves a new version
-NO_AUDIENCES = "Audiences aren't available on this server yet"
 
 
 def _text(value):
@@ -249,7 +248,11 @@ def archive_variable(storage, game_id, key, actor):
 
 
 def _in_use(storage, game_id, key):
-    return any(row["key"] == key for row in _override_rows(storage, game_id))
+    from . import experiments
+
+    return any(row["key"] == key for row in _override_rows(storage, game_id)) or (
+        key in experiments.keys_in_use(storage, game_id)
+    )
 
 
 def _check_overrides(storage, game_id, spec):
@@ -309,10 +312,8 @@ def overrides(storage, game_id):
 
 
 def _targeting(body):
-    if body.audience_id:
-        raise HTTPException(400, NO_AUDIENCES)
     return {
-        "audience_id": None,
+        "audience_id": body.audience_id,
         "platforms": [value.lower() for value in body.platforms],
         "countries": [value.upper() for value in body.countries],
         "min_version": body.min_version,
@@ -325,6 +326,10 @@ def save_override(storage, game_id, body, actor, override_id=None, via="person",
     with game_lock(game_id):
         value = value_for(storage, game_id, body.key, body.value)
         targeting = _targeting(body)
+        if body.audience_id:
+            from . import audiences
+
+            audiences.require(storage, game_id, body.audience_id)
         now = timestamp()
         rows = _override_rows(storage, game_id)
         before = None
@@ -433,12 +438,27 @@ def draft_config(storage, game_id):
 
 def compile_snapshot(storage, game_id, config):
     """A whole snapshot from a config part plus the current settings."""
+    from . import audiences, experiments
+
     values = settings(storage, game_id)
+    running = experiments.serving(storage, game_id)
+    for test in running:
+        for variant in test["variants"]:
+            for key, value in variant["values"].items():
+                if key not in config["variables"]:
+                    raise HTTPException(409, f"A running test uses {key}; finish it first")
+                try:
+                    check_spec(config["variables"][key], value)
+                except ValueError as error:
+                    raise HTTPException(
+                        409, f"A running test uses {key}: the value {error}"
+                    ) from None
+    ids = {row.get("audience_id") for row in [*config["overrides"], *running]}
     return {
         "config": config,
         "settings": {key: values[key] for key in SNAPSHOT_SETTINGS},
-        "audiences": {},
-        "experiments": [],
+        "audiences": audiences.static_rules(storage, game_id, ids),
+        "experiments": running,
     }
 
 
@@ -697,6 +717,8 @@ def requests_list(storage, game_id):
 
 def _mark_live(storage, game_id):
     """An accepted request whose key a build now reports is live."""
+    from . import experiment_ai
+
     game_id = str(game_id)
     with game_lock(game_id):
         accepted = [
@@ -713,6 +735,10 @@ def _mark_live(storage, game_id):
             {**row, "game_id": game_id, "status": "live"} for row in accepted if row["key"] in known
         ]
         storage.records.write("rc_requests", live)
+        for row in live:
+            experiment_ai.trigger(
+                storage, game_id, "variable_live", f"The variable {row['key']} is now in a build."
+            )
 
 
 def request_variable(storage, game_id, body, actor, via="person"):
@@ -892,8 +918,14 @@ def serve(snapshot, request, player, members, enrolled, installed_days, now, bui
     held_out = bucket(settings.get("holdout_salt", ""), player) < (
         float(settings.get("holdout_percent") or 0) * BUCKETS / 100
     )
-    protected = PROTECTED in members or (
-        str(request.get("country") or "").upper() in (settings.get("protect_countries") or [])
+    protected = (
+        PROTECTED in members
+        or any(
+            audience.get("protected")
+            and _audience_match(snapshot, aid, request, player, members, installed_days)
+            for aid, audience in snapshot["audiences"].items()
+        )
+        or (str(request.get("country") or "").upper() in (settings.get("protect_countries") or []))
     )
     for experiment in snapshot.get("experiments") or []:
         variant = _variant(
@@ -947,13 +979,18 @@ def _variant(
     build_keys,
 ):
     variants = {variant["id"]: variant for variant in experiment["variants"]}
-    if build_keys is not None and not set(experiment["keys"]) <= set(build_keys):
-        return None  # this build can't read the test's keys
+    if build_keys is not None:
+        variables = snapshot["config"]["variables"]
+        if any(
+            key not in build_keys or (build_keys[key] and build_keys[key] != variables[key]["type"])
+            for key in experiment["keys"]
+        ):
+            return None
     if sticky is not None:
         if protected and experiment.get("remove_when_protected"):
             return None
         return variants.get(sticky)
-    if held_out or protected:
+    if held_out or protected or experiment.get("enrol") == "none":
         return None
     if experiment.get("enrol") == "new" and (installed_days is None or installed_days > 0):
         return None
@@ -1065,8 +1102,24 @@ def answer(storage, cache, game_id, request, country=None):
     snapshot = cache.get(storage, str(game_id))
     if snapshot is None:
         return empty_answer()
+    from . import audiences, experiments
+
+    members, enrolled = set(), {}
+    if not snapshot["settings"].get("kill"):
+        members = audiences.memberships(storage, game_id, snapshot, player)
+        if snapshot["experiments"]:
+            enrolled = experiments.enrolment_of(
+                storage, game_id, player, [test["id"] for test in snapshot["experiments"]]
+            )
     served = serve(
-        snapshot, request, player, set(), {}, _installed_days(request), timestamp(), build_keys
+        snapshot,
+        request,
+        player,
+        members,
+        enrolled,
+        _installed_days(request),
+        timestamp(),
+        build_keys,
     )
     return {
         "config_version": snapshot["version"],

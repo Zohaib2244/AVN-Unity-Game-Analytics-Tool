@@ -129,7 +129,7 @@ def _where(b, game_id, players=None):
     return " AND ".join(clauses)
 
 
-def summary_sql(b, game_id, players=None, *, cohort=None):
+def summary_sql(b, game_id, players=None, *, cohort=None, exact=False):
     """SQL: one lifetime row per player (SUMMARY_COLUMNS), restricted by IDs or a cohort query."""
     player_scope = _where(b, game_id, players)
     if cohort is not None:
@@ -200,7 +200,7 @@ def summary_sql(b, game_id, players=None, *, cohort=None):
                    minOrNullIf(events.client_time, {_is(b, IAP, "Purchased")}) AS purchase_time,
                    toUInt8(countIf({_is(b, IAP, "Clicked")}) > 0) AS iap_clicked,
                    countIf({_is(b, AD, "Show")}) AS ad_shows
-            FROM events
+            FROM events {"FINAL" if exact else ""}
             WHERE {player_scope} AND events.player != ''
             GROUP BY player
         )"""

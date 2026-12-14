@@ -1,0 +1,49 @@
+# A/B testing in AVN Analytics
+
+The per-game Remote Config switch enables Audiences, Tests, Goals, the Proposal Inbox and
+Learnings. A team lead or admin starts, pauses, ends and decides a test. Team members with game
+access can prepare drafts. Only an admin can change the game's AI mode and planner run limit.
+
+## What players get
+
+Audience rules can combine device and request data with behaviour from event history. The config
+service checks static rules on each request. A background pass computes behavioural memberships
+for players active in the last 30 days. Audience edits publish a fresh snapshot when the audience
+is in use. The pass replaces membership generations when the audience rules change.
+
+A test needs a published config and a build manifest containing its keys. The first variant is the
+control. Tests reserve ranges of buckets within a layer. Tests in separate layers may overlap when
+they change different keys. Variant assignment is deterministic for a given player and test.
+Once an SDK report records the variant, the assignment is sticky. Pausing blocks new enrolment.
+Stopping ends assignment, and shipping publishes either the variant's values as new defaults or
+overrides for a selected audience. Unfinished edits elsewhere in the draft stay in the draft.
+
+The global holdout and protected players are excluded from new assignments. Protection can
+include selected countries, payers, recent paid installs and protected audiences. A test can
+also remove enrolled players who later become protected.
+
+## Results and the background pass
+
+The admin process runs the paced experiment pass, so experiment state and published snapshot
+versions have a single writer. The pass uses overlapping receipt-time windows for SDK reports
+and deduplicated client-time events for outcomes. It counts per player across versions and builds.
+UTC day zero is the date the player first reported their assignment. Later client events join
+the result on the following pass, subject to their metric's follow-up window.
+
+Results compare variants with the control, cap extreme per-player revenue, flag sample ratio
+mismatches and include platform and country slices. Tests can stop automatically on safety
+thresholds or at their time limit. Self-adjusting tests reserve some exploration and steer new
+assignments toward arms performing well. Changes to what players get create a published config
+version, with test activity in the game's timeline and audit log.
+
+## Planner and NutBot
+
+With AI set to Propose, the planner uses the existing NutBot harness and can be woken by a
+manual request, a weekly goal review, a variable reaching a build, or an experiment alert. The
+daily run limit applies per game. NutBot can review evidence, prepare drafts, request variables
+and submit proposals. A lead's approval is required to apply any proposal that changes what
+players get.
+
+What-if estimates include the learnings used, their similarity and evidence weights, and an
+estimate of the traffic needed to test the change. Results can use an earlier learning as a
+prior when a test opts in. An estimate is separate from the test's measured result.

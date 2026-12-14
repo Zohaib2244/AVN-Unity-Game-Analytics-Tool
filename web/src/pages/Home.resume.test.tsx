@@ -1,5 +1,5 @@
 import { StrictMode, type ReactNode } from 'react';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { NotificationList, ToastProvider } from '@avn/ui';
@@ -32,7 +32,7 @@ it('offers Continue once per browser session, as one toast that the notification
   const first = home();
   expect(await screen.findAllByText('Continue where you left off?')).toHaveLength(1);
   // It says where Continue goes.
-  expect(screen.getByText('Levels · Hazelnut Valley')).toBeVisible();
+  await waitFor(() => expect(screen.getByText('Levels · Hazelnut Valley')).toBeVisible());
   // The bell's list is the notification history: the offer is not in it.
   expect(document.querySelector('.toasts')).toContainElement(screen.getByText('Continue where you left off?'));
   expect(screen.getAllByText(/Continue where you left off/)).toHaveLength(1);
