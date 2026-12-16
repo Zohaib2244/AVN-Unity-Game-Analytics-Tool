@@ -120,6 +120,8 @@ export type ProcessingStatus = {
 export type OverviewDay = { day: string; players: number; sessions: number; events: number };
 export type OverviewMeasure = 'players' | 'sessions' | 'events';
 export type OverviewBreakdownRow = { value: string; events: number; players: number };
+/** Players by device language; "unknown" (last) is a build whose SDK doesn't send it. */
+export type OverviewLanguageRow = { value: string; players: number };
 export type OverviewTopEvent = { name: string; events: number; players: number };
 export type OverviewAnomaly = { metric: string; label: string; current: number; previous: number; change_percent: number; direction: 'up' | 'down' };
 export type OverviewContext = { anonymous_events?: number; excluded_events?: number; low_sample?: boolean; minimum_players?: number; identified_players?: number; raw_events?: number };
@@ -131,6 +133,7 @@ export type OverviewSummary = {
   events: number; players: number; sessions: number; new_players: number;
   context: OverviewContext; active: OverviewActive; days: OverviewDay[];
   breakdowns: Partial<Record<'environment' | 'app_version' | 'build' | 'country' | 'platform', OverviewBreakdownRow[]>>;
+  languages: OverviewLanguageRow[];
   playtime: { sessions: number; players: number; play_seconds: number };
   top_events: OverviewTopEvent[]; anomalies: OverviewAnomaly[];
 };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addDays, countryText, daysBetween, duration, fileSize, monthEnd, number, relativeTime, shiftMonth, whenText } from './format';
+import { languageName, languageText, addDays, countryText, daysBetween, duration, fileSize, monthEnd, number, relativeTime, shiftMonth, whenText } from './format';
 
 describe('format', () => {
   it('relative time reads like a person', () => {
@@ -39,5 +39,16 @@ describe('format', () => {
     expect(whenText('2026-12-31', now)).toBe(new Date('2026-12-31T00:00:00Z').toLocaleDateString(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' }));
     expect(whenText('2026-12-10T12:00:00Z', now)).not.toMatch(/ago/);
     expect(whenText(null, now)).toBe('—');
+  });
+});
+
+describe('languages', () => {
+  it('names a language tag and keeps what nothing can name', () => {
+    expect(languageName('pt')).toBe('Portuguese');
+    expect(languageName('zh-Hant')).toBe('Traditional Chinese');
+    expect(languageName('unknown')).toBe('Unknown');
+    expect(languageName('not a tag')).toBe('not a tag');
+    expect(languageText('pt-BR')).toBe('Brazilian Portuguese (pt-BR)');
+    expect(languageText(undefined)).toBe('');
   });
 });

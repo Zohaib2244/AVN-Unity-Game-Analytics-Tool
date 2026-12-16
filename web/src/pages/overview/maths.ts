@@ -2,7 +2,7 @@
 // widths, and toggling a breakdown value as a filter. No DOM, so they are tested directly.
 import { addDays } from '@/lib/format';
 import type { DayRange } from '@/lib/filters';
-import type { OverviewBreakdownRow, OverviewDay, OverviewMeasure } from '@/lib/types';
+import type { OverviewDay, OverviewLanguageRow, OverviewMeasure } from '@/lib/types';
 
 export type DayPoint = { day: string; value: number };
 
@@ -36,10 +36,10 @@ export function chartGeometry(series: DayPoint[], left: number = CHART.left) {
   return { peak, step, bar, y, ticks, bars };
 }
 
-export type ShareRow = OverviewBreakdownRow & { share: number | null; width: number };
+export type ShareRow = OverviewLanguageRow & { share: number | null; width: number };
 
 /** Each row's share of `total` (null when there is no total) and its bar width against the biggest row. */
-export function breakdownShares(rows: OverviewBreakdownRow[], total: number): ShareRow[] {
+export function breakdownShares(rows: OverviewLanguageRow[], total: number): ShareRow[] {
   const peak = Math.max(1, ...rows.map((row) => row.players));
   return rows.map((row) => ({ ...row, share: total ? (100 * row.players) / total : null, width: Math.max(2, (100 * row.players) / peak) }));
 }

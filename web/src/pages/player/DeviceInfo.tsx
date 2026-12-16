@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactElement } from 'react';
 import { read } from '@/api';
 import { useNotify } from '@/components/feedback';
 import { Ico } from '@/components/icons';
-import { analysisDate, countryText, platformLabel, propertyLabel, type Timezone } from '@/lib/format';
+import { analysisDate, countryText, languageText, platformLabel, propertyLabel, type Timezone } from '@/lib/format';
 import { gameURL } from '@/lib/games';
 import type { DeviceSpecs, Game, GameSnapshot, PlayerStory } from '@/lib/types';
 
@@ -107,7 +107,7 @@ export function PlayerInformation({ game, player, data, timezone }: { game: Game
   ];
   const system = [os.name, os.version].filter(Boolean).join(' ');
   const detailRows: InfoRow[] = [['Type', profile.device_type], ['OS build', os.build, true], ['GPU memory', fact('GPU_MB')], ['CPU cores', fact('CPU_CORES')], ['Quality level', fact('QUALITY_LEVEL')]];
-  const appRows: InfoRow[] = [['Language', profile.language], ['Platform', platformLabel(info.platform || '')], ['Build', info.build], ['Environment', info.environment], ['Latest session', profile.session_number]];
+  const appRows: InfoRow[] = [['Language', languageText(profile.language)], ['Platform', platformLabel(info.platform || '')], ['Build', info.build], ['Environment', info.environment], ['Latest session', profile.session_number]];
   const other = Object.entries(profile).filter(([key]) => !known.has(key)).map(([key, value]) => [propertyLabel(key), value] as InfoRow);
   const identifiers: InfoRow[] = [['User ID', info.user_id, true], ['Install ID', info.device_id, true], ...other];
   return (

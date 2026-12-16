@@ -5,7 +5,7 @@ import { Link } from '@tanstack/react-router';
 import { Freshness, Segmented, Tag } from '@avn/ui';
 import { freshness, markFresh, refreshAll, useRead } from '@/api';
 import { addDays, duration, number, percent } from '@/lib/format';
-import { DIMENSION_LABELS, filterQuery, type Dimension } from '@/lib/filters';
+import { filterQuery, type Dimension } from '@/lib/filters';
 import { gamePath, gameURL } from '@/lib/games';
 import type { Game, OverviewMeasure, OverviewSummary, RetentionResult } from '@/lib/types';
 import { FilterBar, useFilters } from '@/components/Filters';
@@ -13,7 +13,7 @@ import { Heading, Metric, QueryRegion, Skeleton } from '@/components/feedback';
 import { DoraScene, NightScene } from '@/components/flavour';
 import { Ico } from '@/components/icons';
 import { ActiveUsers } from './overview/ActiveUsers';
-import { BreakdownTable } from './overview/BreakdownTable';
+import { BreakdownTable, LanguageTable } from './overview/BreakdownTable';
 import { DailyChart } from './overview/DailyChart';
 import { useMappingLook } from './overview/MappingNotice';
 import { StandardNotice } from './event-setup/StandardNotice';
@@ -28,12 +28,13 @@ import type { History } from './history/model';
 const MEASURES: Array<{ value: OverviewMeasure; label: string }> = [{ value: 'players', label: 'Players' }, { value: 'sessions', label: 'Sessions' }, { value: 'events', label: 'Events' }];
 /** Phones deliver late, so today and yesterday can still gain events. */
 const mayChange = (lastDay: string): boolean => lastDay >= addDays(new Date().toISOString().slice(0, 10), -1);
-const TABS = (['country', 'app_version', 'platform'] satisfies Dimension[]).map((key) => ({ value: key as Dimension, label: DIMENSION_LABELS[key].replace('Device platform', 'Platform').replace('App version', 'Version') }));
+type Breakdown = Dimension | 'language';
+const TABS: Array<{ value: Breakdown; label: string }> = [{ value: 'country', label: 'Country' }, { value: 'language', label: 'Language' }, { value: 'app_version', label: 'Version' }, { value: 'platform', label: 'Platform' }];
 
 export function GameOverviewPage({ game }: { game: Game }): ReactElement {
   const [state, onChange] = useFilters(game, true);
   const [measure, setMeasure] = useState<OverviewMeasure>('players');
-  const [dimension, setDimension] = useState<Dimension>('country');
+  const [dimension, setDimension] = useState<Breakdown>('country');
   const before = previousRange(state.range);
   const earlier = { ...state, range: { ...state.range, ...before } };
   const path = `${gameURL(game)}/insights/summary?${filterQuery(state)}`;
@@ -113,7 +114,7 @@ export function GameOverviewPage({ game }: { game: Game }): ReactElement {
       </div>
       <section className="panel whos-playing">
         <div className="panel-header"><h2>Who’s playing</h2><Segmented label="Break down by" value={dimension} onChange={setDimension} options={TABS} /></div>
-        {loading ? <Skeleton rows={5} columns={3} /> : data ? <BreakdownTable dimension={dimension} rows={data.breakdowns[dimension] || []} total={data.players} chosen={state[dimension]} onToggle={toggle} /> : null}
+        {loading ? <Skeleton rows={5} columns={3} /> : data ? dimension === 'language' ? <LanguageTable rows={data.languages} total={data.players} /> : <BreakdownTable dimension={dimension} rows={data.breakdowns[dimension] || []} total={data.players} chosen={state[dimension]} onToggle={toggle} /> : null}
       </section>
       {data?.events && active ? (
         <RememberedDetails storageKey="avn-overview" name="more-numbers" className="panel more-numbers" summary={<><span>More numbers</span><Ico name="chevron" size={16} /></>}>
