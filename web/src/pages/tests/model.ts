@@ -43,6 +43,7 @@ export function stepError(draft: TestDraft, step: number, variables: Variable[])
   if (step === 0) {
     if (!draft.name.trim()) return 'Give the test a name.';
     if (!draft.keys.length) return 'Choose at least one variable to change.';
+    if (!draft.hypothesis.trim()) return 'Say what you expect and why. Everyone who reads this test later starts from it.';
     return '';
   }
   if (step === 1) {

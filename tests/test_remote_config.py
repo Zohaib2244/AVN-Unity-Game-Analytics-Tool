@@ -41,7 +41,7 @@ def variable(admin, base, key, kind, default, **extra):
     response = admin.put(
         f"{base}/variables/{key}",
         headers=AUTH,
-        json={"key": key, "type": kind, "default": default, **extra},
+        json={"key": key, "type": kind, "default": default, "description": f"Test {key}", **extra},
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -326,7 +326,13 @@ def test_bad_keys_missing_identity_and_loops_are_refused(apps, monkeypatch):
 def test_a_requested_variable_goes_live_when_a_build_reads_it(apps):
     admin, ingest = apps
     game, base = setup(admin)
-    wanted = {"key": "boss_health", "type": "int", "default": 100, "why": "Level 9 is too hard"}
+    wanted = {
+        "key": "boss_health",
+        "type": "int",
+        "default": 100,
+        "why": "Level 9 is too hard",
+        "where_used": "Boss fight",
+    }
     asked = admin.post(f"{base}/requests", headers=AUTH, json=wanted)
     assert asked.status_code == 201 and asked.json()["status"] == "requested"
     assert admin.post(f"{base}/requests", headers=AUTH, json=wanted).status_code == 409
@@ -411,7 +417,7 @@ def test_roles_decide_who_may_publish_and_switch_features(team):  # noqa: F811
     assert client.get("/v1/experimental", headers=lead).status_code == 403
     assert client.put(switch, headers=boss, json={"enabled": True}).status_code == 200
     base = f"/v1/games/{game['id']}/remote-config"
-    spec = {"key": "speed", "type": "int", "default": 1}
+    spec = {"key": "speed", "type": "int", "default": 1, "description": "Player speed"}
     assert client.put(f"{base}/variables/speed", headers=member, json=spec).status_code == 200
     assert client.post(f"{base}/publish", headers=member, json={}).status_code == 403
     assert client.put(f"{base}/settings", headers=member, json={"kill": True}).status_code == 403

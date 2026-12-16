@@ -203,6 +203,11 @@ def save_variable(storage, game_id, spec, actor, via="person", reason=""):
             raise HTTPException(
                 409, "This variable is used by an override or a test; its type can't change"
             )
+        if not spec.description.strip() and (existing is None or existing["archived_at"]):
+            raise HTTPException(
+                400,
+                "Say what this variable changes in the game, for the people and agents after you",
+            )
         now = timestamp()
         row = {
             "game_id": game_id,
@@ -232,7 +237,7 @@ def save_variable(storage, game_id, spec, actor, via="person", reason=""):
             spec.key,
             _variable(existing) if existing else None,
             after,
-            reason,
+            reason or ("" if existing else spec.description),
         )
         return after
 
@@ -755,7 +760,10 @@ def request_variable(storage, game_id, body, actor, via="person"):
             raise HTTPException(409, f"{body.key} is already requested")
         if body.key in variables(storage, game_id):
             raise HTTPException(409, f"{body.key} already exists")
+        if not body.why.strip() or not body.where_used.strip():
+            raise HTTPException(400, "Say where the game would use it and why it is needed")
         spec = body.model_dump(exclude={"where_used", "why"})
+        spec["description"] = spec["description"] or body.why
         row = {
             "game_id": game_id,
             "id": str(uuid4()),

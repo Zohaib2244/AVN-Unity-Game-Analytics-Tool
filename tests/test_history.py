@@ -98,7 +98,7 @@ def test_the_timeline_joins_builds_release_notes_config_and_notes(apps):
     switch = f"/v1/games/{game['id']}/features/remote_config"
     admin.put(switch, headers=AUTH, json={"enabled": True})
     base = f"/v1/games/{game['id']}/remote-config"
-    spec = {"key": "gap", "type": "int", "default": 60}
+    spec = {"key": "gap", "type": "int", "default": 60, "description": "Ad gap"}
     admin.put(f"{base}/variables/gap", headers=AUTH, json=spec)
     admin.post(f"{base}/publish", headers=AUTH, json={"note": "first"})
     admin.put(f"{base}/variables/gap", headers=AUTH, json={**spec, "default": 90})

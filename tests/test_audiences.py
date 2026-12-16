@@ -68,7 +68,11 @@ def test_behaviour_audiences_and_protected_players_are_worked_out_by_the_worker(
             )
     _send(storage, game_id, events)
     payers = audiences.save(
-        storage, game_id, AudienceIn(name="Payers", rules={"payer": True}), ACTOR, manages=True
+        storage,
+        game_id,
+        AudienceIn(name="Payers", description="Players who paid", rules={"payer": True}),
+        ACTOR,
+        manages=True,
     )
     preview = audiences.preview(
         storage, game_id, AudienceIn(name="x", rules={"payer": False}).rules, now=NOW
@@ -88,7 +92,13 @@ def test_behaviour_audiences_and_protected_players_are_worked_out_by_the_worker(
     }
     assert not audiences.memberships(storage, game_id, snapshot, "free-2")
     with pytest.raises(HTTPException, match="Another audience"):
-        audiences.save(storage, game_id, AudienceIn(name="payers", rules={}), ACTOR, manages=True)
+        audiences.save(
+            storage,
+            game_id,
+            AudienceIn(name="payers", description="Duplicate name", rules={}),
+            ACTOR,
+            manages=True,
+        )
 
 
 def test_custom_event_conditions_count_windows_and_parameter_operators_match_preview(storage):
@@ -129,7 +139,11 @@ def test_custom_event_conditions_count_windows_and_parameter_operators_match_pre
 
     rules = AudienceRules.model_validate({"events": [cases[0][0]]})
     saved = audiences.save(
-        storage, game_id, AudienceIn(name="Frequent shop buyers", rules=rules), ACTOR, manages=True
+        storage,
+        game_id,
+        AudienceIn(name="Frequent shop buyers", description="Shop regulars", rules=rules),
+        ACTOR,
+        manages=True,
     )
     assert audiences.refresh_step(storage, game_id, NOW, force=True)
     member = next(

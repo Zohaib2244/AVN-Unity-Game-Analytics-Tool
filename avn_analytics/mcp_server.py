@@ -69,13 +69,16 @@ INSTRUCTIONS = (
     "Read-only analytics for mobile games. Call list_games first to get game ids, then pass "
     "game_id to every other tool. Dates are YYYY-MM-DD in UTC and default to the last 30 days; "
     "editor and development builds are left out unless include_test_data is true. Results are "
-    "kept short, so ask for a narrower range or fewer rows when one is cut."
+    "kept short, so ask for a narrower range or fewer rows when one is cut. Read "
+    "get_analysis_guide once; its topics remote-config and experiments explain config and A/B "
+    "tests, and get_story gives one variable, test or audience's whole history."
 )
 
 # Said instead of the read-only instructions to a key that may write.
 MANAGER_INSTRUCTIONS = (
     "You help manage mobile games. Call list_games first, then pass game_id to every other tool. "
-    "Before advising, read get_history (builds, config changes, findings, decisions) and "
+    "Before advising, read get_analysis_guide (topics remote-config and experiments), "
+    "get_history (builds, config changes, findings, decisions) and "
     "get_next_build, so you don't repeat what was already tried. Judge results from the "
     "analytics tools and say how many players they rest on. Record what you learn or what is "
     "decided with record_finding. Put changes that need a build in add_to_next_build, and mark "

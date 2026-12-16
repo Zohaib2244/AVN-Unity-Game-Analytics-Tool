@@ -7,7 +7,15 @@ a lead approves it on the website. Every tool refuses while the game's AI settin
 
 from pydantic import ValidationError
 
-from . import audiences, experiment_ai, experiments, features, remote_config, remote_config_stats
+from . import (
+    agent_story,
+    audiences,
+    experiment_ai,
+    experiments,
+    features,
+    remote_config,
+    remote_config_stats,
+)
 from .experiment_models import AudienceIn, ExperimentIn, LearningIn, PlanQuery, VariableRequestIn
 from .nutbot_base import ToolError, _tool
 
@@ -148,8 +156,25 @@ EXPERIMENT_TOOLS = [
     ),
     _tool(
         "get_inbox",
-        "Proposals waiting for a lead and variable requests, so you don't propose twice.",
-        {},
+        "Proposals waiting for a lead and variable requests, so you don't propose twice. With "
+        "include_decided it also lists what was approved, rejected or withdrawn, who decided, "
+        "their note and what happened, so you can see what was already asked and answered.",
+        {"include_decided": {"type": "boolean"}},
+    ),
+    _tool(
+        "get_story",
+        "The whole story of one variable (its key), test or audience (its id): what it is and "
+        "why it exists, every change with who made it, when and for what reason, the tests, "
+        "overrides, audiences and proposals that touch it, and what was learned. Read it before "
+        "changing or building on anything, instead of guessing why it is the way it is.",
+        {
+            "kind": {"type": "string", "enum": list(agent_story.KINDS)},
+            "item": {
+                "type": "string",
+                "description": "A variable's key, or a test's or audience's id.",
+            },
+        },
+        ["kind", "item"],
     ),
     _tool(
         "request_variable",
@@ -174,10 +199,13 @@ EXPERIMENT_TOOLS = [
         "Save a new audience (it changes nothing for players by itself). Preview it first.",
         {
             "name": {"type": "string"},
-            "description": {"type": "string"},
+            "description": {
+                "type": "string",
+                "description": "Required: what the audience is for and why it is shaped this way.",
+            },
             "rules": RULES,
         },
-        ["name", "rules"],
+        ["name", "description", "rules"],
     ),
     _tool(
         "draft_experiment",
@@ -259,6 +287,7 @@ EXPERIMENT_LABELS = {
     "get_learnings": "Reading what was learned",
     "estimate_change": "Estimating a change",
     "get_inbox": "Reading the inbox",
+    "get_story": "Reading the full story",
     "request_variable": "Requesting a variable",
     "save_audience": "Saving an audience",
     "draft_experiment": "Drafting a test",
@@ -378,7 +407,15 @@ class ExperimentTools:
 
     def tool_get_inbox(self, run, game_id, args):
         self._ai_mode(game_id)
-        return experiment_ai.inbox(self.storage, game_id)
+        return experiment_ai.inbox(
+            self.storage, game_id, include_decided=bool(args.get("include_decided"))
+        )
+
+    def tool_get_story(self, run, game_id, args):
+        self._ai_mode(game_id)
+        return agent_story.story(
+            self.storage, game_id, str(args.get("kind") or ""), args.get("item")
+        )
 
     def tool_request_variable(self, run, game_id, args):
         self._ai_mode(game_id)

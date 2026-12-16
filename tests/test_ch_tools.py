@@ -378,8 +378,8 @@ def test_tools_use_clickhouse(ch_games, monkeypatch):
             "get_inbox": {},
         }
     )
-    # These two need a saved record to read.
-    records = {"get_report", "get_experiment_results"}
+    # These need a saved record to read (tests/test_agent_story.py covers get_story).
+    records = {"get_report", "get_experiment_results", "get_story"}
     from avn_analytics.mcp_server import READ_ONLY_TOOLS
     from avn_analytics.nutbot import TOOLS, WRITING_TOOLS
 
