@@ -34,6 +34,6 @@ export function BreakdownTable({ dimension, rows, total, chosen, onToggle }: { d
 
 /** The device's language. It is not a dashboard filter, so its rows are not buttons. */
 export function LanguageTable({ rows, total }: { rows: OverviewLanguageRow[]; total: number }): ReactElement {
-  if (!rows.some((row) => row.value !== 'unknown')) return <p className="help panel-body">{rows.length ? 'No build in this range sends the device language yet. It arrives with the next AVN Analytics SDK update.' : 'No data.'}</p>;
+  if (!rows.some((row) => row.value !== 'unknown')) return <p className="help panel-body">{rows.length ? 'No build in this range sends the device language yet.' : 'No data.'}</p>;
   return <ShareTable label="Device language" rows={rows} total={total} name={languageName} />;
 }
