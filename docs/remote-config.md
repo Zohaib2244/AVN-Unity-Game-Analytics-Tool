@@ -76,3 +76,21 @@ A game that has opted out of analytics, or has the SDK disabled, fetches nothing
 
 The same per-game switch enables Audiences, Tests and the planner. See the
 [A/B testing guide](experiments/PLAN.md) and the [Unity SDK contract](experiments/SDK.md).
+
+## Why things exist (for people and agents)
+
+AVN keeps the reason next to each thing, so nobody has to ask the person who made it:
+
+| Thing | Required when it is made | Where an agent reads it |
+|---|---|---|
+| Variable | What it changes in the game (description); a request also says where it is used and why | `get_config`, `get_story` (kind `variable`) |
+| Test | The idea: what you expect and why | `list_experiments`, `get_story` (kind `experiment`) |
+| Audience | What it is for | `list_audiences`, `get_story` (kind `audience`) |
+| Proposal | Reasoning and evidence | `get_inbox` (`include_decided` keeps approved and rejected ones) |
+
+`get_story` also returns the tests, overrides, proposals and learnings that touch the item and a
+timeline of who changed it, when, through what and for what reason. A test that ends without a
+decision (stopped by a lead, a safety check or the time limit) writes a learning with its idea and
+why it ended, and a rejected proposal for a variable is filed under that variable. Outside agents
+start with `get_analysis_guide` topics `remote-config` and `experiments`.
+

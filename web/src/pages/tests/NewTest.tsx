@@ -84,8 +84,8 @@ function VariablesStep({ draft, variables, update }: StepProps & { variables: Va
         {variables.length ? <ListPicker label="Variables" add="Choose variables" searchLabel="Search variables" value={draft.keys} options={variables.map((item) => ({ value: item.key, label: item.key, hint: `now ${valueText(item.default)}` }))} onChange={(keys) => update({ keys })} />
           : <p className="help">Add variables on Config first.</p>}
       </Section>
-      <Section title="Idea" need="optional">
-        <textarea id="test-idea" aria-label="Idea" maxLength={2000} placeholder="What should change, and why" value={draft.hypothesis} onChange={(event) => update({ hypothesis: event.target.value })} />
+      <Section title="Idea" need="required">
+        <textarea id="test-idea" aria-label="Idea" maxLength={2000} placeholder="What should change, why you expect it to help, and the numbers behind it" value={draft.hypothesis} onChange={(event) => update({ hypothesis: event.target.value })} />
       </Section>
     </>
   );

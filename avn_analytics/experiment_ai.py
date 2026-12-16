@@ -335,6 +335,7 @@ def decide_proposal(storage, game_id, proposal_id, decision, actor):
                 {
                     "summary": f"Rejected proposal: {proposal['title']}"[:300],
                     "status": "rejected",
+                    "variable": (proposal["payload"] or {}).get("key") or None,
                     "notes": (
                         (decision.note or "No reason given") + "\n\n" + proposal["reasoning"][:800]
                     )[:2000],
@@ -593,6 +594,66 @@ def learn_from(storage, game_id, experiment, result):
         )
     except Exception:  # noqa: BLE001 - a learning is a by-product; the decision stands
         logger.exception("Could not record the learning of test %s", experiment.get("id"))
+        return None
+
+
+END_WORDS = {
+    "lead": "stopped by a lead",
+    "safety": "stopped by a safety check",
+    "max_days": "reached its longest length without a decision",
+}
+
+
+def learn_from_end(storage, game_id, experiment, result, reason, note=""):
+    """Write down a test that ended without a decision, so the idea and why it stopped are never
+    lost (never fails the stop). A safety stop keeps the measured effects: they are real harm."""
+    try:
+        data = json.loads(result["result"]) if result else {}
+        players = data.get("players") or 0
+        effects = {}
+        if reason == "safety":
+            for metric, found in (data.get("metrics") or {}).items():
+                for comparison in (found.get("vs_control") or {}).values():
+                    if comparison and comparison.get("relative") is not None:
+                        effects[metric] = min(
+                            effects.get(metric, 0), round(comparison["relative"], 4)
+                        )
+        variants = experiment["variants"]
+        changes = [
+            f"{key}: {variants[0]['values'].get(key, 'current value')} → {value}"
+            for variant in variants[1:]
+            for key, value in variant["values"].items()
+        ]
+        words = END_WORDS.get(reason, f"ended ({reason})")
+        notes = "\n\n".join(
+            part
+            for part in (
+                f"Idea: {experiment.get('hypothesis') or ''}".strip(),
+                f"Why it ended: {words}. {note}".strip(),
+                (data.get("summary") or ""),
+            )
+            if part
+        )
+        return add_learning(
+            storage,
+            game_id,
+            {
+                "summary": f"{experiment['name']}: {words} ({players} players)"[:300],
+                "variable": next(iter(variants[1]["values"]), None) if len(variants) > 1 else None,
+                "change": "; ".join(changes)[:200],
+                "audience": experiment.get("audience_id") or "everyone",
+                "effects": effects,
+                "evidence": _evidence(None, players) if reason == "safety" else "weak",
+                "status": "rolled_back" if reason == "safety" else "inconclusive",
+                "experiment_id": experiment["id"],
+                "notes": notes[:2000],
+                "players": players,
+            },
+            "system",
+            via="system",
+        )
+    except Exception:  # noqa: BLE001 - a learning is a by-product; the stop stands
+        logger.exception("Could not record the end of test %s", experiment.get("id"))
         return None
 
 

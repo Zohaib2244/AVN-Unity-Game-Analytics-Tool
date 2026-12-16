@@ -226,6 +226,12 @@ def _write(storage, row, **changes):
 def save(storage, game_id, body, actor, *, experiment_id=None, via="person"):
     """Create or update a draft without changing the published snapshot."""
     game_id = str(game_id)
+    if not body.hypothesis.strip():
+        raise HTTPException(
+            400,
+            "Say what you expect and why (the idea). Everyone who reads this test later, "
+            "people and agents, starts from it.",
+        )
     definition = body.model_dump(exclude={"name", "hypothesis"})
     with game_lock(game_id):
         if body.audience_id:
@@ -454,6 +460,12 @@ def end(storage, game_id, row, actor, reason, note="", via="person", now=None):
     )
     audit(storage, game_id, actor, via, "experiment.end", row["id"], None, {"reason": reason}, note)
     remote_config.refresh(storage, game_id, actor, f"Test {row['name']} ended ({reason})")
+    if reason != "decided":  # a decision writes its own, fuller learning
+        from . import experiment_ai
+
+        experiment_ai.learn_from_end(
+            storage, game_id, _row(row), _result(storage, game_id, row["id"]), reason, note
+        )
     return row
 
 

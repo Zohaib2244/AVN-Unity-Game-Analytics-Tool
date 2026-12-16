@@ -29,6 +29,8 @@ This game's analytics and history are in the `avn-analytics` MCP server.
   version.
 - A/B tests: `plan_experiment`, `draft_experiment`, then `propose_change` so I can start it. Read
   `get_experiment_results` and tell me in plain words what is ahead and what to do.
+- Before touching a variable, test or audience, read `get_story` for it: why it exists, what was
+  tried, what was learned. Say why in everything you save, because the next agent starts from it.
 - Config values change only through `propose_change` (kind `config`). Tell me what is waiting for
   me in **Tests → AI**.
 - Weekly review, when I ask for it: what shipped, how the numbers moved, what we learned, then

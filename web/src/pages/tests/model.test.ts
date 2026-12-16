@@ -5,10 +5,11 @@ import { addVariant, blankDraft, draftFromTest, firstError, stepError, testBody,
 const variables = [{ key: 'ad_interval', type: 'int', default: 90, min: 30, max: 180, allowed: null } as Variable];
 
 describe('the new test draft', () => {
-  const ready: TestDraft = { ...blankDraft(), name: 'Shorter ads', keys: ['ad_interval'], variants: [{ id: 'A', name: 'Current values', texts: {} }, { id: 'B', name: '60 s', texts: { ad_interval: '60' } }] };
+  const ready: TestDraft = { ...blankDraft(), name: 'Shorter ads', hypothesis: 'Fewer ads keep more players', keys: ['ad_interval'], variants: [{ id: 'A', name: 'Current values', texts: {} }, { id: 'B', name: '60 s', texts: { ad_interval: '60' } }] };
   it('checks each step', () => {
     expect(stepError(blankDraft(), 0, variables)).toBe('Give the test a name.');
     expect(stepError({ ...ready, variants: [ready.variants[0]!, { ...ready.variants[1]!, texts: { ad_interval: '10' } }] }, 1, variables)).toBe('60 s, ad_interval: Below the minimum 30.');
+    expect(stepError({ ...ready, hypothesis: ' ' }, 0, variables)).toMatch(/what you expect/);
     expect(stepError(ready, 0, variables)).toBe('');
     expect(stepError({ ...ready, share: '0' }, 2, variables)).toMatch(/share/);
     expect(stepError({ ...ready, guards: [{ metric: 'retention_d1', drop: '10' }] }, 3, variables)).toBe('The goal can’t also be a safety check.');

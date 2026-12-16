@@ -31,7 +31,16 @@ TOOL_NEEDS = {
     "get_level_designs": ("all", [("LEVEL_ANALYSIS", "Started")]),
     "get_level_outliers": ("all", [("LEVEL_ANALYSIS", "Started")]),
 }
-TOPICS = ("core", "digest", "exits", "level-review", "player-review", "release-check")
+TOPICS = (
+    "core",
+    "digest",
+    "exits",
+    "level-review",
+    "player-review",
+    "release-check",
+    "remote-config",
+    "experiments",
+)
 
 TOOL_MAP = """Tools by question
 - Which games, what a game sends, is data arriving: list_games, get_game_setup, get_data_health.
@@ -44,6 +53,7 @@ TOOL_MAP = """Tools by question
 - Ads: get_ad_revenue, get_ad_health, get_ad_serving, get_ad_impact.
 - Where players came from: get_acquisition, get_ltv. The ad and acquisition tools (and several others, see their schemas) take a `segment`.
 - Game systems: get_economy (coins, power-ups), get_onboarding, get_store, get_stability, get_where_it_breaks (which country or device group crashes or fails ads most).
+- Remote Config and A/B tests (read the remote-config and experiments guides first): get_config, get_config_health, get_config_stats, list_audiences, preview_audience, list_experiments, get_experiment_results, plan_experiment, list_goals, get_learnings, estimate_change, get_inbox. get_story shows one variable, test or audience from why it exists to what was learned. get_history is the whole game's timeline. A key that may write also drafts tests and audiences, requests variables, proposes changes (a lead approves them) and records findings and learnings.
 - Anything else: count_events counts or averages any event, filtered and grouped.
 Revenue is USD. A tool says so when the game doesn't send what it needs; ask get_game_setup which tools have data."""
 

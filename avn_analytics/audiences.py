@@ -127,6 +127,10 @@ def save(storage, game_id, body, principal_email, *, manages, audience_id=None, 
                 raise HTTPException(403, "Only a lead can mark an audience protected")
             if len(rows) >= MAX_AUDIENCES:
                 raise HTTPException(409, f"A game can have at most {MAX_AUDIENCES} audiences")
+        if not body.description.strip() and (existing is None or existing["description"].strip()):
+            raise HTTPException(
+                400, "Say what this audience is for, so tests and agents can tell when to use it"
+            )
         if any(r["id"] != audience_id and nocase(r["name"]) == nocase(body.name) for r in rows):
             raise HTTPException(409, "Another audience has that name")
         now = timestamp()

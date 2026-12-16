@@ -112,6 +112,8 @@ export function VariableDrawer({ game, open: isOpen, variable: target, request: 
   const save = async () => {
     const { spec, error: wrong } = specFrom(draft);
     if (!spec) { setError(wrong); return; }
+    if (!draft.description.trim() && !variable?.description && !request) { setError('Say what this variable changes in the game.'); return; }
+    if (request && (!draft.where.trim() || !draft.why.trim())) { setError('Say where the game would use it and why it is needed.'); return; }
     setBusy(true); setError('');
     try {
       if (request) {
@@ -157,11 +159,11 @@ export function VariableDrawer({ game, open: isOpen, variable: target, request: 
               <Field label="Only these values" htmlFor="var-allowed"><TagsInput id="var-allowed" value={draft.allowed} placeholder="Type a number, press Enter" onChange={(allowed) => set({ allowed })} /></Field>
             </Section>
           ) : null}
-          <Section title="Description" need="optional">
+          <Section title="Description" need={variable?.description ? 'optional' : 'required'}>
             <textarea id="var-description" aria-label="Description" maxLength={2000} placeholder="What this changes in the game" value={draft.description} onChange={(event) => set({ description: event.target.value })} />
           </Section>
           {request ? (
-            <Section title="For the developer" need="optional">
+            <Section title="For the developer" need="required">
               <Field label="Where the game uses it" htmlFor="var-where"><textarea id="var-where" maxLength={2000} value={draft.where} onChange={(event) => set({ where: event.target.value })} /></Field>
               <Field label="Why" htmlFor="var-why"><textarea id="var-why" maxLength={2000} value={draft.why} onChange={(event) => set({ why: event.target.value })} /></Field>
             </Section>

@@ -130,7 +130,14 @@ def test_a_writing_key_only_drafts_and_proposes(world):
     on = admin.put(f"/v1/games/{game}/features/remote_config", headers=AUTH, json={"enabled": True})
     assert on.status_code == 200, on.text
     base = f"/v1/games/{game}/remote-config"
-    spec = {"key": "ad_cooldown", "type": "int", "default": 90, "min": 30, "max": 600}
+    spec = {
+        "key": "ad_cooldown",
+        "type": "int",
+        "default": 90,
+        "min": 30,
+        "max": 600,
+        "description": "Seconds between ads",
+    }
     assert admin.put(f"{base}/variables/ad_cooldown", headers=AUTH, json=spec).status_code == 200
     published = admin.post(f"{base}/publish", headers=AUTH, json={"note": "first"})
     assert published.status_code == 200, published.text

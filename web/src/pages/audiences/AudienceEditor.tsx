@@ -98,6 +98,7 @@ export function AudienceEditor({ game, open: isOpen, audience: target, lead, onC
 
   const save = async () => {
     if (!name.trim()) { setError('Give the audience a name.'); return; }
+    if (!description.trim() && (!audience || audience.description)) { setError('Say what this audience is for.'); return; }
     if (ruleError) { setError(ruleError); return; }
     const blank = shown.find((id) => !isFilled(draft, id));
     if (blank) { setError(`Fill in “${CONDITIONS.find((item) => item.id === blank)!.label}”, or remove it.`); return; }
@@ -130,7 +131,7 @@ export function AudienceEditor({ game, open: isOpen, audience: target, lead, onC
             <Section title="Who is in it" need="optional">
               <Conditions<ConditionId> kinds={CONDITIONS} active={shown} disabled={locked} empty="Everyone" onAdd={add} onRemove={remove} render={field} />
             </Section>
-            <Section title="Description" need="optional">
+            <Section title="Description" need="required">
               <textarea id="aud-description" aria-label="Description" maxLength={2000} value={description} onChange={(event) => setDescription(event.target.value)} />
             </Section>
             <Section title="Protection" need="optional">

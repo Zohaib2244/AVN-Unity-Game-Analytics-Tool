@@ -245,7 +245,15 @@ def _setup_config(storage, game_id):
     remote_config.save_variable(
         storage,
         game_id,
-        VariableSpec(key="ad_interval", type="int", default=90, min=30, max=180, live=True),
+        VariableSpec(
+            key="ad_interval",
+            type="int",
+            default=90,
+            min=30,
+            max=180,
+            live=True,
+            description="Seconds between interstitial ads",
+        ),
         ACTOR,
     )
     remote_config.publish(storage, game_id, ACTOR, "first")
@@ -441,7 +449,10 @@ def test_a_safety_check_stops_a_test_and_returns_players_to_control(storage):
 def test_a_start_is_refused_until_it_can_really_run(storage):
     game_id = _game(storage)
     remote_config.save_variable(
-        storage, game_id, VariableSpec(key="ad_interval", type="int", default=90), ACTOR
+        storage,
+        game_id,
+        VariableSpec(key="ad_interval", type="int", default=90, description="Ad gap"),
+        ACTOR,
     )
     draft = _draft(storage, game_id)
     with pytest.raises(HTTPException, match="Publish the config first"):
@@ -464,6 +475,7 @@ def test_a_start_is_refused_until_it_can_really_run(storage):
             ExperimentIn(
                 **{
                     "name": "x",
+                    "hypothesis": "Edited while running",
                     "goal": "revenue_d1",
                     "variants": [
                         {"id": "A", "name": "A"},
@@ -581,6 +593,7 @@ def test_proposals_wait_for_a_lead_and_rejections_become_learnings(storage):
         game_id,
         ExperimentIn(
             name="AI idea",
+            hypothesis="Ad revenue per player is low, so a shorter gap should lift it",
             goal="revenue_d1",
             variants=[
                 {"id": "A", "name": "Now"},
@@ -842,13 +855,14 @@ def test_team_members_can_save_drafts_and_leads_can_start_them(team):  # noqa: F
             headers=member,
             json={
                 "name": "Protected group",
+                "description": "Players kept out of tests",
                 "rules": {},
                 "protected": True,
             },
         ).status_code
         == 403
     )
-    variable = {"key": "coins", "type": "int", "default": 5}
+    variable = {"key": "coins", "type": "int", "default": 5, "description": "Starting coins"}
     assert (
         client.put(
             f"{base}/remote-config/variables/coins", headers=member, json=variable
@@ -861,6 +875,7 @@ def test_team_members_can_save_drafts_and_leads_can_start_them(team):  # noqa: F
         headers=member,
         json={
             "name": "Coins",
+            "hypothesis": "More starting coins keep new players going",
             "goal": "retention_d1",
             "variants": [
                 {"id": "A", "name": "Control"},
