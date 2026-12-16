@@ -75,6 +75,8 @@ export const routeNames: Record<string, string> = {
   '/v1/games/{game_id}/experiments': 'Tests',
   '/v1/games/{game_id}/experiments/{experiment_id}': 'Tests · Results',
   '/v1/games/{game_id}/experiments/plan': 'Tests · Plan',
+  '/v1/games/{game_id}/experiments/queue/plan': 'Tests · Queue',
+  '/v1/games/{game_id}/experiments/{experiment_id}/room': 'Tests · Split',
   '/v1/games/{game_id}/experiment-goals': 'Tests · Goals',
   '/v1/games/{game_id}/experiment-inbox': 'Tests · Inbox',
   '/v1/games/{game_id}/game-profile': 'Tests · Game profile',

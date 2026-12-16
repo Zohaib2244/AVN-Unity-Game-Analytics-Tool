@@ -16,6 +16,10 @@
             <max_memory_usage from_env="AVN_QUERY_MEMORY"/>
             <max_rows_to_read>100000000</max_rows_to_read>
             <timeout_before_checking_execution_speed>0</timeout_before_checking_execution_speed>
+            <!-- This planner step compares every pair of conditions with everything nested under
+                 them. On the pages' deeply nested queries it took up to half a second a query and
+                 saved nothing: their dates and IDs are already bound as constants. -->
+            <optimize_and_compare_chain>0</optimize_and_compare_chain>
             <constraints>
                 <max_execution_time>
                     <min>0.001</min>

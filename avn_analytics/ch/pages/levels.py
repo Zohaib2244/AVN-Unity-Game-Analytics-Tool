@@ -747,7 +747,16 @@ def level_players(
         b = Binder()
         moment = event_levels.moment_sql(b, definitions, verbs)
         source = sql.classified(
-            b, game_id, start, end, filters, scope, moment, details=True, players=players
+            b,
+            game_id,
+            start,
+            end,
+            filters,
+            scope,
+            moment,
+            details=True,
+            players=players,
+            near=b.integer(level),
         )
         for player, memberships, member, detail in clickhouse.read(
             sql.members_sql(b, source, level, group), b.values, spill_sort=True

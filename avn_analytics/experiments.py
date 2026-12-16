@@ -20,6 +20,7 @@ from .remote_config import BUCKETS, audit
 logger = logging.getLogger(__name__)
 
 ACTIVE = ("running", "paused")
+LAYER = "main"  # every test shares one set of buckets: a player is in one test at a time
 RAMP_HOURS = 24
 ENROL_LAG = timedelta(seconds=30)
 ENROL_WINDOW = timedelta(days=1)
@@ -120,17 +121,23 @@ def list_experiments(storage, game_id):
         row["experiment_id"]: json.loads(row["result"])
         for row in storage.records.rows("experiment_results", game_id=str(game_id))
     }
+    from . import experiment_queue
+
     rows = sorted(_rows(storage, game_id), key=lambda row: row["updated_at"], reverse=True)
     order = ["running", "paused", "draft", "ended", "decided"]
     rows.sort(key=lambda row: order.index(row["status"]))
     return {
         "experiments": [_row(row, results.get(row["id"])) for row in rows],
         "alerts": alerts_list(storage, game_id, unseen_only=True),
+        "queue": experiment_queue.state(storage, game_id),
     }
 
 
 def read(storage, game_id, experiment_id):
+    from . import experiment_queue
+
     item = _row(get(storage, game_id, experiment_id))
+    item["queue"] = experiment_queue.place(storage, game_id, experiment_id)
     result = _result(storage, game_id, experiment_id)
     item["results"] = (
         {**json.loads(result["result"]), "computed_at": result["computed_at"]} if result else None
@@ -152,7 +159,10 @@ def keys_in_use(storage, game_id):
 
 
 def audiences_running(storage, game_id):
-    found = defaultdict(list)
+    """{audience id: names of the tests that reach players with it, or will by themselves}."""
+    from . import experiment_queue
+
+    found = defaultdict(list, experiment_queue.audience_names(storage, game_id))
     for row in _rows(storage, game_id, active=True):
         if audience_id := json.loads(row["definition"]).get("audience_id"):
             found[audience_id].append(row["name"])
@@ -173,6 +183,7 @@ def _layer_salt(storage, game_id, layer):
 def serving(storage, game_id):
     """The running and paused tests as a snapshot carries them (remote_config.serve)."""
     found = []
+    buyers = audiences.buyer_audiences(storage, game_id)
     ramp = remote_config.settings(storage, game_id)["ramp_percent"]
     salts = {
         row["layer"]: row["salt"]
@@ -205,6 +216,8 @@ def serving(storage, game_id):
                 "variants": variants,
                 "keys": sorted({key for variant in variants for key in variant["values"]}),
                 "remove_when_protected": definition.get("remove_when_protected", True),
+                "include_buyers": bool(definition.get("include_buyers"))
+                or definition.get("audience_id") in buyers,
             }
         )
     return found
@@ -223,7 +236,15 @@ def _write(storage, row, **changes):
     return changed
 
 
-def save(storage, game_id, body, actor, *, experiment_id=None, via="person"):
+def _change_queued(storage, game_id, experiment_id, manages):
+    """A queued test starts by itself, so only someone who may start it can change it."""
+    from . import experiment_queue
+
+    if not manages and experiment_queue.holds(storage, game_id, experiment_id):
+        raise HTTPException(403, "This test is in the queue; only a lead can change it")
+
+
+def save(storage, game_id, body, actor, *, experiment_id=None, via="person", manages=True):
     """Create or update a draft without changing the published snapshot."""
     game_id = str(game_id)
     if not body.hypothesis.strip():
@@ -232,10 +253,16 @@ def save(storage, game_id, body, actor, *, experiment_id=None, via="person"):
             "Say what you expect and why (the idea). Everyone who reads this test later, "
             "people and agents, starts from it.",
         )
-    definition = body.model_dump(exclude={"name", "hypothesis"})
+    definition = {**body.model_dump(exclude={"name", "hypothesis"}), "layer": LAYER}
     with game_lock(game_id):
         if body.audience_id:
-            audiences.require(storage, game_id, body.audience_id)
+            audience = audiences.require(storage, game_id, body.audience_id)
+            if body.enrol == "new" and audiences.only_buyers(audience):
+                raise HTTPException(
+                    400,
+                    f"{audience['name']} are known only after they buy, so a test of them takes "
+                    "all players, not new players",
+                )
         published = (
             (remote_config.latest(storage, game_id) or {}).get("config", {}).get("variables", {})
         )
@@ -255,6 +282,7 @@ def save(storage, game_id, body, actor, *, experiment_id=None, via="person"):
             row = get(storage, game_id, experiment_id)
             if row["status"] != "draft":
                 raise HTTPException(409, "Only a draft can be edited; this test has started")
+            _change_queued(storage, game_id, experiment_id, manages)
             before = _row(row)
         else:
             row = {
@@ -294,22 +322,141 @@ def save(storage, game_id, body, actor, *, experiment_id=None, via="person"):
         return after
 
 
-def delete_draft(storage, game_id, experiment_id, actor):
+def delete_draft(storage, game_id, experiment_id, actor, *, manages=True):
+    from . import experiment_queue
+
     game_id = str(game_id)
     with game_lock(game_id):
         row = get(storage, game_id, experiment_id)
         if row["status"] != "draft":
             raise HTTPException(409, "Only drafts can be deleted; end a started test instead")
+        _change_queued(storage, game_id, experiment_id, manages)
+        experiment_queue.drop(storage, game_id, experiment_id)
         storage.records.write("experiments", [row], deleted=True)
         audit(storage, game_id, actor, "person", "experiment.delete", experiment_id, _row(row))
 
 
-def _free_range(active, layer, size):
-    taken = sorted(
-        (row["layer_lo"], row["layer_hi"])
-        for row in active
-        if json.loads(row["definition"])["layer"] == layer and row["layer_lo"] is not None
+def _buckets(percent):
+    return max(1, round(percent * BUCKETS / 100))
+
+
+def _even_shares(wanted):
+    """Split 100% of players between tests: equal parts, and a test that wanted less than its
+    part leaves the rest to the others. Rounded down to 0.1 so the parts never pass 100."""
+    shares, left = {}, 100.0
+    for index, (key, percent) in enumerate(sorted(wanted.items(), key=lambda item: item[1])):
+        part = min(percent, left / (len(wanted) - index))
+        shares[key] = math.floor(part * 10 + 1e-6) / 10 if part >= 0.1 else part
+        left -= shares[key]
+    return shares
+
+
+def _split_for(active, row):
+    """The split that makes room for `row` beside the active tests, or None when it fits."""
+    definition = json.loads(row["definition"])
+    taken = sum(other["layer_hi"] - other["layer_lo"] for other in active)
+    if taken + _buckets(definition["share_percent"]) <= BUCKETS:
+        return None
+    wanted = {other["id"]: json.loads(other["definition"])["share_percent"] for other in active}
+    return _even_shares({**wanted, row["id"]: definition["share_percent"]})
+
+
+def _repack(storage, active, shares, actor, now):
+    """Put the active tests side by side from bucket 0 with their new shares. Players already in
+    a test keep their variant and join no other (remote_config.serve), so only who may still join
+    changes."""
+    position = 0
+    packed = []
+    for row in sorted(active, key=lambda row: (row["layer_lo"], row["id"])):
+        before = json.loads(row["definition"])
+        share = shares.get(row["id"], before["share_percent"])
+        size = _buckets(share)
+        definition = {**before, "share_percent": share, "layer": LAYER}
+        changed = _write(
+            storage,
+            row,
+            definition=json.dumps(definition),
+            layer_lo=position,
+            layer_hi=position + size,
+            updated_at=timestamp(now),
+        )
+        if share != before["share_percent"]:
+            audit(
+                storage,
+                row["game_id"],
+                actor,
+                "person",
+                "experiment.share",
+                row["id"],
+                {"share_percent": before["share_percent"]},
+                {"share_percent": share},
+                "Split with another test",
+            )
+        packed.append(changed)
+        position += size
+    return packed
+
+
+def room(storage, game_id, experiment_id, now=None):
+    """Can this draft start beside the running tests? If not, the split that makes room, with the
+    days each test still needs before and after it. `same_variable` names an undecided test that
+    changes the same variable: shipping that one later would move this one's values."""
+    from . import experiment_queue
+
+    row = get(storage, game_id, experiment_id)
+    rows = _rows(storage, game_id)
+    active = [item for item in rows if item["status"] in ACTIVE]
+    same = experiment_queue.undecided_on_same(rows, row) if row["status"] == "draft" else None
+    same = same and same["name"]
+    shares = _split_for(active, row) if row["status"] == "draft" else None
+    if shares is None:
+        return {"fits": True, "tests": [], "same_variable": same}
+    tests = []
+    for item in (*active, row):
+        definition = json.loads(item["definition"])
+        share = definition["share_percent"]
+        days = _days_left(storage, game_id, item, now)
+        tests.append(
+            {
+                "id": item["id"],
+                "name": item["name"],
+                "status": item["status"],
+                "share_percent": share,
+                "split_percent": shares[item["id"]],
+                "days": days(share),
+                "split_days": days(shares[item["id"]]),
+                "max_days": definition["max_days"],
+            }
+        )
+    return {"fits": False, "tests": tests, "same_variable": same}
+
+
+def _days_left(storage, game_id, row, now=None, plans=None):
+    """share percent -> days until this test has the players its plan needs, or None. `plans`
+    keeps the estimates of one answer: tests with the same goal and players share theirs."""
+    item = _row(row)
+    plans = {} if plans is None else plans
+    same = (item["goal"], item["audience_id"], len(item["variants"]), item["enrol"])
+    if same not in plans:
+        plans[same] = plan_for(storage, game_id, {**item, "share_percent": 100}, now)
+    estimate = plans[same]
+    if not estimate["available"] or not estimate["players_needed_per_variant"]:
+        return lambda share: None
+    result = _result(storage, game_id, row["id"])
+    joined = (json.loads(result["result"]).get("players") or 0) if result else 0
+    total = estimate["players_needed_per_variant"] * len(item["variants"])
+    return lambda share: _days_needed(
+        item["enrol"],
+        max(0, total - joined),
+        estimate["new_players_per_day"],
+        estimate["active_players_7d"],
+        estimate["share_after_holdout"] * share / 100,
+        METRICS[item["goal"]][2],
     )
+
+
+def _free_range(active, size):
+    taken = sorted((row["layer_lo"], row["layer_hi"]) for row in active)
     start = 0
     for low, high in taken:
         if low - start >= size:
@@ -320,8 +467,55 @@ def _free_range(active, layer, size):
     return None
 
 
-def start(storage, game_id, experiment_id, actor, now=None, note=""):
-    """Start (or resume) a test after checking it can run. Returns warnings to show."""
+class Ready:
+    """Can a draft's values really reach players? Reads the published config and the builds once,
+    so a whole queue can be checked."""
+
+    def __init__(self, storage, game_id):
+        self.storage = storage
+        self.game_id = game_id
+        self.published = (
+            (remote_config.latest(storage, game_id) or {}).get("config", {}).get("variables", {})
+        )
+        self.builds = [
+            set(build["keys"])
+            for build in remote_config.builds_list(storage, game_id, limit=remote_config.MAX_BUILDS)
+        ]
+
+    def check(self, row):
+        definition = json.loads(row["definition"])
+        keys = sorted({key for v in definition["variants"] for key in v["values"]})
+        missing = [key for key in keys if key not in self.published]
+        if missing:
+            raise HTTPException(
+                409,
+                f"Publish the config first: {', '.join(missing)} isn't published yet",
+            )
+        for variant in definition["variants"]:
+            for key, value in variant["values"].items():
+                try:
+                    remote_config.check_spec(self.published[key], value)
+                except ValueError as error:
+                    raise HTTPException(409, f"{variant['name']}: {key} {error}") from None
+        if not any(set(keys) <= build for build in self.builds):
+            raise HTTPException(
+                409,
+                "No build of the game reads "
+                + ", ".join(keys)
+                + " yet. Ship a build that registers these variables first.",
+            )
+        if definition.get("audience_id"):
+            audiences.require(self.storage, self.game_id, definition["audience_id"])
+
+
+def start(storage, game_id, experiment_id, actor, now=None, note="", split=None, via="person"):
+    """Start (or resume) a test after checking it can run. Returns warnings to show.
+
+    A player is in one test at a time, so running tests share 100% of players. When there is no
+    room, `split` is the split the person accepted (from `room`); without it the start is refused.
+    """
+    from . import experiment_queue
+
     now = now or datetime.now(UTC)
     warnings = []
     game_id = str(game_id)
@@ -345,59 +539,34 @@ def start(storage, game_id, experiment_id, actor, now=None, note=""):
             return {"experiment": _row(row), "warnings": []}
         if row["status"] != "draft":
             raise HTTPException(409, "This test has already run")
-        published = (
-            (remote_config.latest(storage, game_id) or {}).get("config", {}).get("variables", {})
-        )
-        keys = sorted({key for v in definition["variants"] for key in v["values"]})
-        missing = [key for key in keys if key not in published]
-        if missing:
-            raise HTTPException(
-                409,
-                f"Publish the config first: {', '.join(missing)} isn't published yet",
-            )
-        for variant in definition["variants"]:
-            for key, value in variant["values"].items():
-                try:
-                    remote_config.check_spec(published[key], value)
-                except ValueError as error:
-                    raise HTTPException(409, f"{variant['name']}: {key} {error}") from None
-        if not any(
-            set(keys) <= set(build["keys"])
-            for build in remote_config.builds_list(storage, game_id, limit=remote_config.MAX_BUILDS)
-        ):
-            raise HTTPException(
-                409,
-                "No build of the game reads "
-                + ", ".join(keys)
-                + " yet. Ship a build that registers these variables first.",
-            )
+        Ready(storage, game_id).check(row)
         active = _rows(storage, game_id, active=True)
-        for other in active:
-            other_definition = json.loads(other["definition"])
-            other_keys = {key for v in other_definition["variants"] for key in v["values"]}
-            if other_definition["layer"] != definition["layer"] and other_keys & set(keys):
-                raise HTTPException(
-                    409,
-                    f"“{other['name']}” changes {', '.join(sorted(other_keys & set(keys)))} in "
-                    f"layer {other_definition['layer']}; put this test in that layer or wait.",
-                )
-        if definition.get("audience_id"):
-            audiences.require(storage, game_id, definition["audience_id"])
-        size = max(1, round(definition["share_percent"] * BUCKETS / 100))
-        found = _free_range(active, definition["layer"], size)
-        if found is None:
+        shares = _split_for(active, row)
+        if shares is not None and split is None:
+            names = ", ".join(f"“{other['name']}”" for other in active)
             raise HTTPException(
                 409,
-                f"Layer {definition['layer']} has no room for {definition['share_percent']:g}% "
-                "more players; lower the share or use another layer.",
+                f"{names} already uses these players, and a player is only in one test at a time. "
+                "Start this test from its own page to split the players, or wait.",
             )
-        _layer_salt(storage, game_id, definition["layer"])
+        if split is not None and split != shares:
+            raise HTTPException(409, "The running tests changed. Check the split again.")
+        definition = {**definition, "layer": LAYER}
+        if shares is not None:
+            definition["share_percent"] = shares[experiment_id]
+        size = _buckets(definition["share_percent"])
+        _layer_salt(storage, game_id, LAYER)
+        elsewhere = any(json.loads(other["definition"])["layer"] != LAYER for other in active)
+        if shares is not None or elsewhere or _free_range(active, size) is None:
+            active = _repack(storage, active, shares or {}, actor, now)
+        found = _free_range(active, size)
         if not storage.records.one("experiment_cursor", game_id=game_id, name="config"):
             _save_cursor(storage, game_id, now - ENROL_LAG)
         row = _write(
             storage,
             row,
             status="running",
+            definition=json.dumps(definition),
             layer_lo=found[0],
             layer_hi=found[1],
             ramp_until=(
@@ -409,9 +578,8 @@ def start(storage, game_id, experiment_id, actor, now=None, note=""):
             started_by=actor,
             updated_at=timestamp(now),
         )
-        audit(
-            storage, game_id, actor, "person", "experiment.start", experiment_id, None, None, note
-        )
+        audit(storage, game_id, actor, via, "experiment.start", experiment_id, None, None, note)
+        experiment_queue.drop(storage, game_id, experiment_id)
         remote_config.refresh(storage, game_id, actor, f"Test {row['name']} started")
         result = _row(row)
     try:
@@ -1058,7 +1226,7 @@ def _breaches(experiment, metrics):
 # ---- the planner
 
 
-def plan_for(storage, game_id, experiment):
+def plan_for(storage, game_id, experiment, now=None):
     from .experiment_models import PlanQuery
 
     query = PlanQuery(
@@ -1067,8 +1235,19 @@ def plan_for(storage, game_id, experiment):
         share_percent=experiment["share_percent"],
         variants=len(experiment["variants"]),
         enrol=experiment["enrol"],
+        include_buyers=bool(experiment.get("include_buyers")),
     )
-    return plan(storage, game_id, query)
+    return plan(storage, game_id, query, now)
+
+
+def _days_needed(enrol, players, new_per_day, active_week, keep, horizon):
+    """Days until `players` joined (keep: the share of players let in) and had their follow-up."""
+    if enrol == "new":
+        inflow = new_per_day * keep
+        enrol_days = players / inflow if inflow else None
+    else:
+        enrol_days = 7 if active_week * keep and active_week * keep >= players else None
+    return None if enrol_days is None else int(round(enrol_days + horizon + 1))
 
 
 def plan(storage, game_id, query, now=None):
@@ -1124,7 +1303,13 @@ def plan(storage, game_id, query, now=None):
     new_per_day = (
         sum(1 for player in matched.values() if player["first_us"] >= now_us - 14 * DAY_US) / 14
     )
-    active_week = sum(1 for player in matched.values() if player["last_us"] >= now_us - 7 * DAY_US)
+    # Players who already bought can't join unless the test adds them; new players haven't yet.
+    out = values["protect_payers"] and not query.include_buyers and rules.get("payer") is not True
+    active_week = sum(
+        1
+        for player in matched.values()
+        if player["last_us"] >= now_us - 7 * DAY_US and not (out and player["purchases"] > 0)
+    )
     needed = experiment_stats.players_needed(
         kind=kind,
         baseline=baseline,
@@ -1132,13 +1317,11 @@ def plan(storage, game_id, query, now=None):
         sd=sd,
         variants=query.variants,
     )
-    if query.enrol == "new":
-        inflow = new_per_day * keep
-        enrol_days = (needed * query.variants / inflow) if inflow and needed else None
-    else:
-        available = active_week * keep
-        enrol_days = 7 if available and needed and available >= needed * query.variants else None
-    days_needed = None if enrol_days is None else int(round(enrol_days + horizon + 1))
+    days_needed = (
+        _days_needed(query.enrol, needed * query.variants, new_per_day, active_week, keep, horizon)
+        if needed
+        else None
+    )
     reachable = (
         new_per_day * keep * 42 / query.variants
         if query.enrol == "new"
@@ -1230,7 +1413,7 @@ def _repair_snapshot(storage, game_id):
 
 def step(storage, game_id, now=None, *, force=False):
     """Paced background pass. Work on the oldest due result first."""
-    from . import experiment_ai
+    from . import experiment_ai, experiment_queue
 
     game_id = str(game_id)
     now = now or datetime.now(UTC)
@@ -1264,12 +1447,13 @@ def step(storage, game_id, now=None, *, force=False):
             worked = True
             if not force:
                 break
+        worked |= experiment_queue.step(storage, game_id, now)
         _last_step[game_id] = clock
         return worked
 
 
 def _run_result(storage, game_id, row, previous, now):
-    from . import experiment_ai
+    from . import experiment_ai, experiment_queue
 
     experiment = _row(row)
     goal_arms = {}
@@ -1316,6 +1500,17 @@ def _run_result(storage, game_id, row, previous, now):
             row["id"],
             "max_days",
             f"“{row['name']}” reached its {experiment['max_days']}-day limit.",
+        )
+    elif experiment_queue.makes_room(storage, game_id, row, result):
+        end(
+            storage,
+            game_id,
+            row,
+            "test queue",
+            "answered",
+            "It had its answer and the next test in the queue was waiting.",
+            via="system",
+            now=now,
         )
     elif experiment.get("kind") == "bandit":
         _update_weights(storage, game_id, row, experiment, goal_arms)

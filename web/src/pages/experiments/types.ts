@@ -12,7 +12,7 @@ export type AiMode = 'off' | 'advise' | 'propose';
 export type ConfigSettings = {
   holdout_percent: number; kill: boolean; ai_mode: AiMode; agent_runs_per_day: number; refresh_seconds: number;
   protect_payers: boolean; protect_new_paid_days: number; protect_countries: string[];
-  ramp_percent: number;
+  ramp_percent: number; tests_at_once: number; queue_on: boolean;
 };
 export type Build = { platform: string | null; app_version: string | null; build: string | null; keys: string[]; first_seen: string };
 export type RequestStatus = 'requested' | 'accepted' | 'declined' | 'live';
@@ -62,9 +62,9 @@ export type MetricName =
 export type Variant = { id: string; name: string; weight?: number; values: Record<string, unknown> };
 export type Guardrail = { metric: MetricName; max_drop: number };
 export type ExperimentDefinition = {
-  name: string; hypothesis: string; audience_id: string | null; share_percent: number; layer: string; variants: Variant[];
+  name: string; hypothesis: string; audience_id: string | null; share_percent: number; variants: Variant[];
   goal: MetricName; guardrails: Guardrail[]; enrol: 'new' | 'all'; kind: 'ab' | 'bandit'; min_days: number; max_days: number;
-  loss_threshold?: number; remove_when_protected: boolean; use_learnings: boolean;
+  loss_threshold?: number; remove_when_protected: boolean; include_buyers?: boolean; use_learnings: boolean;
 };
 export type TestStatus = 'draft' | 'running' | 'paused' | 'ended' | 'decided';
 export type ResultState = 'waiting' | 'collecting' | 'winner' | 'control_wins' | 'inconclusive' | 'broken';
@@ -80,6 +80,9 @@ export type MetricResult = {
   words: string; kind: 'rate' | 'mean'; higher_is_better: boolean; values: Record<string, number | null>;
   players: Record<string, number>; capped_at: Record<string, number>; vs_control: Record<string, Comparison>;
 };
+/** Whether a draft fits beside the running tests; when it doesn't, the split that makes room. */
+export type RoomTest = { id: string; name: string; status: string; share_percent: number; split_percent: number; days: number | null; split_days: number | null; max_days: number };
+export type Room = { fits: boolean; tests: RoomTest[]; same_variable: string | null };
 export type Slice = { dimension: string; value: string; players: number; values: Record<string, number | null>; best_variant: string | null; chance_better: number | null };
 export type Results = {
   players: number; by_variant: Record<string, number>; available: boolean; state: ResultState; summary: string;
@@ -87,8 +90,13 @@ export type Results = {
   slices?: Slice[]; recommended?: string | null; computed_at?: string;
 };
 export type Alert = { id: number; experiment_id: string | null; at: string; kind: string; message: string; seen: number };
-export type ExperimentDetail = Experiment & { results: Results | null; alerts: Alert[] };
-export type ExperimentList = { experiments: Experiment[]; alerts: Alert[] };
+/** Drafts that start by themselves, in order. `reason` says what holds one back. */
+export type Queue = { on: boolean; config_paused: boolean; at_once: number; items: Array<{ id: string; added_by: string; added_at: string; reason: string | null }> };
+/** Days, where `most` means "at most": the traffic is too small to estimate, so the longest length counts. */
+export type QueueTimes = { id: string; days: number; most: boolean; starts_in: { days: number; most: boolean } | null; after: string | null };
+export type QueuePlan = { items: QueueTimes[] };
+export type ExperimentDetail = Experiment & { results: Results | null; alerts: Alert[]; queue: { position: number; reason: string | null; on: boolean; config_paused: boolean } | null };
+export type ExperimentList = { experiments: Experiment[]; alerts: Alert[]; queue: Queue };
 export type Plan =
   | { available: false; reason: string }
   | {

@@ -16,7 +16,14 @@ from . import (
     remote_config,
     remote_config_stats,
 )
-from .experiment_models import AudienceIn, ExperimentIn, LearningIn, PlanQuery, VariableRequestIn
+from .experiment_models import (
+    AudienceIn,
+    ExperimentIn,
+    LearningIn,
+    PlanQuery,
+    VariableRequestIn,
+    VariableSpec,
+)
 from .nutbot_base import ToolError, _tool
 
 METRIC = {"type": "string", "enum": list(experiments.METRICS)}
@@ -84,7 +91,8 @@ EXPERIMENT_TOOLS = [
     _tool(
         "list_audiences",
         "Saved audiences with their rules, how many players match now, and which overrides or "
-        "tests use them; plus how many players are protected (never put in tests).",
+        "tests use them; plus how many players are kept out of tests. Players who buy have "
+        "their own ready audience and join a test only when it adds them.",
         {},
     ),
     _tool(
@@ -97,7 +105,9 @@ EXPERIMENT_TOOLS = [
     _tool(
         "list_experiments",
         "Every A/B test: status (draft, running, paused, ended, decided), goal, variants, "
-        "audience, players so far and the one-line state of its results; plus unread alerts.",
+        "audience, players so far and the one-line state of its results; plus unread alerts and "
+        "the queue: drafts that start one by one, in order, as running tests finish (reason says "
+        "what holds one back).",
         {},
     ),
     _tool(
@@ -120,6 +130,7 @@ EXPERIMENT_TOOLS = [
             "share_percent": {"type": "number"},
             "variants": {"type": "integer", "minimum": 2, "maximum": 5},
             "enrol": {"type": "string", "enum": ["new", "all"]},
+            "include_buyers": {"type": "boolean", "description": "Count players who bought too."},
         },
         ["goal"],
     ),
@@ -177,6 +188,28 @@ EXPERIMENT_TOOLS = [
         ["kind", "item"],
     ),
     _tool(
+        "add_variable",
+        "Add a new Remote Config variable to the draft. Only a person or an agent adds variables; "
+        "a build never does. The key and type must match what the game's code reads. Players get "
+        "nothing until a lead publishes. It can't change a variable that exists: use "
+        "propose_change kind config for that.",
+        {
+            "key": {
+                "type": "string",
+                "description": "Exactly as the code reads it, e.g. ad_interstitial_interval",
+            },
+            "type": {"type": "string", "enum": ["int", "float", "bool", "string", "json"]},
+            "default": {"description": "The value the game uses today."},
+            "min": {"type": "number"},
+            "max": {"type": "number"},
+            "allowed": {"type": "array"},
+            "live": {"type": "boolean", "description": "May change during a session."},
+            "description": {"type": "string", "description": "What it changes in the game."},
+            "why": WHY,
+        },
+        ["key", "type", "default", "description", "why"],
+    ),
+    _tool(
         "request_variable",
         "Ask for a new Remote Config variable the game doesn't read yet (a developer adds it in a "
         "build). Give its type, default, bounds and where in the game it would be used.",
@@ -210,13 +243,13 @@ EXPERIMENT_TOOLS = [
     _tool(
         "draft_experiment",
         "Save a draft A/B test (nothing runs). Then propose it with propose_change kind "
-        "experiment so a lead can start it.",
+        "experiment so a lead can start it. A player is in one test at a time: running tests "
+        "share 100% of players, and a lead can split them when starting this one.",
         {
             "name": {"type": "string"},
             "hypothesis": WHY,
             "audience_id": {"type": "string"},
             "share_percent": {"type": "number"},
-            "layer": {"type": "string"},
             "variants": VARIANTS,
             "goal": METRIC,
             "guardrails": {
@@ -229,6 +262,11 @@ EXPERIMENT_TOOLS = [
                 },
             },
             "enrol": {"type": "string", "enum": ["new", "all"]},
+            "include_buyers": {
+                "type": "boolean",
+                "description": "Let players who have bought something join. They stay out unless "
+                "the person asked for them; say so in the proposal when you set it.",
+            },
             "kind": {"type": "string", "enum": ["ab", "bandit"]},
             "min_days": {"type": "integer"},
             "max_days": {"type": "integer"},
@@ -239,7 +277,8 @@ EXPERIMENT_TOOLS = [
     _tool(
         "propose_change",
         "Put a proposal in the team's inbox for a lead to approve: kind experiment (start a "
-        "draft test: experiment_id), decision (ship a test's variant: experiment_id, variant, "
+        "draft test, or queue it while others run: experiment_id), decision (ship a test's "
+        "variant: experiment_id, variant, "
         "optional audience_id to ship to that audience only, or the control to keep things as "
         "they are), config (set a variable's value for everyone or one audience without a test: "
         "key, value, audience_id) or profile (the game's profile). Nothing changes until a lead "
@@ -288,6 +327,7 @@ EXPERIMENT_LABELS = {
     "estimate_change": "Estimating a change",
     "get_inbox": "Reading the inbox",
     "get_story": "Reading the full story",
+    "add_variable": "Adding a variable",
     "request_variable": "Requesting a variable",
     "save_audience": "Saving an audience",
     "draft_experiment": "Drafting a test",
@@ -295,7 +335,14 @@ EXPERIMENT_LABELS = {
     "record_learning": "Writing down a learning",
 }
 EXPERIMENT_WRITES = frozenset(
-    ("request_variable", "save_audience", "draft_experiment", "propose_change", "record_learning")
+    (
+        "add_variable",
+        "request_variable",
+        "save_audience",
+        "draft_experiment",
+        "propose_change",
+        "record_learning",
+    )
 )
 EXPERIMENT_READ_ONLY = tuple(
     tool["name"] for tool in EXPERIMENT_TOOLS if tool["name"] not in EXPERIMENT_WRITES
@@ -415,6 +462,16 @@ class ExperimentTools:
         self._ai_mode(game_id)
         return agent_story.story(
             self.storage, game_id, str(args.get("kind") or ""), args.get("item")
+        )
+
+    def tool_add_variable(self, run, game_id, args):
+        self._ai_mode(game_id, write=True)
+        why = str(args.get("why") or "").strip()
+        if not why:
+            raise ToolError("why: say why the game needs this variable")
+        spec = _model(VariableSpec, {k: v for k, v in args.items() if k not in ("game_id", "why")})
+        return remote_config.add_variable(
+            self.storage, game_id, spec, run.principal.email, via="ai", reason=why
         )
 
     def tool_request_variable(self, run, game_id, args):

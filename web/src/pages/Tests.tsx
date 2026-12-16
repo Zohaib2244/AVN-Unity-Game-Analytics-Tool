@@ -10,10 +10,11 @@ import { gamePath, gameURL } from '@/lib/games';
 import type { Game } from '@/lib/types';
 import { Empty, Heading, Skeleton, useNotify } from '@/components/feedback';
 import { STATE_TAGS, STATUS_WORDS, daysRunning, decisionWords, groupTests, metricLabel, serverMessage, whoWords } from './experiments/model';
-import { RemoteConfigGate, Region, Tabs, audiencesPath, configPath, testsPath, useAudiences, useConfig, useTab } from './experiments/parts';
+import { RemoteConfigGate, Region, Tabs, audiencesPath, configPath, testsPath, useAudiences, useConfig, useRoles, useTab } from './experiments/parts';
 import type { Audience, Experiment, ExperimentDetail, ExperimentList, Inbox, Variable } from './experiments/types';
 import { stoppedBySafety } from './tests/resultAnswer';
 import { NewTest } from './tests/NewTest';
+import { QueuePanel, useQueue } from './tests/Queue';
 import { TestResults } from './tests/TestResults';
 import { GoalsView, InboxView, LearningsView, SetupView } from './tests/Ai';
 import { Swap } from '@/components/panels';
@@ -95,16 +96,17 @@ function Overview({ game, audiences, open }: { game: Game; audiences: Audience[]
 }
 
 const GROUPS: Array<{ key: keyof ReturnType<typeof groupTests>; title: string }> = [
-  { key: 'running', title: 'Running' },
   { key: 'decide', title: 'To decide' },
   { key: 'drafts', title: 'Drafts' },
   { key: 'past', title: 'Past' },
 ];
 
 function TestList({ game, data, audiences, hasVariables }: { game: Game; data: ExperimentList; audiences: Audience[]; hasVariables: boolean }): ReactElement {
+  const { lead } = useRoles();
   const { toast } = useNotify();
   const [busy, setBusy] = useState(false);
-  const groups = groupTests(data.experiments);
+  const queued = new Set(data.queue.items.map((item) => item.id));
+  const groups = groupTests(data.experiments.filter((test) => !queued.has(test.id)));
   const unseen = data.alerts.filter((alert) => !alert.seen);
   const names = Object.fromEntries(data.experiments.map((test) => [test.id, test.name]));
   const audienceNames = Object.fromEntries(audiences.map((item) => [item.id, item.name]));
@@ -114,6 +116,15 @@ function TestList({ game, data, audiences, hasVariables }: { game: Game; data: E
     catch (error) { toast(serverMessage(errorMessage(error)), null, 'error'); }
     finally { setBusy(false); }
   };
+  const group = ({ key, title }: (typeof GROUPS)[number]) => (
+    <section key={key} className="panel">
+      <div className="panel-header"><h2>{title} <span className="count">{groups[key].length}</span></h2></div>
+      <div className="table-wrap"><table className="xp-table xp-stack">
+        <thead><tr><th>Test</th><th>Goal</th><th>Who</th>{key === 'drafts' ? lead ? <th><span className="sr-only">Queue</span></th> : null : <><th>{key === 'past' ? 'Outcome' : 'Answer so far'}</th><th className="num">Players</th><th className="num">Days</th></>}</tr></thead>
+        <tbody>{groups[key].map((test) => <TestRow key={test.id} game={game} test={test} draft={key === 'drafts'} audience={test.audience_id ? audienceNames[test.audience_id] ?? 'Removed audience' : null} audienceNames={audienceNames} />)}</tbody>
+      </table></div>
+    </section>
+  );
   if (!data.experiments.length) return (
     <Empty title="No tests yet" action={hasVariables ? undefined : <Link className="button" to={gamePath(game, 'config')}>Open Config</Link>}>
       {hasVariables ? 'Create a test to compare Config values.' : 'Add a variable in Config to create a test.'}
@@ -130,15 +141,9 @@ function TestList({ game, data, audiences, hasVariables }: { game: Game; data: E
           ))}</ul>
         </section>
       ) : null}
-      {GROUPS.filter((group) => groups[group.key].length).map((group) => (
-        <section key={group.key} className="panel">
-          <div className="panel-header"><h2>{group.title} <span className="count">{groups[group.key].length}</span></h2></div>
-          <div className="table-wrap"><table className="xp-table xp-stack">
-            <thead><tr><th>Test</th><th>Goal</th><th>Who</th>{group.key === 'drafts' ? null : <><th>{group.key === 'past' ? 'Outcome' : 'Answer so far'}</th><th className="num">Players</th><th className="num">Days</th></>}</tr></thead>
-            <tbody>{groups[group.key].map((test) => <TestRow key={test.id} game={game} test={test} draft={group.key === 'drafts'} audience={test.audience_id ? audienceNames[test.audience_id] ?? 'Removed audience' : null} audienceNames={audienceNames} />)}</tbody>
-          </table></div>
-        </section>
-      ))}
+      {groups.running.length ? group({ key: 'running', title: 'Running' }) : null}
+      <QueuePanel game={game} queue={data.queue} tests={data.experiments} />
+      {GROUPS.filter((item) => groups[item.key].length).map(group)}
     </>
   );
 }
@@ -155,11 +160,20 @@ function TestRow({ game, test, draft, audience, audienceNames }: { game: Game; t
       <td><Link className="xp-name" to={gamePath(game, 'tests')} search={{ test: test.id }}>{test.name}</Link>{test.via === 'ai' ? <> <Tag kind="accent">AI</Tag></> : null}{test.status === 'paused' ? <> <Tag kind="warn">{STATUS_WORDS.paused}</Tag></> : null}</td>
       <td data-label="Goal">{metricLabel(test.goal)}</td>
       <td data-label="Who">{whoWords(test.share_percent, audience, test.enrol)}</td>
-      {draft ? null : <>
+      {draft ? <QueueCell game={game} test={test} /> : <>
       <td className="xp-detail" data-label={test.status === 'decided' ? 'Outcome' : 'Answer so far'} title={test.decision || safety ? undefined : test.summary ?? undefined}><span>{test.decision ? decisionWords(test.decision, Object.fromEntries(test.variants.map((variant) => [variant.id, variant.name])), decidedFor) : <>{state ? <><Tag kind={state.kind}>{state.label}</Tag> </> : null}{safety ? null : test.summary ?? (state ? null : '—')}</>}</span></td>
       <td className="num" data-label="Players">{test.players == null ? '—' : number(test.players)}</td>
       <td className="num" data-label="Days">{days == null ? '—' : number(days)}</td>
       </>}
     </tr>
   );
+}
+
+function QueueCell({ game, test }: { game: Game; test: Experiment }): ReactElement | null {
+  const { lead } = useRoles();
+  const { toastError } = useNotify();
+  const { add } = useQueue(game);
+  const [busy, setBusy] = useState(false);
+  if (!lead) return null;
+  return <td className="xp-row-action"><Button size="sm" aria-label={`Add to queue: ${test.name}`} loading={busy} loadingLabel="Adding…" onClick={() => { setBusy(true); void add(test.id).catch(toastError).finally(() => setBusy(false)); }}>Add to queue</Button></td>;
 }

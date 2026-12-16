@@ -17,9 +17,13 @@ Planning a test:
    starts from this text.
 3. The first variant is the control (the current values). Add at least two safety checks
    (retention_d1 and bad_exit_rate are good defaults). The goal can't also be a safety check.
-4. Preview the audience (preview_audience) before saving it, and give it a description. Never
-   target payers or protected players.
-5. draft_experiment, then propose_change kind experiment so a lead can start it.
+4. Preview the audience (preview_audience) before saving it, and give it a description. Players
+   who buy stay out of every test unless it adds them: set include_buyers, or aim it at the
+   "Players who buy" audience with enrol all. Do that only when the person asks, and say so in the
+   proposal.
+5. draft_experiment, then propose_change kind experiment so a lead can start it. While other tests
+   run, an approved test joins the queue (list_experiments, `queue`) and starts by itself in turn. A
+   queued test on hold says why in `reason`; tell the lead what would free it.
 
 Reading results: each variant is compared with the control as a difference, a 95% range, the
 chance of being better and the expected loss. Check the sample ratio first: if players don't split

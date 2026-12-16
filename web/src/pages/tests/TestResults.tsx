@@ -13,12 +13,14 @@ import { Field, FormError } from '@/components/forms';
 import { Pick } from '@/components/Pick';
 import { Share } from '@/components/Share';
 import {
-  METRICS, STATUS_WORDS, chanceText, daysRunning, differenceText, formatMetric, isMetric, metricLabel, rangeText,
+  METRICS, STATUS_WORDS, buyersWords, chanceText, daysRunning, differenceText, formatMetric, isMetric, metricLabel, rangeText,
   serverMessage, testSummary, valueText, whoWords,
 } from '../experiments/model';
-import { Facts, Fold, LEAD_ONLY, Region, testsPath, useRoles } from '../experiments/parts';
-import type { Audience, ExperimentDetail, MetricResult, Plan, Results, Variant, Variable } from '../experiments/types';
+import { Facts, Fold, LEAD_ONLY, Region, testsPath, useConfig, useRoles } from '../experiments/parts';
+import type { Audience, ExperimentDetail, MetricResult, Plan, Results, Room, Variant, Variable } from '../experiments/types';
 
+import { useQueue } from './Queue';
+import { SplitStart, sameVariable } from './SplitStart';
 import { resultAnswer, stoppedBySafety } from './resultAnswer';
 
 type Props = { game: Game; id: string; variables: Variable[]; audiences: Audience[]; onEdit: () => void; onDeleted: () => void };
@@ -26,6 +28,7 @@ type Props = { game: Game; id: string; variables: Variable[]; audiences: Audienc
 export function TestResults({ game, id, variables, audiences, onEdit, onDeleted }: Props): ReactElement {
   const path = `${testsPath(game)}/${encodeURIComponent(id)}`;
   const query = useRead<ExperimentDetail>(path);
+  const config = useConfig(game);
   const back = <Link className="xp-back" to={gamePath(game, 'tests')}>Tests</Link>;
   return (
     query.isError && /not found|doesn.t exist/i.test(errorMessage(query.error)) ? <>
@@ -53,10 +56,10 @@ export function TestResults({ game, id, variables, audiences, onEdit, onDeleted 
                 ...test.variants.map((variant, index): [string, string] => [`${variant.id}: ${variant.name}`, index === 0 && !Object.keys(variant.values).length ? 'Current values' : variantValues(variant, variables)]),
                 ['Idea', test.hypothesis || '—'],
                 ['Who', `${whoWords(test.share_percent, audienceName(test.audience_id), test.enrol)}${test.kind === 'bandit' ? ', self-adjusting' : ''}`],
+                ...(config.data ? [['Players who buy', buyersWords(test, audiences.find((item) => item.id === test.audience_id), config.data.settings.protect_payers)] as [string, string]] : []),
                 ['Goal', metricLabel(test.goal)],
                 ['Safety checks', test.guardrails.map((guard) => `${metricLabel(guard.metric)} (stops it at a ${Math.round(guard.max_drop * 100)}% drop)`).join(', ') || '—'],
                 ['Length', `${test.min_days} to ${test.max_days} days`],
-                ['Layer', test.layer],
                 ['Made by', `${test.created_by}${test.via === 'ai' ? ' (AI)' : ''}, ${whenText(test.created_at)}`],
               ]} />
             </Fold>
@@ -77,12 +80,14 @@ function Answer({ game, test, audienceName }: { game: Game; test: ExperimentDeta
   const planBody = test.status === 'draft' ? { goal: test.goal, audience_id: test.audience_id, share_percent: test.share_percent, variants: test.variants.length, enrol: test.enrol } : undefined;
   const plan = useRead<Plan>(planBody ? `${testsPath(game)}/plan` : null, { body: planBody });
   const answer = test.status === 'draft'
-    ? { lead: 'Ready to review', confidence: plan.data?.available ? plan.data.summary : plan.data?.reason, next: 'Start the test when the setup is ready.' }
+    ? test.queue
+      ? { lead: `Number ${test.queue.position} in the queue`, confidence: test.queue.reason ?? (plan.data?.available ? plan.data.summary : plan.data?.reason), next: test.queue.config_paused ? 'Config is paused, so the queue starts nothing.' : !test.queue.on ? 'The queue is paused.' : test.queue.reason ? 'It starts by itself after that.' : 'It starts by itself when its turn comes.' }
+      : { lead: 'Ready to review', confidence: plan.data?.available ? plan.data.summary : plan.data?.reason, next: 'Start the test when the setup is ready.' }
     : resultAnswer(test, audienceName);
   const safety = stoppedBySafety(test) && !test.decision;
   return (
     <section className="panel xp-test-answer" aria-label="Answer">
-      <div><Tag kind={safety ? 'bad' : test.status === 'running' ? 'info' : test.status === 'ended' ? 'warn' : 'plain'}>{safety ? 'Ended' : STATUS_WORDS[test.status]}</Tag></div>
+      <div><Tag kind={safety ? 'bad' : test.status === 'running' ? 'info' : test.status === 'ended' ? 'warn' : 'plain'}>{safety ? 'Ended' : test.queue ? 'In queue' : STATUS_WORDS[test.status]}</Tag></div>
       <h2>{answer.lead}</h2>
       {answer.confidence ? <p data-keep>{answer.confidence}</p> : null}
       {answer.next ? <p data-keep>{answer.next}</p> : null}
@@ -104,28 +109,50 @@ function Actions({ game, test, onEdit, onDeleted }: { game: Game; test: Experime
   const { lead } = useRoles();
   const { toast, toastError } = useNotify();
   const [busy, setBusy] = useState('');
-  const [confirm, setConfirm] = useState<'stop' | 'delete' | null>(null);
+  const [confirm, setConfirm] = useState<'stop' | 'delete' | 'split' | 'same' | null>(null);
+  const queue = useQueue(game);
   const path = `${testsPath(game)}/${encodeURIComponent(test.id)}`;
+  const room = useRead<Room>(lead && test.status === 'draft' ? `${path}/room` : null);
+  const started = (result: { warnings?: string[]; experiment?: { ramp_until: string | null } } | undefined) => {
+    toast(result?.experiment?.ramp_until ? 'Test started. It takes a smaller share on day one.' : 'Test started.');
+    for (const warning of result?.warnings ?? []) toast(warning, null, 'warn');
+  };
   const act = async (action: 'start' | 'pause' | 'refresh') => {
+    if (action === 'start' && room.data && !room.data.fits) { setConfirm('split'); return; }
+    if (action === 'start' && room.data?.same_variable && confirm !== 'same') { setConfirm('same'); return; }
     setBusy(action);
     try {
       const result = await write<{ warnings?: string[]; experiment?: { ramp_until: string | null } }>(`${path}/${action}`, { method: 'POST', body: action === 'refresh' ? undefined : JSON.stringify({ note: '' }) });
-      toast(action === 'start' ? (test.status === 'paused' ? 'Test resumed.' : result?.experiment?.ramp_until ? 'Test started. It takes a smaller share on day one.' : 'Test started.') : action === 'pause' ? 'Test paused. Players keep their variant.' : 'Results updated.');
-      for (const warning of result?.warnings ?? []) toast(warning, null, 'warn');
+      if (action === 'start' && draft) started(result);
+      else toast(action === 'start' ? 'Test resumed.' : action === 'pause' ? 'Test paused. Players keep their variant.' : 'Results updated.');
     } catch (error) { toast(serverMessage(errorMessage(error)), null, 'error'); }
+    finally { setBusy(''); }
+  };
+  const queueOrNot = async () => {
+    setBusy('queue');
+    try { if (test.queue) await queue.remove(test.id, test.name, test.queue.position - 1); else await queue.add(test.id); }
+    catch (error) { toastError(error); }
     finally { setBusy(''); }
   };
   const draft = test.status === 'draft';
   const active = test.status === 'running' || test.status === 'paused';
   return (
-    <div className="heading-actions">
+    <div className="heading-actions xp-actions">
       {draft ? <><Button onClick={onEdit}>Edit</Button><Button variant="ghost" onClick={() => setConfirm('delete')}>Delete</Button></> : null}
       {lead ? <>
         {active ? <Button loading={busy === 'refresh'} loadingLabel="Working…" onClick={() => void act('refresh')}>Update results</Button> : null}
         {test.status === 'running' ? <Button loading={busy === 'pause'} loadingLabel="Pausing…" onClick={() => void act('pause')}>Pause</Button> : null}
         {active ? <Button variant="danger-o" onClick={() => setConfirm('stop')}>Stop</Button> : null}
-        {draft || test.status === 'paused' ? <Button variant="primary" loading={busy === 'start'} loadingLabel="Starting…" onClick={() => void act('start')}>{draft ? 'Start test' : 'Resume'}</Button> : null}
+        {draft ? <Button loading={busy === 'queue'} loadingLabel="Saving…" onClick={() => void queueOrNot()}>{test.queue ? 'Remove from queue' : 'Add to queue'}</Button> : null}
+        {draft || test.status === 'paused' ? <Button variant="primary" loading={busy === 'start'} loadingLabel="Starting…" disabled={room.isLoading} onClick={() => void act('start')}>{!draft ? 'Resume' : test.queue ? 'Start now' : 'Start test'}</Button> : null}
       </> : draft || active ? <span className="muted small">{LEAD_ONLY.replace('does this', 'starts and stops tests')}</span> : null}
+      {room.data && !room.data.fits ? <SplitStart room={room.data} starting={test.id} open={confirm === 'split'} onClose={() => setConfirm(null)} onQueue={test.queue ? undefined : async () => { await queue.add(test.id); }}
+        onStart={async (split) => {
+          try { started(await write(`${path}/start`, { method: 'POST', body: JSON.stringify({ note: '', split }) })); }
+          catch (caught) { void room.refetch(); throw caught; }
+        }} /> : null}
+      <ConfirmDialog open={confirm === 'same'} onClose={() => setConfirm(null)} title={`Start ${test.name} now?`} label="Start anyway"
+        message={sameVariable(room.data?.same_variable)} onConfirm={() => act('start')} />
       <ConfirmDialog open={confirm === 'stop'} onClose={() => setConfirm(null)} title={`Stop ${test.name}?`} label="Stop test" danger
         message="Every player goes back to the current values on their next fetch. You can still ship a variant afterwards."
         onConfirm={async () => { await write(`${path}/stop`, { method: 'POST', body: JSON.stringify({ note: '' }) }); toast('Test stopped.'); }} />

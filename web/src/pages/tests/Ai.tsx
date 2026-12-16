@@ -29,7 +29,7 @@ function proposalWhat(proposal: Proposal, tests: Experiment[], audiences: Audien
   const payload = proposal.payload;
   const test = tests.find((item) => item.id === payload.experiment_id);
   const audience = audiences.find((item) => item.id === payload.audience_id)?.name;
-  if (proposal.kind === 'experiment') return `Starts “${test?.name ?? payload.experiment_id}”.`;
+  if (proposal.kind === 'experiment') return `Starts “${test?.name ?? payload.experiment_id}”, or queues it while others run.`;
   if (proposal.kind === 'decision') return `Ships ${test?.variants.find((variant) => variant.id === payload.variant)?.name ?? payload.variant} of “${test?.name ?? payload.experiment_id}”${audience ? ` to ${audience}` : ''}.`;
   if (proposal.kind === 'config') return `Sets ${String(payload.key)} to ${valueText(payload.value)}${audience ? ` for ${audience}` : ' for everyone'} and publishes.`;
   if (proposal.kind === 'profile') return 'Replaces the game profile.';
@@ -50,8 +50,8 @@ export function InboxView({ game, inbox, tests, audiences }: { game: Game; inbox
   const proposals = shown === 'all' ? all.data?.proposals ?? [] : inbox.proposals;
   const requests = inbox.variable_requests.length;
   const decide = async (proposal: Proposal, approve: boolean, reason = '') => {
-    await write(`${gameURL(game)}/experiment-inbox/${proposal.id}/decision`, { method: 'POST', body: JSON.stringify({ approve, note: reason }) });
-    toast(approve ? `Approved: ${proposal.title}` : 'Rejected. The reason is kept as a learning.');
+    const decided = await write<Proposal>(`${gameURL(game)}/experiment-inbox/${proposal.id}/decision`, { method: 'POST', body: JSON.stringify({ approve, note: reason }) });
+    toast(approve ? decided?.result?.queued ? 'Approved. The test joined the queue.' : `Approved: ${proposal.title}` : 'Rejected. The reason is kept as a learning.');
   };
   const approve = async (proposal: Proposal) => {
     setBusy(proposal.id);

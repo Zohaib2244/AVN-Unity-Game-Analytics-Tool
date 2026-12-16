@@ -224,7 +224,7 @@ export function rulesSummary(rules: AudienceRules): string {
     rangeWords(rules.ram_mb, 'MB RAM'),
     rangeWords(rules.days_since_install, 'days since install'),
     rules.random_percent ? `a random ${rules.random_percent}% of players` : '',
-    rules.payer === true ? 'payers' : rules.payer === false ? 'non-payers' : '',
+    rules.payer === true ? 'has paid' : rules.payer === false ? 'never paid' : '',
     rangeWords(rules.lifetime_revenue, 'USD earned'),
     rangeWords(rules.level_completed, '', 'level ').trim(),
     rangeWords(rules.active_days, 'active days'),
@@ -304,17 +304,28 @@ export const whoWords = (percent: number, audienceName: string | null | undefine
   return `${percent}% of ${audienceName ? `${enrol === 'new' ? 'new players in ' : ''}${audienceName}` : players}`;
 };
 
+/** An audience of buyers only: a test aimed at it lets them in by itself. */
+export const onlyBuyers = (audience: { rules: AudienceRules } | undefined): boolean => audience?.rules.payer === true;
+
+/** Whether players who buy can be in a test: the game lets them, the test adds them, or it is aimed at them. */
+export function buyersWords(test: { include_buyers?: boolean }, audience: { rules: AudienceRules } | undefined, keptOut: boolean): string {
+  if (onlyBuyers(audience)) return 'Only them';
+  if (audience?.rules.payer === false) return 'Not in this audience';
+  return !keptOut || test.include_buyers ? 'Included' : 'Kept out';
+}
+
 /** The short visible summary of a test's choices. */
-export function testSummary(test: Pick<ExperimentDefinition, 'variants' | 'share_percent' | 'enrol' | 'goal' | 'guardrails'>, audienceName?: string | null): string {
+export function testSummary(test: Pick<ExperimentDefinition, 'variants' | 'share_percent' | 'enrol' | 'goal' | 'guardrails' | 'include_buyers'>, audienceName?: string | null): string {
   const keys = testKeys(test);
   const checks = test.guardrails.length;
   return [
     keys.length ? keys.join(', ') : 'no variables yet',
     `${test.variants.length} variants`,
     whoWords(test.share_percent, audienceName, test.enrol),
+    test.include_buyers ? 'buyers included' : '',
     `goal: ${metricLabel(test.goal)}`,
     checks ? `${checks} safety check${checks === 1 ? '' : 's'}` : 'no safety checks',
-  ].join(' · ');
+  ].filter(Boolean).join(' · ');
 }
 
 export function daysRunning(startedAt: string | null, endedAt: string | null, now = Date.now()): number {
@@ -336,7 +347,7 @@ const ACTIONS: Record<string, string> = {
   'override.save': 'Saved override', 'override.delete': 'Deleted override', 'override.order': 'Reordered overrides',
   'request.create': 'Requested variable', 'request.accepted': 'Accepted request', 'request.declined': 'Declined request',
   'audience.save': 'Saved audience', 'audience.delete': 'Deleted audience', 'experiment.save': 'Saved test', 'experiment.delete': 'Deleted draft test',
-  'experiment.start': 'Started test', 'experiment.pause': 'Paused test', 'experiment.resume': 'Resumed test', 'experiment.end': 'Ended test',
+  'experiment.start': 'Started test', 'experiment.share': 'Changed test’s share', 'experiment.queue': 'Queued test', 'experiment.unqueue': 'Took test out of the queue', 'experiment.order': 'Reordered the test queue', 'experiment.pause': 'Paused test', 'experiment.resume': 'Resumed test', 'experiment.end': 'Ended test',
   'experiment.decide': 'Decided test', 'goal.save': 'Saved goal', 'goal.delete': 'Deleted goal', 'proposal.create': 'Proposed',
   'feature.on': 'Remote Config turned on', 'feature.off': 'Remote Config turned off',
   'proposal.approved': 'Approved proposal', 'proposal.rejected': 'Rejected proposal', 'proposal.failed': 'Approved, but it failed',

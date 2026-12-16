@@ -35,7 +35,7 @@ for (const theme of ['dark', 'light'] as const) {
     await capture('tests-empty');
 
     await open('/games/demo/tests');
-    await expect(page.getByRole('link', { name: 'Shorter tutorial' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Shorter tutorial', exact: true })).toBeVisible();
     await capture('tests-list');
     for (const [tab, content] of [
       ['Inbox', /Nothing waiting/i], ['Goals', 'No goals yet'],
@@ -65,9 +65,23 @@ for (const theme of ['dark', 'light'] as const) {
       }
     }
 
+    await open('/games/demo/tests?test=queue-2');
+    await expect(page.getByRole('heading', { name: 'Number 2 in the queue' })).toBeVisible();
+    await capture('queued-test');
+    await open('/games/demo/tests?test=waiting');
+    await page.getByRole('button', { name: 'Start test' }).click();
+    await expect(page.getByRole('dialog', { name: 'Split players between tests?' })).toBeVisible();
+    await expect(page.getByText('Longer gap between ads stops after 42 days')).toBeVisible();
+    expect(await page.getByRole('dialog').locator('.table-wrap').evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+    await capture('split-start');
+    await page.keyboard.press('Escape');
+
     await open('/games/demo/tests?new=1');
-    await page.getByLabel('Name', { exact: true }).fill('Quicker tutorial');
+    await page.getByRole('textbox', { name: 'Name' }).fill('Quicker tutorial');
+    await page.getByRole('textbox', { name: 'Idea' }).fill('A shorter start keeps more players.');
+    await page.getByRole('button', { name: 'Choose variables' }).click();
     await page.getByText('tutorial_steps', { exact: true }).click();
+    await page.keyboard.press('Escape');
     await capture('test-change');
     await page.getByRole('button', { name: 'Next', exact: true }).click();
     await page.getByLabel('tutorial_steps', { exact: true }).fill('4');
@@ -81,8 +95,23 @@ for (const theme of ['dark', 'light'] as const) {
     await capture('test-audience-picker');
     await page.keyboard.press('Escape');
     await expect(searchAudience).toHaveCount(0);
+    // Players who buy are out until the test adds them, or is aimed at them (then it takes all of them).
+    const buyers = page.getByRole('switch', { name: 'Include players who buy' });
+    await expect(buyers).toHaveAttribute('aria-checked', 'false');
+    await page.getByRole('button', { name: 'Audience', exact: true }).click();
+    await page.getByRole('dialog').getByText('Players who buy', { exact: true }).click();
+    await expect(buyers).toHaveCount(0);
+    await expect(page.getByText('New players', { exact: true })).toHaveCount(0);
+    await capture('test-audience-buyers');
+    await page.getByRole('button', { name: 'Audience', exact: true }).click();
+    await page.getByRole('dialog').getByText('Everyone', { exact: true }).click();
+    await expect(page.getByRole('button', { name: 'New players', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await buyers.click();
+    await expect(buyers).toHaveAttribute('aria-checked', 'true');
+    await capture('test-audience-buyers-added');
     await page.getByRole('button', { name: 'Next', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Create draft' })).toBeVisible();
+    await expect(page.getByText(/buyers included/)).toBeVisible();
     await capture('test-goal');
     await page.getByRole('button', { name: 'Goal', exact: true }).click();
     const searchGoal = page.getByRole('searchbox', { name: 'Search measures' });
@@ -93,7 +122,7 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(page.getByText('Collect more player data to estimate the duration.')).toBeVisible();
     await page.getByRole('button', { name: 'Create draft' }).click();
     await expect(page).toHaveURL(/test=new-draft/);
-    expect(saved).toMatchObject({ name: 'Quicker tutorial', goal: 'retention_d1', variants: [
+    expect(saved).toMatchObject({ name: 'Quicker tutorial', include_buyers: true, goal: 'retention_d1', variants: [
       { id: 'A', values: {} }, { id: 'B', values: { tutorial_steps: 4 } },
     ] });
 
@@ -108,7 +137,7 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(editor.getByRole('button', { name: 'Save audience' })).toBeInViewport();
     await expect.poll(() => editor.evaluate((node) => Math.ceil(node.getBoundingClientRect().right - innerWidth))).toBeLessThanOrEqual(1);
     await capture('audience-editor');
-    await editor.getByRole('button', { name: 'Add event rule' }).scrollIntoViewIfNeeded();
+    await editor.getByRole('switch', { name: 'Protected' }).scrollIntoViewIfNeeded();
     await expect(editor.getByRole('button', { name: 'Save audience' })).toBeInViewport();
     await capture('audience-editor-scrolled');
 

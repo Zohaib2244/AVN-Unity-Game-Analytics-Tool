@@ -176,7 +176,7 @@ def _high(tail, expr):
     return tail.high_sql(expr) if tail else expr
 
 
-def _by_level(ordered, features, details, tail=None):
+def _by_level(ordered, features, details, tail=None, near=None):
     # The arrays contain only one player's events on one level. Keep position (for session runs)
     # and time (for the inclusive timestamp suffix) as separate comparisons.
     selected_start = (
@@ -204,6 +204,7 @@ def _by_level(ordered, features, details, tail=None):
         if features
         else _low(tail, "level")
     )
+    near = "" if near is None else f" AND number BETWEEN {near} - 1 AND {near} + 2"
     # A grouped answer pairs a start with the completion of the same level only: the timings of
     # a range hold several levels.
     timing = "(pos, elapsed_at, sid, verb = 'completed'" + (", level)" if tail else ")")
@@ -229,7 +230,7 @@ def _by_level(ordered, features, details, tail=None):
             SELECT *, {numbers} AS number, number = {_low(tail, "level")} AS on_level,
                    {sqlite_seconds("t")} AS elapsed_at FROM ({ordered})
         )
-        WHERE isNotNull(number)
+        WHERE isNotNull(number){near}
         GROUP BY player, number
     """
 
@@ -309,13 +310,18 @@ def classified(
     details=False,
     players=None,
     tail=None,
+    near=None,
 ):
     """One row per player and level. `players` limits the read to one bucket of players: every
     window is per player, so the buckets' rows together are the whole read's rows.
 
     `tail` (level_tail.Tail) makes a row per player and *range* for the levels past its cut: a
     range is one level spanning `number`..`tail.high(number)`, and every comparison with the next
-    or an earlier level uses the range's ends."""
+    or an earlier level uses the range's ends.
+
+    `near` (SQL of a level number) answers only for that level and the one after it, as
+    members_sql asks: each is compared with the level before and after itself, so levels further
+    away are dropped before their rows are gathered. The answer's other levels are incomplete."""
     first = scope == "first_session"
     cohort = _cohort(
         b,
@@ -329,7 +335,7 @@ def classified(
         details,
         players,
     )
-    grouped = _by_level(_ordered(cohort, first, features), features, details, tail)
+    grouped = _by_level(_ordered(cohort, first, features), features, details, tail, near)
     return _classified(b, grouped, start, tail)
 
 

@@ -133,8 +133,13 @@
 .lvheat:hover, .lvheat:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; position: relative; z-index: 1; }
 /* @avn/ui places dialogs against the top of the page, so one opened after scrolling down appeared above
    the screen: keep every dialog and its backdrop in the visible screen instead. */
-.dlg-bg { position: fixed; }
-.dlg { position: fixed; max-height: calc(100dvh - 24px); overflow: auto; }
+/* @avn/ui's drawer fades its backdrop with Motion. The library CSS also runs `animation: fade .2s both` on it, and a finished CSS
+   animation with fill-mode `both` keeps opacity:1 over Motion's exit, so the shade held on while the panel slid away and then
+   vanished (a dark flash on close). Motion owns it, as it already does for the panel (inline `animation: none`). */
+.drawer-bg { animation: none; }
+/* a dialog always sits above side panels (drawer 130/131) and their pickers, so the panel is dimmed and cannot be clicked behind it */
+.dlg-bg { position: fixed; z-index: 140; }
+.dlg { position: fixed; z-index: 141; max-height: calc(100dvh - 24px); overflow: auto; }
 /* Player details stay in the screen centre, independently of the sidebar and NutBot. */
 body:has(.dlg > .player-view) { overflow: hidden; }
 .dlg:has(> .player-view) { position: fixed; inset: 0; margin: auto; transform: none; animation: none; width: min(1180px, calc(100vw - 48px)); max-width: none; height: min(820px, calc(100dvh - 48px)); max-height: calc(100dvh - 48px); display: flex; flex-direction: column; gap: 0; padding: 0; overflow: hidden; border-radius: var(--r-card); }
@@ -2254,3 +2259,20 @@ body:has(.drawer .df) .toasts { bottom: calc(max(16px, env(safe-area-inset-botto
   .param-default::before, .param-rules::before, .param-applies::before { content: attr(data-label) ': '; color: var(--muted); font-family: inherit; }
   .param-body { grid-template-columns: 1fr; padding-left: 14px; }
 }
+
+/* Splitting players between tests: grouped heads sit over their two right-aligned columns. */
+.xp-queue .panel-header .xp-inline { flex-wrap: nowrap; }
+.xp-queue .panel-header select { width: auto; min-width: 0; }
+.xp-queue .panel-header .button { white-space: nowrap; }
+.xp-queue-takes { white-space: nowrap; }
+@media (min-width: 900px) { .xp-actions { flex: none; flex-wrap: nowrap; } }
+@media (max-width: 620px) {
+  .xp-queue .panel-header :is(select, .button, .btn) { height: 44px; min-height: 44px; }
+  .xp-step-actions { flex-direction: column-reverse; }
+  .xp-step-actions > .xp-inline { flex-wrap: nowrap; }
+  .xp-step-actions > .xp-inline:last-child, .xp-step-actions > .button:last-child { align-self: flex-end; }
+}
+.xp-split .xp-split-group { text-align: right; }
+.xp-split tbody th { font-size: 13px; font-weight: 500; text-align: left; color: var(--text); white-space: normal; overflow-wrap: anywhere; }
+.xp-split tbody tr:last-child th { border-bottom: 0; }
+@media (max-width: 640px) { .xp-split :is(th, td) { padding-inline: 6px; } .xp-split :is(th, td):first-child { padding-inline-start: 0; } }

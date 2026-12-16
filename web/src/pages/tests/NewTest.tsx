@@ -1,5 +1,5 @@
 // Four steps for creating or editing a draft, with planning available from the goal step.
-import { useState, type ReactElement } from 'react';
+import { useRef, useState, type ReactElement } from 'react';
 import { Button, Tag } from '@avn/ui';
 import { errorMessage, useRead, write } from '@/api';
 import { number } from '@/lib/format';
@@ -8,22 +8,25 @@ import { LoadError, Spinner, useNotify } from '@/components/feedback';
 import { Field, FormError } from '@/components/forms';
 import { ListPicker } from '@/components/ListPicker';
 import { Pick } from '@/components/Pick';
-import { GOAL_METRICS, METRIC_NAMES, metricGroup, metricLabel, serverMessage, valueText, whoWords } from '../experiments/model';
+import { GOAL_METRICS, METRIC_NAMES, metricGroup, metricLabel, onlyBuyers, serverMessage, valueText, whoWords } from '../experiments/model';
 import { ValueInput } from '@/components/fields';
 import { Chips, Section } from '@/components/panels';
 import { Switch } from '../experimental/parts';
-import { Facts, testsPath, useDebounced } from '../experiments/parts';
-import type { Audience, ExperimentDetail, MetricName, Plan, Variable } from '../experiments/types';
+import { Facts, testsPath, useConfig, useDebounced, useRoles } from '../experiments/parts';
+import type { Audience, ExperimentDetail, ExperimentList, MetricName, Plan, Variable } from '../experiments/types';
+import { useQueue } from './Queue';
 import { STEPS, addVariant, blankDraft, draftFromTest, firstError, stepError, testBody, type TestDraft } from './model';
 
 type Props = { game: Game; variables: Variable[]; audiences: Audience[]; editing: ExperimentDetail | null; onSaved: (id: string) => void; onCancel: () => void };
 
 export function NewTest({ game, variables, audiences, editing, onSaved, onCancel }: Props): ReactElement {
-  const { toast } = useNotify();
+  const { toast, toastError } = useNotify();
   const [draft, setDraft] = useState<TestDraft>(() => (editing ? draftFromTest(editing, variables) : blankDraft()));
   const [step, setStep] = useState(0);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const { lead } = useRoles();
+  const { add } = useQueue(game);
   const update = (patch: Partial<TestDraft>) => setDraft((current) => ({ ...current, ...patch }));
   const audienceName = audiences.find((item) => item.id === draft.audience)?.name;
   const values = step > 1 && draft.keys.length === 1 ? draft.variants.map((variant, index) => {
@@ -33,6 +36,7 @@ export function NewTest({ game, variables, audiences, editing, onSaved, onCancel
   const summary = [
     draft.keys.join(', '), values || (step > 1 ? `${draft.variants.length} values` : ''),
     step > 2 ? whoWords(Number(draft.share), audienceName, draft.enrol) : '',
+    step > 2 && draft.includeBuyers ? 'buyers included' : '',
   ].filter(Boolean).join(' · ');
   const go = (next: number) => {
     if (next > step) {
@@ -41,14 +45,17 @@ export function NewTest({ game, variables, audiences, editing, onSaved, onCancel
     }
     setError(''); setStep(next);
   };
-  const save = async () => {
+  const save = async (queue = false) => {
     const wrong = firstError(draft, variables);
     if (wrong >= 0) { setStep(wrong); setError(stepError(draft, wrong, variables)); return; }
     setBusy(true); setError('');
     try {
       const body = testBody(draft, variables);
       const saved = await write<{ id: string }>(editing ? `${testsPath(game)}/${editing.id}` : testsPath(game), { method: editing ? 'PUT' : 'POST', body: JSON.stringify(body) });
-      toast(editing ? 'Draft test saved.' : 'Draft test created.'); onSaved(saved.id);
+      // The draft is saved either way: a refused queue must not leave the form to save it twice.
+      if (queue) await add(saved.id).catch(toastError);
+      else toast(editing ? 'Draft test saved.' : 'Draft test created.');
+      onSaved(saved.id);
     } catch (caught) { setError(serverMessage(errorMessage(caught))); }
     finally { setBusy(false); }
   };
@@ -60,12 +67,15 @@ export function NewTest({ game, variables, audiences, editing, onSaved, onCancel
       <form className="panel-body group-step panel-form" noValidate onSubmit={(event) => { event.preventDefault(); if (step < STEPS.length - 1) go(step + 1); else void save(); }}>
         {step === 0 ? <VariablesStep draft={draft} variables={variables} update={update} /> : null}
         {step === 1 ? <ValuesStep draft={draft} variables={variables} update={update} /> : null}
-        {step === 2 ? <AudienceStep draft={draft} audiences={audiences} update={update} /> : null}
+        {step === 2 ? <AudienceStep game={game} draft={draft} audiences={audiences} update={update} /> : null}
         {step === 3 ? <GoalStep game={game} draft={draft} update={update} /> : null}
         {error ? <FormError error={error} /> : null}
-        <div className="group-step-actions">
+        <div className="group-step-actions xp-step-actions">
           <div className="xp-inline"><Button type="button" disabled={busy} onClick={onCancel}>Cancel</Button>{step > 0 ? <Button type="button" disabled={busy} onClick={() => go(step - 1)}>Back</Button> : null}</div>
-          {step < STEPS.length - 1 ? <Button type="submit" variant="primary">Next</Button> : <Button type="submit" variant="primary" loading={busy} loadingLabel="Saving…">{editing ? 'Save draft' : 'Create draft'}</Button>}
+          {step < STEPS.length - 1 ? <Button type="submit" variant="primary">Next</Button> : <div className="xp-inline">
+            {lead && !editing ? <Button type="button" disabled={busy} onClick={() => void save(true)}>Create and queue</Button> : null}
+            <Button type="submit" variant="primary" loading={busy} loadingLabel="Saving…">{editing ? 'Save draft' : 'Create draft'}</Button>
+          </div>}
         </div>
       </form>
     </section>
@@ -116,15 +126,30 @@ function ValuesStep({ draft, variables, update }: StepProps & { variables: Varia
 
 const ENROL = [{ value: 'new', label: 'New players' }, { value: 'all', label: 'All players' }] as const;
 
-function AudienceStep({ draft, audiences, update }: StepProps & { audiences: Audience[] }): ReactElement {
+function AudienceStep({ game, draft, audiences, update }: StepProps & { game: Game; audiences: Audience[] }): ReactElement {
+  const active = (useRead<ExperimentList>(testsPath(game)).data?.experiments ?? []).filter((test) => test.status === 'running' || test.status === 'paused');
+  const used = active.reduce((sum, test) => sum + test.share_percent, 0);
+  const audience = audiences.find((item) => item.id === draft.audience);
+  const keptOut = useConfig(game).data?.settings.protect_payers ?? false;
+  const before = useRef<Partial<TestDraft>>({ enrol: 'new' });
+  const choose = (id: string) => {
+    // Buyers are known only after they buy, so a test of them takes everyone, not new players.
+    // Choosing another audience again brings back what was chosen before.
+    const was = onlyBuyers(audience);
+    const buyers = onlyBuyers(audiences.find((item) => item.id === id));
+    if (buyers && !was) before.current = { enrol: draft.enrol, includeBuyers: draft.includeBuyers };
+    update({ audience: id, ...(buyers ? { enrol: 'all' as const, includeBuyers: false } : was ? before.current : {}) });
+  };
   return (
     <>
       <Section title="Who is in it" need="required">
       <div className="group-fields">
-        <Field label="Audience"><Pick label="Audience" field="audience" value={draft.audience} searchLabel="Search audiences" options={[{ value: '', label: 'Everyone' }, ...audiences.filter((item) => !item.protected).map((item) => ({ value: item.id, label: item.name }))]} onChange={(audience) => update({ audience })} /></Field>
+        <Field label="Audience"><Pick label="Audience" field="audience" value={draft.audience} searchLabel="Search audiences" options={[{ value: '', label: 'Everyone' }, ...audiences.filter((item) => !item.protected).map((item) => ({ value: item.id, label: item.name }))]} onChange={choose} /></Field>
         <Field label="Share of them in the test (%)" htmlFor="test-share"><input id="test-share" type="number" min={1} max={100} value={draft.share} onChange={(event) => update({ share: event.target.value })} /></Field>
       </div>
-      <div className="field"><label>Who enters</label><Chips single label="Who enters" options={ENROL} selected={[draft.enrol]} onChange={([enrol]) => { if (enrol) update({ enrol }); }} /></div>
+      {used + Number(draft.share) > 100 ? <p className="help">{active.length === 1 ? active[0]!.name : `${active.length} tests`} already {active.length === 1 ? 'has' : 'have'} {number(used)}% of players. Starting offers a split or the queue.</p> : null}
+      {onlyBuyers(audience) ? null : <div className="field"><label>Who enters</label><Chips single label="Who enters" options={ENROL} selected={[draft.enrol]} onChange={([enrol]) => { if (enrol) update({ enrol }); }} /></div>}
+      {keptOut && audience?.rules.payer == null ? <div className="switch-row"><span>Include players who buy</span><Switch label="Include players who buy" on={draft.includeBuyers} onChange={(includeBuyers) => update({ includeBuyers })} /></div> : null}
       </Section>
       <Section title="Split between variants (%)" need="optional">
         <div className="group-fields">
@@ -138,7 +163,6 @@ function AudienceStep({ draft, audiences, update }: StepProps & { audiences: Aud
       </Section>
       <Section title="More choices" need="optional" fold>
         <div className="group-fields">
-          <Field label="Layer" htmlFor="test-layer"><input id="test-layer" maxLength={32} value={draft.layer} onChange={(event) => update({ layer: event.target.value })} /></Field>
           <Field label="Kind"><Pick<TestDraft['kind']> plain label="Kind" field="kind" value={draft.kind} options={[{ value: 'ab', label: 'A/B: fixed split' }, { value: 'bandit', label: 'Self-adjusting: more players to the better variant' }]} onChange={(kind) => update({ kind })} /></Field>
         </div>
         <div className="switch-row"><span>Take players out when they become protected</span><Switch label="Take players out when they become protected" on={draft.removeProtected} onChange={(removeProtected) => update({ removeProtected })} /></div>
@@ -182,7 +206,7 @@ function GoalStep({ game, draft, update }: StepProps & { game: Game }): ReactEle
 
 function PlanStep({ game, draft, update }: StepProps & { game: Game }): ReactElement {
   const change = Number(draft.change);
-  const body = useDebounced({ goal: draft.goal, change_percent: change > 0 ? change : 10, audience_id: draft.audience || null, share_percent: Number(draft.share) || 100, variants: draft.variants.length, enrol: draft.enrol });
+  const body = useDebounced({ goal: draft.goal, change_percent: change > 0 ? change : 10, audience_id: draft.audience || null, share_percent: Number(draft.share) || 100, variants: draft.variants.length, enrol: draft.enrol, include_buyers: draft.includeBuyers });
   const plan = useRead<Plan>(`${testsPath(game)}/plan`, { body });
   return (
     <>

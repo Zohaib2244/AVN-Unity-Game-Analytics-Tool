@@ -88,8 +88,10 @@ def test_behaviour_audiences_and_protected_players_are_worked_out_by_the_worker(
     }
     assert audiences.memberships(storage, game_id, snapshot, "payer-0") == {
         payers["id"],
-        remote_config.PROTECTED,
+        remote_config.BUYERS,
     }
+    # This game already has an audience of buyers, so it gets no ready-made one beside it.
+    assert [row["name"] for row in audiences.list_audiences(storage, game_id)] == ["Payers"]
     assert not audiences.memberships(storage, game_id, snapshot, "free-2")
     with pytest.raises(HTTPException, match="Another audience"):
         audiences.save(
@@ -99,6 +101,29 @@ def test_behaviour_audiences_and_protected_players_are_worked_out_by_the_worker(
             ACTOR,
             manages=True,
         )
+
+
+def test_every_game_gets_one_audience_of_players_who_buy(storage):
+    game_id = _game(storage)
+    bought = {"STATE": "Purchased", "PRICE": 1.99}
+    _send(
+        storage,
+        game_id,
+        [
+            _event("buyer", "IAP_ANALYSIS", NOW - timedelta(days=2), bought),
+            _event("free", "session_start", NOW - timedelta(days=2)),
+        ],
+    )
+    audiences.refresh_step(storage, game_id, NOW, force=True)
+    (buyers,) = audiences.list_audiences(storage, game_id)
+    assert buyers["name"] == "Players who buy" and buyers["rules"] == {"payer": True}
+    assert buyers["members"] == 1 and not buyers["protected"] and buyers["description"]
+    audiences.refresh_step(storage, game_id, NOW, force=True)
+    assert len(audiences.list_audiences(storage, game_id)) == 1
+    # Deleted is deleted: the background pass doesn't bring it back.
+    audiences.delete(storage, game_id, buyers["id"], ACTOR)
+    audiences.refresh_step(storage, game_id, NOW, force=True)
+    assert audiences.list_audiences(storage, game_id) == []
 
 
 def test_custom_event_conditions_count_windows_and_parameter_operators_match_preview(storage):

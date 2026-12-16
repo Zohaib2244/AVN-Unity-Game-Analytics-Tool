@@ -15,15 +15,46 @@ default to one event in 30 days. Audience edits publish a fresh snapshot when th
 is in use. The pass replaces membership generations when the audience rules change.
 
 A test needs a published config and a build manifest containing its keys. The first variant is the
-control. Tests reserve ranges of buckets within a layer. Tests in separate layers may overlap when
-they change different keys. Variant assignment is deterministic for a given player and test.
+control. A player is in one test at a time: every test reserves its own range of buckets in one
+shared layer, and a player already in a test is never given a second one. When the running tests
+leave too little room, starting another offers an equal split. Players already in a test keep their
+variant; only new assignment follows the new ranges. Variant assignment is deterministic for a given player and test.
 Once an SDK report records the variant, the assignment is sticky. Pausing blocks new enrolment.
 Stopping ends assignment, and shipping publishes either the variant's values as new defaults or
 overrides for a selected audience. Unfinished edits elsewhere in the draft stay in the draft.
 
+### The queue
+
+A lead puts drafts in a queue, and the background pass starts them in order (`experiment_queue.py`).
+Leads add, remove, reorder and pause; members and agents can only read it, and members cannot edit
+or delete a queued draft, because it will start by itself.
+
+- `tests_at_once` (1 by default) is how many tests run side by side. Running and paused tests
+  both count. With more than one, the tests share the players equally.
+- A test that can't start yet (its variable isn't published, no build reads it, its audience is
+  gone) is passed over and shows why. So is one that changes the same variable as a test still
+  waiting for a decision: shipping that one later would move the values this one is compared with.
+- A running test that has its answer (a winner, the control, or inconclusive at its limit) ends
+  when that lets a queued test start, with the reason `answered`. Players go back to the current
+  values and it waits under To decide. With nothing able to start, it runs on as before.
+- The queue never ships a value. The kill switch holds it.
+- An approved proposal to start a test joins the queue when there is no free place.
+
+The order is one `rc_settings` record. `GET /v1/games/{id}/experiments` returns it as `queue`, and
+`GET .../experiments/queue/plan` estimates when each test starts and how long it takes.
+
+### Who stays out
+
 The global holdout and protected players are excluded from new assignments. Protection can
-include selected countries, payers, recent paid installs and protected audiences. A test can
+include selected countries, recent paid installs (off by default) and protected audiences. A test can
 also remove enrolled players who later become protected.
+
+Players who buy are kept out too (`protect_payers`, on by default), but a test can add them: with
+`include_buyers`, or by aiming at an audience whose rules say `payer: true`. Such a test also keeps
+a player who buys while in it. The other protections still apply. Every game gets a ready-made
+"Players who buy" audience from the background pass; a deleted one does not come back. The worker
+keeps buyers in their own member set (`__buyers`), apart from the other protected players
+(`__protected`), so one config request can tell them apart.
 
 ## Results and the background pass
 

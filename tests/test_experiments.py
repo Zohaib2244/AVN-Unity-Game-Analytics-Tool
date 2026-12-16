@@ -1,5 +1,6 @@
 """Experiments on ClickHouse, from assignment to analysis and shipping."""
 
+import json
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -11,7 +12,14 @@ from test_backend import team as team
 from test_remote_config import apps as apps
 from test_remote_config import setup
 
-from avn_analytics import experiment_ai, experiment_stats, experiments, releases, remote_config
+from avn_analytics import (
+    audiences,
+    experiment_ai,
+    experiment_stats,
+    experiments,
+    releases,
+    remote_config,
+)
 from avn_analytics import storage as storage_module
 from avn_analytics.ch.events import EventRow
 from avn_analytics.experiment_models import (
@@ -212,6 +220,12 @@ def test_assignment_is_stable_split_and_respects_holdout_protection_and_layers()
     snap = snapshot(experiments=[experiment("e1", (0, 5000)), experiment("e2", (5000, 10_000))])
     for i in range(500):
         assert len(serve(snap, player=f"q{i}")["experiments"]) == 1
+    # even where ranges overlap: a player already in one test joins no other, and keeps it
+    snap = snapshot(experiments=[experiment("e1"), experiment("e2")])
+    assert [t["id"] for t in serve(snap, player="q1")["experiments"]] == ["e1"]
+    assert [t["id"] for t in serve(snap, player="q1", enrolled={"e2": "A"})["experiments"]] == [
+        "e2"
+    ]
     # a build without the test's keys is left out; ramping enrols a tenth
     snap = snapshot(experiments=[experiment()])
     assert serve(snap, keys={"starter_price": "string"})["experiments"] == []
@@ -221,6 +235,24 @@ def test_assignment_is_stable_split_and_respects_holdout_protection_and_layers()
     new_only = snapshot(experiments=[experiment(enrol="new")])
     assert serve(new_only, days=3)["experiments"] == []
     assert serve(new_only, player="r1", days=0)["experiments"]
+
+
+def test_players_who_buy_join_only_a_test_that_adds_them():
+    buyer, protected = [remote_config.BUYERS], [remote_config.BUYERS, remote_config.PROTECTED]
+    snap = snapshot(experiments=[experiment()])
+    assert serve(snap)["experiments"]
+    assert serve(snap, members=buyer)["experiments"] == []
+    assert serve(snap, members=buyer, enrolled={"e1": "B"})["experiments"] == []  # bought mid-test
+    snap = snapshot(experiments=[experiment(include_buyers=True)])
+    assert serve(snap, members=buyer)["experiments"]
+    assert serve(snap, members=buyer, enrolled={"e1": "B"})["experiments"][0]["variant"] == "B"
+    # Letting buyers in lifts nothing else: other protection and the countries still hold.
+    assert serve(snap, members=protected)["experiments"] == []
+    snap["settings"]["protect_countries"] = ["US"]
+    assert serve(snap, members=buyer)["experiments"] == []
+    # A buyer passes over a test that leaves them out and joins the next one that adds them.
+    snap = snapshot(experiments=[experiment("e1"), experiment("e2", include_buyers=True)])
+    assert [test["id"] for test in serve(snap, members=buyer)["experiments"]] == ["e2"]
 
 
 # ---- storage helpers
@@ -462,11 +494,8 @@ def test_a_start_is_refused_until_it_can_really_run(storage):
         experiments.start(storage, game_id, draft["id"], ACTOR)
     _setup_config(storage, game_id)
     experiments.start(storage, game_id, draft["id"], ACTOR)
-    other = _draft(storage, game_id, layer="ads")
-    with pytest.raises(HTTPException, match="put this test in that layer"):
-        experiments.start(storage, game_id, other["id"], ACTOR)
     full = _draft(storage, game_id, name="Second")
-    with pytest.raises(HTTPException, match="has no room"):
+    with pytest.raises(HTTPException, match="only in one test at a time"):
         experiments.start(storage, game_id, full["id"], ACTOR)
     with pytest.raises(HTTPException, match="Only a draft can be edited"):
         experiments.save(
@@ -720,6 +749,47 @@ def test_learnings_follow_game_similarity_and_estimates_explain_themselves(stora
     assert not nothing["available"] and "No earlier result" in nothing["reason"]
 
 
+def test_a_real_buyer_is_out_of_tests_until_one_is_aimed_at_buyers(storage, monkeypatch):
+    game_id = _game(storage)
+    cache = _setup_config(storage, game_id)
+    bought = {"STATE": "Purchased", "PRICE": 1.99}
+    _send(
+        storage,
+        game_id,
+        [
+            _event("buyer", "IAP_ANALYSIS", NOW - timedelta(days=2), bought),
+            _event("free", "session_start", NOW - timedelta(days=2)),
+        ],
+    )
+    audiences.refresh_step(storage, game_id, NOW, force=True)
+    (group,) = audiences.list_audiences(storage, game_id)
+    remote_config.save_settings(
+        storage, game_id, {"holdout_percent": 0, "ramp_percent": 100}, ACTOR
+    )
+
+    def tests_of(player):
+        found = remote_config.answer(
+            storage, cache, game_id, {"device_id": player, "app_version": "1.0"}
+        )
+        return [test["id"] for test in found["experiments"]]
+
+    everyone = _draft(storage, game_id)
+    experiments.start(storage, game_id, everyone["id"], ACTOR)
+    assert tests_of("free") == [everyone["id"]] and tests_of("buyer") == []
+    experiments.stop(storage, game_id, everyone["id"], ACTOR)
+
+    with pytest.raises(HTTPException, match="known only after they buy"):
+        _draft(storage, game_id, name="New buyers", audience_id=group["id"], enrol="new")
+    aimed = _draft(storage, game_id, name="Buyers", audience_id=group["id"])
+    experiments.start(storage, game_id, aimed["id"], ACTOR)
+    assert tests_of("buyer") == [aimed["id"]] and tests_of("free") == []
+    experiments.stop(storage, game_id, aimed["id"], ACTOR)
+
+    added = _draft(storage, game_id, name="Everyone and buyers", include_buyers=True)
+    experiments.start(storage, game_id, added["id"], ACTOR)
+    assert tests_of("buyer") == [added["id"]] == tests_of("free")
+
+
 def test_the_planner_only_queues_when_the_game_allows_it(storage):
     game_id = _game(storage)
     assert experiment_ai.trigger(storage, game_id, "manual", "x") is None  # game's AI is off
@@ -767,6 +837,15 @@ def test_nutbot_tools_refuse_while_the_games_ai_is_off(storage):
         },
     )
     assert request["via"] == "ai" and request["status"] == "requested"
+    spec = {
+        "key": "level_order",
+        "type": "string",
+        "default": "a",
+        "description": "Order of the first levels",
+        "why": "To test an easier start",
+    }
+    with pytest.raises(ToolError, match="Propose"):
+        tools.tool_add_variable(Run(), game_id, spec)
     with pytest.raises(ToolError):
         tools.tool_draft_experiment(
             Run(), game_id, {"name": "x", "hypothesis": "y", "variants": [], "goal": "revenue_d1"}
@@ -805,6 +884,7 @@ def test_feature_gates_experiment_routes_and_planner_inbox(apps):
     assert admin.get(f"{base}/experiments", headers=AUTH).json() == {
         "experiments": [],
         "alerts": [],
+        "queue": {"on": True, "config_paused": False, "at_once": 1, "items": []},
     }
     assert admin.get(f"{base}/experiment-inbox", headers=AUTH).json() == {
         "proposals": [],
@@ -890,3 +970,139 @@ def test_team_members_can_save_drafts_and_leads_can_start_them(team):  # noqa: F
     settings = f"{base}/remote-config/settings"
     assert client.put(settings, headers=lead, json={"ai_mode": "propose"}).status_code == 403
     assert client.put(settings, headers=boss, json={"ai_mode": "propose"}).status_code == 200
+
+
+def test_an_agent_adds_a_variable_to_the_draft_only(storage):
+    from avn_analytics.nutbot_base import ToolError
+    from avn_analytics.nutbot_experiments import ExperimentTools
+
+    game_id = _game(storage)
+    remote_config.save_settings(storage, game_id, {"ai_mode": "propose"}, ACTOR)
+    published = remote_config.newest_version(storage, game_id)
+
+    class Run:
+        principal = type("P", (), {"email": "mcp key"})()
+        workspace_id = None
+
+    tools = ExperimentTools()
+    tools.storage = storage
+    spec = {
+        "key": "level_order",
+        "type": "string",
+        "default": "a",
+        "description": "Order of the first levels",
+        "why": "To test an easier start",
+    }
+    with pytest.raises(ToolError, match="why"):
+        tools.tool_add_variable(Run(), game_id, {**spec, "why": " "})
+    added = tools.tool_add_variable(Run(), game_id, {**spec, "game_id": game_id})
+    assert (added["key"], added["default"], added["source"]) == ("level_order", "a", "ai")
+    assert "level_order" in remote_config.variables(storage, game_id)
+    assert remote_config.newest_version(storage, game_id) == published  # nothing reached players
+
+    # Adding never changes a variable that exists, and doesn't go around a waiting request.
+    with pytest.raises(HTTPException, match="already exists"):
+        tools.tool_add_variable(Run(), game_id, {**spec, "default": "b"})
+    assert remote_config.variables(storage, game_id)["level_order"]["default"] == "a"
+    tools.tool_request_variable(
+        Run(), game_id, {**spec, "key": "boss_health", "where_used": "boss level"}
+    )
+    with pytest.raises(HTTPException, match="already requested"):
+        tools.tool_add_variable(Run(), game_id, {**spec, "key": "boss_health"})
+
+
+def test_paid_installs_can_join_tests_by_default():
+    assert remote_config.DEFAULT_SETTINGS["protect_new_paid_days"] == 0
+
+
+def test_even_shares_give_equal_parts_and_hand_on_what_a_test_does_not_want():
+    shares = experiments._even_shares
+    assert shares({"a": 100, "b": 100}) == {"a": 50, "b": 50}
+    assert shares({"a": 20, "b": 100}) == {"a": 20, "b": 80}
+    assert shares({"a": 50, "b": 50, "c": 100}) == {"a": 33.3, "b": 33.3, "c": 33.4}
+    for count in range(2, 12):
+        assert 99 <= sum(shares({str(i): 100 for i in range(count)}).values()) <= 100
+
+
+def test_starting_beside_a_full_test_splits_the_players_and_nobody_is_in_both(storage):
+    game_id = _game(storage)
+    _setup_config(storage, game_id)
+    first = _draft(storage, game_id, name="Ad delay")
+    assert experiments.room(storage, game_id, first["id"])["fits"] is True
+    experiments.start(storage, game_id, first["id"], ACTOR)
+    second = _draft(storage, game_id, name="Level order")
+
+    room = experiments.room(storage, game_id, second["id"])
+    assert room["fits"] is False
+    assert room["same_variable"] == "Ad delay"  # said before the lead starts it anyway
+    assert [(t["name"], t["share_percent"], t["split_percent"]) for t in room["tests"]] == [
+        ("Ad delay", 100, 50),
+        ("Level order", 100, 50),
+    ]
+    with pytest.raises(HTTPException, match="Check the split again"):
+        experiments.start(
+            storage, game_id, second["id"], ACTOR, split={first["id"]: 60, second["id"]: 40}
+        )
+    assert (
+        json.loads(experiments.get(storage, game_id, first["id"])["definition"])["share_percent"]
+        == 100
+    )
+    split = {test["id"]: test["split_percent"] for test in room["tests"]}
+    experiments.start(storage, game_id, second["id"], ACTOR, split=split)
+    ranges = [
+        (row["layer_lo"], row["layer_hi"])
+        for row in (
+            experiments.get(storage, game_id, first["id"]),
+            experiments.get(storage, game_id, second["id"]),
+        )
+    ]
+    assert ranges == [(0, 5000), (5000, 10_000)]
+    assert experiments.read(storage, game_id, first["id"])["share_percent"] == 50
+
+    # Every published test is served to its own half; a third splits all three side by side.
+    seen = {first["id"]: 0, second["id"]: 0}
+    snap = remote_config.latest(storage, game_id)
+    snap["settings"]["holdout_percent"] = 0
+    for test in snap["experiments"]:
+        test["ramp_until"] = None
+    for i in range(600):
+        (only,) = serve(snap, player=f"s{i}")["experiments"]
+        seen[only["id"]] += 1
+    assert min(seen.values()) > 240
+    third = _draft(storage, game_id, name="Third")
+    room = experiments.room(storage, game_id, third["id"])
+    split = {test["id"]: test["split_percent"] for test in room["tests"]}
+    experiments.start(storage, game_id, third["id"], ACTOR, split=split)
+    rows = sorted(
+        (row["layer_lo"], row["layer_hi"])
+        for row in experiments._rows(storage, game_id, active=True)
+    )
+    assert rows[0][0] == 0 and rows[-1][1] <= 10_000
+    assert all(a[1] <= b[0] for a, b in zip(rows, rows[1:], strict=False))
+
+
+def test_a_test_from_another_layer_moves_into_the_shared_players(storage):
+    """Tests made before the one-test rule could sit in their own layer."""
+    game_id = _game(storage)
+    _setup_config(storage, game_id)
+    old = _draft(storage, game_id, name="Old", share_percent=50)
+    experiments.start(storage, game_id, old["id"], ACTOR)
+    row = experiments.get(storage, game_id, old["id"])
+    definition = {**json.loads(row["definition"]), "layer": "ads"}
+    experiments._layer_salt(storage, game_id, "ads")
+    experiments._write(storage, row, definition=json.dumps(definition))
+    new = _draft(storage, game_id, name="New", share_percent=50)
+    assert experiments.room(storage, game_id, new["id"])["fits"] is True
+    experiments.start(storage, game_id, new["id"], ACTOR)
+    running = experiments.serving(storage, game_id)
+    assert {test["layer"] for test in running} == {"main"}
+    assert sorted(test["range"] for test in running) == [[0, 5000], [5000, 10_000]]
+
+
+def test_days_left_follow_the_share_and_count_who_already_joined():
+    days = experiments._days_needed
+    assert days("new", 14_000, 1000, 0, 1.0, 1) == 16
+    assert days("new", 14_000, 1000, 0, 0.5, 1) == 30
+    assert days("new", 4_000, 1000, 0, 0.5, 1) == 10
+    assert days("new", 14_000, 0, 0, 1.0, 1) is None
+    assert days("all", 1000, 0, 1000, 1.0, 1) == 9 and days("all", 1001, 0, 1000, 1.0, 1) is None

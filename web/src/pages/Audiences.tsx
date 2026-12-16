@@ -16,7 +16,7 @@ import { AudienceEditor } from './audiences/AudienceEditor';
 
 function protectionWords(players: number | null, settings: ConfigSettings | undefined): string {
   const kinds = settings ? [
-    settings.protect_payers ? 'payers' : '',
+    settings.protect_payers ? 'players who buy (unless a test adds them)' : '',
     settings.protect_new_paid_days ? `paid installs, first ${settings.protect_new_paid_days} days` : '',
     settings.protect_countries.length ? `players in ${settings.protect_countries.join(', ')}` : '',
   ].filter(Boolean) : [];

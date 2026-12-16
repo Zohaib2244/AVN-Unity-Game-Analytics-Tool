@@ -92,9 +92,10 @@ def test_read_user_and_limits(clickhouse):
         """
         SELECT currentUser(), getSetting('readonly'), getSetting('max_execution_time'),
                getSetting('max_memory_usage'), getSetting('max_rows_to_read'),
-               getSetting('max_bytes_before_external_join')
+               getSetting('max_bytes_before_external_join'),
+               getSetting('optimize_and_compare_chain')
         """
-    ).first_row == ("avn_read", 1, 10, 128 * 1024**2, 100_000_000, 16 * 1024**2)
+    ).first_row == ("avn_read", 1, 10, 128 * 1024**2, 100_000_000, 16 * 1024**2, False)
     first_id = UUID(clickhouse.read("SELECT initialQueryID()").first_row[0])
     second_id = UUID(clickhouse.read("SELECT initialQueryID()").first_row[0])
     assert first_id != second_id

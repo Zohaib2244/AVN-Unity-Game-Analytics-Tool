@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import (
     audiences,
     experiment_ai,
+    experiment_queue,
     experiments,
     features,
     remote_config,
@@ -26,6 +27,7 @@ from .experiment_models import (
     AudiencePreview,
     ExperimentAction,
     ExperimentIn,
+    ExperimentStart,
     GameProfileIn,
     GameSettingsIn,
     GoalIn,
@@ -36,6 +38,7 @@ from .experiment_models import (
     PlanQuery,
     ProposalDecision,
     Publish,
+    QueueOrder,
     RequestDecision,
     Rollback,
     ShipDecision,
@@ -210,6 +213,23 @@ def add_routes(api, storage, accounts, Current, Manager):  # noqa: N803 - FastAP
     def experiment_plan(game_id: UUID, body: PlanQuery, principal: Current):
         return experiments.plan(storage, str(game_id), body)
 
+    # Before /experiments/{experiment_id}: "queue" is never a test's id (they start with e + hex).
+    @router.put(base + "/experiments/queue")
+    def experiment_queue_order(game_id: UUID, body: QueueOrder, principal: Manager):
+        return experiment_queue.reorder(storage, str(game_id), body.ids, principal.email)
+
+    @router.get(base + "/experiments/queue/plan")
+    def experiment_queue_plan(game_id: UUID, principal: Current):
+        return experiment_queue.plan(storage, str(game_id))
+
+    @router.post(base + "/experiments/{experiment_id}/queue")
+    def experiment_queue_add(game_id: UUID, experiment_id: str, principal: Manager):
+        return experiment_queue.add(storage, str(game_id), experiment_id, principal.email)
+
+    @router.delete(base + "/experiments/{experiment_id}/queue")
+    def experiment_queue_remove(game_id: UUID, experiment_id: str, principal: Manager):
+        return experiment_queue.remove(storage, str(game_id), experiment_id, principal.email)
+
     @router.post(base + "/experiments/alerts/seen", status_code=204)
     def experiment_alerts_seen(game_id: UUID, principal: Current):
         experiments.mark_alerts_seen(storage, str(game_id))
@@ -223,20 +243,41 @@ def add_routes(api, storage, accounts, Current, Manager):  # noqa: N803 - FastAP
         game_id: UUID, experiment_id: str, body: ExperimentIn, principal: Current
     ):
         return experiments.save(
-            storage, str(game_id), body, principal.email, experiment_id=experiment_id
+            storage,
+            str(game_id),
+            body,
+            principal.email,
+            experiment_id=experiment_id,
+            manages=manages(principal, game_id),
         )
 
     @router.delete(base + "/experiments/{experiment_id}", status_code=204)
     def experiment_delete(game_id: UUID, experiment_id: str, principal: Current):
-        experiments.delete_draft(storage, str(game_id), experiment_id, principal.email)
+        experiments.delete_draft(
+            storage,
+            str(game_id),
+            experiment_id,
+            principal.email,
+            manages=manages(principal, game_id),
+        )
 
     @router.post(base + "/experiments/{experiment_id}/start")
     def experiment_start(
-        game_id: UUID, experiment_id: str, body: ExperimentAction, principal: Manager
+        game_id: UUID, experiment_id: str, body: ExperimentStart, principal: Manager
     ):
         return experiments.start(
-            storage, str(game_id), experiment_id, principal.email, note=body.note
+            storage,
+            str(game_id),
+            experiment_id,
+            principal.email,
+            note=body.note,
+            split=body.split,
         )
+
+    @router.get(base + "/experiments/{experiment_id}/room")
+    def experiment_room(game_id: UUID, experiment_id: str, principal: Current):
+        """Whether a draft can start beside the running tests, or the split that would let it."""
+        return experiments.room(storage, str(game_id), experiment_id)
 
     @router.post(base + "/experiments/{experiment_id}/pause")
     def experiment_pause(

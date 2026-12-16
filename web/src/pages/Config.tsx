@@ -318,7 +318,7 @@ function TestLimits({ game, settings }: { game: Game; settings: ConfigSettings }
           <Field label="Keep new paid installs out for (days)" htmlFor="test-paid-days"><input id="test-paid-days" type="number" min={0} max={60} value={paidDays} onChange={(event) => setPaidDays(event.target.value)} /></Field>
           </div>
           <Field label="Countries kept out"><CountryPicker game={game} label="Countries kept out" value={countries} onChange={setCountries} /></Field>
-          <div className="switch-row"><span>Keep paying players out of tests</span><Switch label="Keep paying players out" on={payers} onChange={setPayers} /></div>
+          <div className="switch-row"><span>Keep players who buy out, unless a test adds them</span><Switch label="Keep players who buy out, unless a test adds them" on={payers} onChange={setPayers} /></div>
           {error ? <FormError error={error} /> : null}
           <div><Button type="submit" variant="primary" loading={busy} loadingLabel="Saving…">Save test settings</Button></div>
         </form>
@@ -327,7 +327,7 @@ function TestLimits({ game, settings }: { game: Game; settings: ConfigSettings }
           <Facts rows={[
             ['Day one', `${settings.ramp_percent}% of a test’s players`],
             ['Kept out of every test', `${settings.holdout_percent}% of players`],
-            ['Paying players', settings.protect_payers ? 'Kept out' : 'Can join'],
+            ['Players who buy', settings.protect_payers ? 'Kept out, unless a test adds them' : 'Can join'],
             ['New paid installs', settings.protect_new_paid_days ? `Kept out for ${settings.protect_new_paid_days} days` : 'Can join'],
             ['Countries kept out', settings.protect_countries.join(', ') || 'None'],
           ]} />

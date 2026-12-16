@@ -2,7 +2,7 @@ import { decisionWords, metricLabel, valueText } from '../experiments/model';
 import type { Experiment, ExperimentDetail } from '../experiments/types';
 
 export function stoppedBySafety(test: Pick<Experiment, 'end_reason'>): boolean {
-  return test.end_reason === 'safety check';
+  return test.end_reason === 'safety';
 }
 
 /** How far a test without an answer has got, and why it may look slow on its first day. */

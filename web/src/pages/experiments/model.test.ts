@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   METRIC_NAMES, actionWords, auditDetail, auditTarget, boundsError, boundsText, changeWords, daysRunning, decisionWords, differenceText, effectsText,
   formatMetric, fromEventConditions, groupTests, metricGroup, parseValue, rangeFrom, rangeText, rulesSummary, serverMessage, targetingWords,
-  testSummary, toEventConditions, valueText, whoWords, figureText,
+  buyersWords, testSummary, toEventConditions, valueText, whoWords, figureText,
 } from './model';
 import type { Experiment } from './types';
 
@@ -95,7 +95,7 @@ describe('audience rules', () => {
   it('summarises rules in words', () => {
     expect(rulesSummary({})).toBe('Every player');
     expect(rulesSummary({ platforms: ['android'], payer: true, level_completed: { min: 10 }, events: [{ event: 'Shop', missing: true }] }))
-      .toBe('Android · payers · level 10+ · never sent Shop');
+      .toBe('Android · has paid · level 10+ · never sent Shop');
   });
   it('turns the shared rule rows into event conditions and back', () => {
     const rows = [
@@ -122,6 +122,15 @@ describe('tests', () => {
   const base = { variants: [{ id: 'A', name: 'Now', values: {} }, { id: 'B', name: '60 s', values: { ad_interval: 60 } }], share_percent: 50, enrol: 'new' as const, goal: 'retention_d1' as const, guardrails: [{ metric: 'bad_exit_rate' as const, max_drop: 0.1 }] };
   it('summarises the choices of a test', () => {
     expect(testSummary(base)).toBe('ad_interval · 2 variants · 50% of new players · goal: Day-1 retention · 1 safety check');
+  });
+  it('says whether players who buy are in a test', () => {
+    const buyers = { rules: { payer: true } };
+    expect(buyersWords({}, undefined, true)).toBe('Kept out');
+    expect(buyersWords({ include_buyers: true }, undefined, true)).toBe('Included');
+    expect(buyersWords({}, undefined, false)).toBe('Included');
+    expect(buyersWords({}, buyers, true)).toBe('Only them');
+    expect(buyersWords({ include_buyers: true }, { rules: { payer: false } }, true)).toBe('Not in this audience');
+    expect(testSummary({ ...base, include_buyers: true })).toContain('50% of new players · buyers included · goal');
   });
   it('says who a test reaches and what a goal figure is a share of', () => {
     expect(whoWords(50, null, 'all')).toBe('50% of players');

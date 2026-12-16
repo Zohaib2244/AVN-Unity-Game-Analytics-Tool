@@ -9,6 +9,9 @@ A game with the feature has a **Config** page:
 
 - **Variables**: key, type (`int`, `float`, `bool`, `string`, `json`), default, optional bounds or
   allowed values, and whether it may change during a session (`live`).
+  Only a person on this page or an agent with a writing key (`add_variable`) creates a variable. A
+  build sends the list of keys its code reads, but that only fills "Read by N builds" and stops a
+  test no build could run; it never adds or changes a variable.
 - **Overrides**: ordered "for these players use this value" rules by platform, country and app
   version. The first one that matches wins.
 - **Publish**: nothing reaches a game until the draft is published. Every version is kept and can

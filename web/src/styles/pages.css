@@ -90,7 +90,7 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
 
 /* overlays are fixed to the window */
 .pop,.pop-bg,.drawer,.drawer-bg{position:fixed}
-.pop{z-index:120}.pop-bg{z-index:119}
+.pop{z-index:150}.pop-bg{z-index:149}
 .drawer{width:min(460px,100%);z-index:131}.drawer-bg{z-index:130}
 .tip{left:var(--x,0);top:var(--y,0)}
 .toasts{z-index:300}

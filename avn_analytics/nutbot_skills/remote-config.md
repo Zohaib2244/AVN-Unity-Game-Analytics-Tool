@@ -10,7 +10,8 @@ What it is made of:
   an audience). The first match wins.
 - Audiences: saved groups of players. Static rules are checked when the game asks; behaviour
   rules (payer, level reached, days since seen, event counts) are worked out later from history.
-  Protected players (payers, fresh paid installs, chosen countries) are never put in tests.
+  Protected players (chosen countries, protected audiences, fresh paid installs when set) are never
+  put in tests. Players who buy join only a test that adds them.
 - Publishing: nothing reaches players until a lead publishes. Every version is kept.
 
 Before you touch anything, read the history instead of asking or guessing:

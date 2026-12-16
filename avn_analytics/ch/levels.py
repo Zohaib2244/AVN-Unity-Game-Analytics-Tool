@@ -155,7 +155,13 @@ def moment_and_candidate_sql(b, definitions, verbs_by_name):
 def _mapped_sql(b, definitions, key_number):
     """(the first matching level mapping's (verb, number), whether any level mapping is active
     for this event and version) as SQL."""
-    branches, active = [], []
+    branches, active, values = [], [], {}
+
+    def found(b, key):
+        """The parameter, read once as a lambda argument: rules share a parameter or two, and
+        its SQL repeated in every comparison made these queries slow to plan."""
+        return values.setdefault(key, (f"p{len(values)}", filters.lookup(b, key)))[0]
+
     for name, definition in sorted((definitions or {}).items()):
         own, shared = filters.active_rules(definition)
         rules = (definition or {}).get("canonical") or []
@@ -179,15 +185,19 @@ def _mapped_sql(b, definitions, key_number):
             active.append(f"({name_sql} AND {version_sql})")
             # Only the first matching level rule counts; without a number it falls through.
             for rule in levels:
-                match = filters.canonical_match_sql(b, rule)
+                match = filters.canonical_match_sql(b, rule, found=found)
                 if rule.get("number_param"):
-                    found = filters.lookup(b, rule["number_param"])
-                    number = f"if(isNull({found}), NULL, {_python_int(f'assumeNotNull({found})')})"
+                    value = found(b, rule["number_param"])
+                    number = f"if(isNull({value}), NULL, {_python_int(f'assumeNotNull({value})')})"
                 else:
                     number = key_number
                 verb = b.text(LEVEL_ACTIONS[rule["action"]])
                 branches.append(f"{name_sql} AND {version_sql} AND {match}, ({verb}, {number})")
     mapped = f"multiIf({', '.join(branches)}, ('', NULL))" if branches else "('', NULL)"
+    if values:
+        names = ", ".join(name for name, _ in values.values())
+        arrays = ", ".join(f"[{value}]" for _, value in values.values())
+        mapped = f"arrayMap(({names}) -> {mapped}, {arrays})[1]"
     return mapped, ("(" + " OR ".join(active) + ")" if active else "0")
 
 

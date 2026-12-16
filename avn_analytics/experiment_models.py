@@ -144,6 +144,9 @@ class GameSettingsIn(Strict):
     ai_mode: Literal["off", "advise", "propose"] | None = None
     agent_runs_per_day: int | None = Field(default=None, ge=0, le=24)
     refresh_seconds: int | None = Field(default=None, ge=60, le=86_400)
+    # The test queue: how many tests may run side by side, and whether it starts new ones.
+    tests_at_once: int | None = Field(default=None, ge=1, le=10)
+    queue_on: bool | None = None
     protect_payers: bool | None = None
     protect_new_paid_days: int | None = Field(default=None, ge=0, le=60)
     protect_countries: list[Annotated[str, Field(min_length=2, max_length=2)]] | None = Field(
@@ -307,7 +310,6 @@ class ExperimentIn(Strict):
     hypothesis: Text = ""
     audience_id: str | None = None
     share_percent: float = Field(default=100, gt=0, le=100)
-    layer: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,31}$")] = "main"
     variants: list[Variant] = Field(min_length=2, max_length=5)
     goal: MetricName
     guardrails: list[Guardrail] = Field(default_factory=list, max_length=6)
@@ -317,6 +319,9 @@ class ExperimentIn(Strict):
     max_days: int = Field(default=42, ge=1, le=180)
     loss_threshold: float = Field(default=0.002, gt=0)  # stop when expected loss is below this
     remove_when_protected: bool = True
+    # Let in players who have bought something, whom the game otherwise keeps out of tests. A test
+    # aimed at an audience of buyers lets them in either way.
+    include_buyers: bool = False
     # Start from what similar games' tests found (a wide prior; see experiment_ai.prior_for).
     use_learnings: bool = False
 
@@ -339,6 +344,15 @@ class ExperimentAction(Strict):
     note: Text = ""
 
 
+class ExperimentStart(ExperimentAction):
+    # The split the person saw and accepted ({test id: percent of players}), from /room.
+    split: dict[str, float] | None = None
+
+
+class QueueOrder(Strict):
+    ids: list[Annotated[str, Field(max_length=32)]] = Field(max_length=50)
+
+
 class ShipDecision(Strict):
     variant: str
     audience_id: str | None = None  # ship only to this audience (an override), else new defaults
@@ -352,6 +366,7 @@ class PlanQuery(Strict):
     share_percent: float = Field(default=100, gt=0, le=100)
     variants: int = Field(default=2, ge=2, le=5)
     enrol: Literal["new", "all"] = "new"
+    include_buyers: bool = False
 
 
 # ---- goals, proposals, learnings, profiles

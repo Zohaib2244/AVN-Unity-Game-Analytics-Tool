@@ -248,21 +248,20 @@ def inbox(storage, game_id, include_decided=False):
 
 
 def _approve(storage, game_id, proposal, decision, actor):
-    from . import experiments
+    from . import experiment_queue, experiments
     from .experiment_models import GameProfileIn, ShipDecision
 
     kind = proposal["kind"]
     payload = proposal["payload"]
     _check_payload(storage, game_id, kind, payload)
     if kind == "experiment":
-        result = experiments.start(
+        return experiment_queue.start_or_add(
             storage,
             game_id,
             payload["experiment_id"],
             actor,
             note=f"Approved proposal: {proposal['title']}",
         )
-        return {"warnings": result["warnings"]}
     if kind == "decision":
         experiments.decide(
             storage,
@@ -601,6 +600,7 @@ END_WORDS = {
     "lead": "stopped by a lead",
     "safety": "stopped by a safety check",
     "max_days": "reached its longest length without a decision",
+    "answered": "had its answer and made way for the next test in the queue",
 }
 
 

@@ -47,9 +47,11 @@ DEFAULT_SETTINGS = {
     "agent_runs_per_day": 3,
     "refresh_seconds": 900,
     "protect_payers": True,
-    "protect_new_paid_days": 7,
+    "protect_new_paid_days": 0,
     "protect_countries": [],
     "ramp_percent": 10,
+    "tests_at_once": 1,  # the test queue (experiment_queue.py)
+    "queue_on": True,
 }
 SNAPSHOT_SETTINGS = (
     "holdout_percent",
@@ -70,6 +72,9 @@ MAX_MANIFEST_KEYS = 500
 MAX_BUILDS = 500
 AUDIT_SHOWN = 200
 PROTECTED = "__protected"
+# Players who have bought something, when the game keeps them out of tests. Apart from PROTECTED,
+# because a test can let buyers in (include_buyers) and nobody else who is protected.
+BUYERS = "__buyers"
 VIA = ("person", "ai", "system")
 SNAPSHOT_CHECK_SECONDS = 5  # how soon the ingest app serves a new version
 
@@ -240,6 +245,20 @@ def save_variable(storage, game_id, spec, actor, via="person", reason=""):
             reason or ("" if existing else spec.description),
         )
         return after
+
+
+def add_variable(storage, game_id, spec, actor, via="person", reason=""):
+    """Create a variable in the draft, never change one: what an agent may do on its own."""
+    game_id = str(game_id)
+    with game_lock(game_id):
+        if spec.key in variables(storage, game_id):
+            raise HTTPException(409, f"{spec.key} already exists")
+        if any(
+            row["key"] == spec.key and row["status"] == "requested"
+            for row in storage.records.rows("rc_requests", game_id=game_id)
+        ):
+            raise HTTPException(409, f"{spec.key} is already requested; a lead decides it")
+        return save_variable(storage, game_id, spec, actor, via=via, reason=reason)
 
 
 def archive_variable(storage, game_id, key, actor):
@@ -659,7 +678,8 @@ def _manifest_keys(manifest):
 
 def register_build(storage, game_id, request):
     """The keys this build says it reads ({key: type}), or None when it says nothing. Each build
-    is noted once for the Config page. The client's own hash is not trusted for anything."""
+    is noted once for the Config page. The client's own hash is not trusted for anything.
+    It never creates or changes a variable: only a person or an agent does (save_variable)."""
     keys = _manifest_keys(request.get("manifest"))
     if not keys:
         return None
@@ -903,9 +923,9 @@ def _audience_match(snapshot, audience_id, request, player, members, installed_d
 def serve(snapshot, request, player, members, enrolled, installed_days, now, build_keys=None):
     """The answer to one config request (pure: everything it needs is passed in).
 
-    members: the player's audience ids (and PROTECTED); enrolled: {experiment id: variant id}
-    from earlier enrolments; build_keys: {key: type} from the build's manifest, or None when
-    unknown (then every key is sent)."""
+    members: the player's audience ids (and PROTECTED, BUYERS); enrolled: {experiment id:
+    variant id} from earlier enrolments; build_keys: {key: type} from the build's manifest, or
+    None when unknown (then every key is sent)."""
     values = {}
     sources = {}
     variables = snapshot["config"]["variables"]
@@ -942,7 +962,13 @@ def serve(snapshot, request, player, members, enrolled, installed_days, now, bui
         )
         or (str(request.get("country") or "").upper() in (settings.get("protect_countries") or []))
     )
-    for experiment in snapshot.get("experiments") or []:
+    live = snapshot.get("experiments") or []
+    # One player, one test: whoever is already in a live test, or gets one here, joins no other.
+    # (Players two tests shared before this rule keep both variants.)
+    taken = any(experiment["id"] in enrolled for experiment in live)
+    for experiment in live:
+        if experiment["id"] not in enrolled and (taken or assigned):
+            continue
         variant = _variant(
             experiment,
             enrolled.get(experiment["id"]),
@@ -953,7 +979,7 @@ def serve(snapshot, request, player, members, enrolled, installed_days, now, bui
             installed_days,
             now,
             held_out=held_out,
-            protected=protected,
+            protected=protected or (BUYERS in members and not experiment.get("include_buyers")),
             build_keys=build_keys,
         )
         if variant is None:

@@ -26,6 +26,12 @@ describe('the new test draft', () => {
     expect(back.variants[1]!.texts).toEqual({ ad_interval: '60' });
     expect(back.guards).toEqual([{ metric: 'bad_exit_rate', drop: '10' }]);
   });
+  it('keeps players who buy out until the test adds them', () => {
+    expect(testBody(ready, variables).include_buyers).toBe(false);
+    const body = testBody({ ...ready, includeBuyers: true }, variables);
+    expect(body.include_buyers).toBe(true);
+    expect(draftFromTest(body, variables).includeBuyers).toBe(true);
+  });
   it('preserves imported control values, weights and decision threshold when editing', () => {
     const original = { ...testBody(ready, variables), loss_threshold: 0.005 };
     original.variants[0] = { id: 'A', name: 'Original', weight: 35, values: { ad_interval: 100 } };

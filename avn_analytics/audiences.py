@@ -2,7 +2,7 @@
 
 import json
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import NAMESPACE_OID, uuid4, uuid5
 
 from fastapi import HTTPException
 
@@ -10,12 +10,18 @@ from .ch import audience_reads
 from .ch.records import game_lock, nocase, stamp
 from .experiment_models import STATIC_RULES, AudienceRules
 from .models import timestamp
-from .remote_config import PROTECTED, audit, bucket, settings, version_tuple
+from .remote_config import BUYERS, PROTECTED, audit, bucket, settings, version_tuple
 
 MEMBER_DAYS = 30
 REFRESH_SECONDS = 600
 MAX_AUDIENCES = 100
 DAY_US = 86_400_000_000
+# The audience every game starts with (add_buyers). Buyers stay out of tests until one adds them.
+BUYERS_NAME = "Players who buy"
+BUYERS_ABOUT = (
+    "Everyone who has bought something and played in the last 30 days. Tests leave them out "
+    "unless you choose this audience or turn on Include players who buy."
+)
 BEHAVIOUR_RULES = (
     "payer",
     "lifetime_revenue",
@@ -83,6 +89,46 @@ def list_audiences(storage, game_id):
         }
         for row in sorted(_rows(storage, game_id), key=lambda row: nocase(row["name"]))
     ]
+
+
+def only_buyers(audience):
+    """Whether an audience holds buyers only: a test aimed at it lets them in."""
+    return bool(audience) and audience["rules"].get("payer") is True
+
+
+def buyer_audiences(storage, game_id):
+    """Ids of the audiences that hold buyers only."""
+    return {row["id"] for row in _rows(storage, game_id) if only_buyers(_audience(row))}
+
+
+def add_buyers(storage, game_id, at):
+    """Give a game its ready-made "Players who buy" audience, once: never beside one that says the
+    same, and never again after someone deleted it."""
+    rows = _rows(storage, game_id)
+    if len(rows) >= MAX_AUDIENCES or any(
+        json.loads(row["rules"]) == {"payer": True} or nocase(row["name"]) == nocase(BUYERS_NAME)
+        for row in rows
+    ):
+        return False
+    audience_id = str(uuid5(NAMESPACE_OID, f"buyers:{game_id}"))
+    if storage.records.one("audiences", game_id=game_id, id=audience_id):
+        return False
+    row = {
+        "game_id": game_id,
+        "id": audience_id,
+        "name": BUYERS_NAME,
+        "description": BUYERS_ABOUT,
+        "rules": json.dumps({"payer": True}),
+        "protected": False,
+        "created_by": "system",
+        "via": "system",
+        "created_at": at,
+        "updated_at": at,
+        "deleted_at": None,
+    }
+    storage.records.write("audiences", [row])
+    audit(storage, game_id, "system", "system", "audience.save", audience_id, None, _audience(row))
+    return True
 
 
 def in_use(storage, game_id):
@@ -337,6 +383,7 @@ def refresh_step(storage, game_id, now=None, *, force=False):
     now_us = _now_us(now)
     at = timestamp(now)
     cutoff = timestamp(datetime.fromtimestamp(now_us / 1_000_000 - REFRESH_SECONDS, UTC))
+    add_buyers(storage, game_id, at)
     rows = _rows(storage, game_id)
     states = _states(storage, game_id)
 
@@ -350,9 +397,10 @@ def refresh_step(storage, game_id, now=None, *, force=False):
     protected_due = (
         due(previous)
         or previous["rules_version"] != version
+        or BUYERS not in states
         or any(row["protected"] for row in pending)
     )
-    orphaned = states.keys() - {PROTECTED, *(row["id"] for row in rows)}
+    orphaned = states.keys() - {PROTECTED, BUYERS, *(row["id"] for row in rows)}
     for audience_id in orphaned:
         storage.records.write(
             "audience_state", [{"game_id": game_id, "audience_id": audience_id}], deleted=True
@@ -394,24 +442,28 @@ def refresh_step(storage, game_id, now=None, *, force=False):
             )
     if protected_due:
         paid_days = int(values.get("protect_new_paid_days") or 0)
-        automatically_protected = [
+        buyers = [
             player
             for player, data in players.items()
-            if (values.get("protect_payers") and data["purchases"] > 0)
-            or (
-                paid_days
-                and data["organic"] is False
-                and now_us - data["first_us"] < paid_days * DAY_US
-            )
+            if values.get("protect_payers") and data["purchases"] > 0
         ]
-        protected.update(automatically_protected)
+        new_paid = [
+            player
+            for player, data in players.items()
+            if paid_days
+            and data["organic"] is False
+            and now_us - data["first_us"] < paid_days * DAY_US
+        ]
+        protected.update(buyers, new_paid)
+        # Buyers first: until the second write, PROTECTED still holds its last generation.
+        _replace_members(storage, game_id, BUYERS, version, at, buyers, len(buyers))
         _replace_members(
             storage,
             game_id,
             PROTECTED,
             version,
             at,
-            automatically_protected,
+            new_paid,
             len(protected),
         )
     return True
@@ -436,7 +488,7 @@ def memberships(storage, game_id, snapshot, player):
     ]
     version = protection_version(snapshot["settings"])
     if snapshot.get("experiments") and version:
-        versions.append((PROTECTED, version))
+        versions.extend([(PROTECTED, version), (BUYERS, version)])
     if not versions:
         return set()
     return audience_reads.memberships(storage, game_id, player, versions)

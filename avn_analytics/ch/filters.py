@@ -319,16 +319,27 @@ def _special(b, value):
 # --- dictionary mappings ----------------------------------------------------------------------
 
 
-def canonical_match_sql(b, rule, version="events.app_version"):
+def lookup(b, key):
+    """stories._lookup: the parameter by exact name, else the first one whose name matches it
+    case-insensitively; NULL when none does."""
+    lowered = b.text(key.lower())
+    return (
+        f"if({has(b, key)}, {param(b, key)},"
+        f" arrayFirstOrNull(kv -> lowerUTF8(kv.1) = {lowered},"
+        f" arrayZip(mapKeys(events.params), mapValues(events.params))).2)"
+    )
+
+
+def canonical_match_sql(b, rule, version="events.app_version", found=lookup):
     """stories._canonical_match: does an event match one canonical mapping rule (the event name
     is the caller's)? The parameter is found by name, case-insensitively when the exact name is
-    absent, as stories._lookup does."""
+    absent, as stories._lookup does; `found(b, key)` gives its SQL."""
     tests = []
     if rule.get("app_version"):
         tests.append(f"{version} = {b.text(rule['app_version'])}")
     key = rule.get("param") or ""
     if key:
-        value = lookup(b, key)
+        value = found(b, key)
         present = f"isNotNull({value})"
         op = rule.get("op") or "eq"
         wanted = str(rule.get("value", ""))
@@ -356,17 +367,6 @@ def canonical_match_sql(b, rule, version="events.app_version"):
                 )
             tests.append(f"{present} AND {compare}")
     return "(" + " AND ".join(tests) + ")" if tests else "1"
-
-
-def lookup(b, key):
-    """stories._lookup: the parameter by exact name, else the first one whose name matches it
-    case-insensitively; NULL when none does."""
-    lowered = b.text(key.lower())
-    return (
-        f"if({has(b, key)}, {param(b, key)},"
-        f" arrayFirstOrNull(kv -> lowerUTF8(kv.1) = {lowered},"
-        f" arrayZip(mapKeys(events.params), mapValues(events.params))).2)"
-    )
 
 
 def active_rules(definition):

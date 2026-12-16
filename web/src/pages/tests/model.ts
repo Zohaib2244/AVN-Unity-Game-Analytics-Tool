@@ -1,7 +1,8 @@
 // The guided "New test" draft: kept as typed text, checked one step at a time, turned into the body the
 // server takes (ExperimentIn), and read back from a saved draft for editing.
+import { number } from '@/lib/format';
 import { boundsError, parseValue, valueInput } from '../experiments/model';
-import type { ExperimentDefinition, Guardrail, MetricName, Variable } from '../experiments/types';
+import type { ExperimentDefinition, Guardrail, MetricName, QueueTimes, Variable } from '../experiments/types';
 
 export const STEPS = ['What to change', 'Values to compare', 'Who sees it', 'What counts as winning'] as const;
 export const VARIANT_IDS = ['A', 'B', 'C', 'D', 'E'];
@@ -11,13 +12,13 @@ export type VariantDraft = { id: string; name: string; texts: Record<string, str
 export type GuardDraft = { metric: MetricName; drop: string };
 export type TestDraft = {
   name: string; hypothesis: string; keys: string[]; variants: VariantDraft[];
-  audience: string; share: string; enrol: 'new' | 'all'; layer: string; kind: 'ab' | 'bandit'; removeProtected: boolean;
+  audience: string; share: string; enrol: 'new' | 'all'; kind: 'ab' | 'bandit'; removeProtected: boolean; includeBuyers: boolean;
   goal: MetricName; guards: GuardDraft[]; minDays: string; maxDays: string; useLearnings: boolean; change: string; lossThreshold?: number;
 };
 
 export const blankDraft = (): TestDraft => ({
   name: '', hypothesis: '', keys: [], variants: [{ id: 'A', name: 'Current values', texts: {} }, { id: 'B', name: 'New value', texts: {} }],
-  audience: '', share: '100', enrol: 'new', layer: 'main', kind: 'ab', removeProtected: true,
+  audience: '', share: '100', enrol: 'new', kind: 'ab', removeProtected: true, includeBuyers: false,
   goal: 'retention_d1', guards: [{ metric: 'bad_exit_rate', drop: '10' }], minDays: '7', maxDays: '42', useLearnings: false, change: '10',
 });
 
@@ -30,7 +31,7 @@ export function draftFromTest(test: ExperimentDefinition, variables: Variable[])
   return {
     name: test.name, hypothesis: test.hypothesis, keys,
     variants: test.variants.map((variant, index) => ({ id: variant.id, name: variant.name, split: uneven ? String(Math.round((weights[index]! / total) * 1000) / 10) : undefined, texts: Object.fromEntries(Object.entries(variant.values).map(([key, value]) => [key, valueInput(types[key] ?? 'string', value)])) })),
-    audience: test.audience_id ?? '', share: String(test.share_percent), enrol: test.enrol, layer: test.layer, kind: test.kind, removeProtected: test.remove_when_protected,
+    audience: test.audience_id ?? '', share: String(test.share_percent), enrol: test.enrol, kind: test.kind, removeProtected: test.remove_when_protected, includeBuyers: test.include_buyers ?? false,
     goal: test.goal, guards: test.guardrails.map((guard) => ({ metric: guard.metric, drop: String(Math.round(guard.max_drop * 1000) / 10) })),
     minDays: String(test.min_days), maxDays: String(test.max_days), useLearnings: test.use_learnings, change: '10', lossThreshold: test.loss_threshold,
   };
@@ -70,7 +71,6 @@ export function stepError(draft: TestDraft, step: number, variables: Variable[])
       if (parts.some((part) => !(part > 0))) return 'Give every variant a share above 0%, or leave all of them empty.';
       if (Math.abs(parts.reduce((sum, part) => sum + part, 0) - 100) > 0.5) return 'The split between variants adds up to 100%.';
     }
-    if (!/^[a-z][a-z0-9_]{0,31}$/.test(draft.layer)) return 'The layer is lowercase letters, digits and _.';
     return '';
   }
   if (step === 3) {
@@ -95,7 +95,7 @@ export function testBody(draft: TestDraft, variables: Variable[]): ExperimentDef
   const types = Object.fromEntries(variables.map((item) => [item.key, item.type]));
   const guardrails: Guardrail[] = draft.guards.map((guard) => ({ metric: guard.metric, max_drop: Number(guard.drop) / 100 }));
   return {
-    name: draft.name.trim(), hypothesis: draft.hypothesis, audience_id: draft.audience || null, share_percent: Number(draft.share), layer: draft.layer,
+    name: draft.name.trim(), hypothesis: draft.hypothesis, audience_id: draft.audience || null, share_percent: Number(draft.share),
     variants: draft.variants.map((variant, index) => ({
       id: variant.id, name: variant.name.trim() || variant.id,
       weight: customSplit(draft) ? Number(variant.split) : undefined,
@@ -105,7 +105,7 @@ export function testBody(draft: TestDraft, variables: Variable[]): ExperimentDef
       })),
     })),
     goal: draft.goal, guardrails, enrol: draft.enrol, kind: draft.kind, min_days: Number(draft.minDays), max_days: Number(draft.maxDays),
-    remove_when_protected: draft.removeProtected, use_learnings: draft.useLearnings, loss_threshold: draft.lossThreshold,
+    remove_when_protected: draft.removeProtected, include_buyers: draft.includeBuyers, use_learnings: draft.useLearnings, loss_threshold: draft.lossThreshold,
   };
 }
 
@@ -113,3 +113,14 @@ export function addVariant(draft: TestDraft): TestDraft {
   const id = VARIANT_IDS.find((item) => !draft.variants.some((variant) => variant.id === item));
   return id ? { ...draft, variants: [...draft.variants, { id, name: '', texts: {} }] } : draft;
 }
+
+/** "In about 12 days"; "Within 72 days" when something before it can only be bounded. */
+export function startsWords(times: QueueTimes | undefined): string {
+  if (times?.after) return `After you decide “${times.after}”`;
+  if (!times?.starts_in) return '—';
+  const { days, most } = times.starts_in;
+  if (days < 1) return 'Soon';
+  return `${most ? 'Within' : 'In about'} ${number(days)} day${days === 1 ? '' : 's'}`;
+}
+
+export const takesWords = (times: QueueTimes | undefined): string => (times ? `${times.most ? 'Up to' : 'About'} ${number(times.days)} day${times.days === 1 ? '' : 's'}` : '—');

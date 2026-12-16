@@ -142,6 +142,8 @@ def test_only_a_published_version_reaches_the_game(apps):
 def test_delivery_stats_count_per_variable_and_unique_players(apps):
     admin, ingest = apps
     game, base = setup(admin)
+    # The holdout is picked by a random salt: without this, one run in five puts a player in it.
+    admin.put(f"{base}/settings", headers=AUTH, json={"holdout_percent": 0})
     variable(admin, base, "speed", "int", 3)
     publish(admin, base)
     for player, app_version in (
@@ -196,7 +198,7 @@ def test_delivery_stats_count_per_variable_and_unique_players(apps):
     assert (variable_stat["key"], variable_stat["type"]) == ("speed", "int")
     assert (variable_stat["fetches"], variable_stat["players"]) == (4, 4)
     assert variable_stat["value_mix"] == {"default": 3, f"override:{override['id']}": 1}
-    assert variable_stat["last_published_change"]["version"] == 2
+    assert variable_stat["last_published_change"]["version"] == 3  # 1 is the settings change
     assert {row["name"] for row in result["by_app_version"]} == {"1.4", "1.5"}
     assert result["trend"][-1]["failure_reasons"] == {"timeout": 1}
 
@@ -349,6 +351,27 @@ def test_a_requested_variable_goes_live_when_a_build_reads_it(apps):
     assert admin.get(base, headers=AUTH).json()["requests"][0]["status"] == "live"
 
 
+def test_a_build_never_creates_or_changes_a_variable(apps):
+    admin, ingest = apps
+    game, base = setup(admin)
+    variable(admin, base, "speed", "float", 1.0)
+    publish(admin, base)
+    reported = {
+        "hash": "x",
+        "keys": [
+            {"key": "speed", "type": "float", "default": 99, "live": True},
+            {"key": "from_the_game", "type": "int", "default": 5},
+        ],
+    }
+    assert values(ingest, game, manifest=reported) == {"speed": 1.0}
+    overview = admin.get(base, headers=AUTH).json()
+    assert [(row["key"], row["default"], row["live"]) for row in overview["variables"]] == [
+        ("speed", 1.0, False)
+    ]
+    assert overview["unpublished"] == [] and overview["requests"] == []
+    assert overview["builds"][0]["keys"] == ["from_the_game", "speed"]
+
+
 def test_health_counts_the_sdks_reports_only(apps):
     admin, ingest = apps
     game, base = setup(admin)
@@ -433,3 +456,39 @@ def test_compose_hands_the_switch_to_both_apps():
     ingest, admin = compose.split("\n  ingest:\n")[1].split("\n  admin:\n")
     assert "AVN_REMOTE_CONFIG: ${AVN_REMOTE_CONFIG:-false}" in ingest
     assert "AVN_REMOTE_CONFIG: ${AVN_REMOTE_CONFIG:-false}" in admin
+
+
+def test_a_second_test_starts_by_splitting_the_players_it_was_shown(apps):
+    admin, ingest = apps
+    game, base = setup(admin)
+    variable(admin, base, "gap", "int", 45, live=True)
+    publish(admin, base)
+    fetch(ingest, game, manifest=manifest(("gap", "int")))
+    tests = f"/v1/games/{game['id']}/experiments"
+
+    def draft(name):
+        body = {
+            "name": name,
+            "hypothesis": "Find out",
+            "goal": "retention_d1",
+            "variants": [
+                {"id": "A", "name": "Now"},
+                {"id": "B", "name": "New", "values": {"gap": 60}},
+            ],
+        }
+        made = admin.post(tests, headers=AUTH, json=body)
+        assert made.status_code == 201, made.text
+        return made.json()["id"]
+
+    first, second = draft("Ad delay"), draft("Level order")
+    assert admin.get(f"{tests}/{first}/room", headers=AUTH).json()["fits"] is True
+    assert admin.post(f"{tests}/{first}/start", headers=AUTH, json={}).status_code == 200
+    room = admin.get(f"{tests}/{second}/room", headers=AUTH).json()
+    split = {test["id"]: test["split_percent"] for test in room["tests"]}
+    assert room["fits"] is False and split == {first: 50, second: 50}
+    refused = admin.post(f"{tests}/{second}/start", headers=AUTH, json={})
+    assert refused.status_code == 409 and "one test at a time" in refused.json()["detail"]
+    begun = admin.post(f"{tests}/{second}/start", headers=AUTH, json={"split": split})
+    assert begun.status_code == 200, begun.text
+    listed = admin.get(tests, headers=AUTH).json()["experiments"]
+    assert {test["status"]: test["share_percent"] for test in listed} == {"running": 50}
