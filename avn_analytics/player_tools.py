@@ -119,6 +119,7 @@ def profile_answer(
         **{key: snapshot.get(param) for key, param in DEVICE_FIELDS.items()},
         "model": session.get("device_model"),
         "os_version": session.get("os_version"),
+        "language": session.get("language"),
         "snapshot_at": snapshot_row["client_ts"] if snapshot_row else None,
     }
     if not snapshot_row and not session:

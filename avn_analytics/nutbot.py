@@ -149,7 +149,7 @@ TOOLS = [
     ),
     _tool(
         "get_overview",
-        "Totals for the range: events, players, sessions, new players, an `active` block (DAU on the last day, average and peak DAU, WAU, MAU, stickiness), a per-day series (players per day is the DAU), and breakdowns by version, country, platform and environment.",
+        "Totals for the range: events, players, sessions, new players, an `active` block (DAU on the last day, average and peak DAU, WAU, MAU, stickiness), a per-day series (players per day is the DAU), breakdowns by version, country, platform and environment, and players by device language (`languages`; unknown = a build whose SDK doesn't send it yet).",
         RANGE_PROPS,
     ),
     _tool(

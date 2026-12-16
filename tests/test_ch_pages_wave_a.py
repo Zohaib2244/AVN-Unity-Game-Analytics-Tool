@@ -182,6 +182,7 @@ def _settled(answer):
     breakdown or in the busiest events ordered by value (last first), and an envelope value an
     old row stored as a number (`"app_version": 7`) shown as its text."""
     answer = json.loads(json.dumps(answer))
+    answer.pop("languages", None)  # newer than the recorded answers; tests/test_languages.py
     legacy = []
     for rows in answer["breakdowns"].values():
         for row in rows:

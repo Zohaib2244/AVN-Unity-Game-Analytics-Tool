@@ -80,6 +80,17 @@ export function countryName(code: string | null | undefined): string {
   try { return COUNTRY_NAMES?.of(String(code).toUpperCase()) || code; } catch { return code; }
 }
 export const countryText = (code: string | null | undefined): string => (code && countryName(code) !== code ? `${countryName(code)} (${code})` : code || '—');
+
+/* ─── Languages: the device's language tag ("pt-BR") as a name ─── */
+const LANGUAGE_NAMES = (() => { try { return new Intl.DisplayNames(['en'], { type: 'language' }); } catch { return null; } })();
+/** "Portuguese"; a tag nothing can name is shown as sent. */
+export function languageName(tag: string | null | undefined): string {
+  if (!tag) return '';
+  if (tag === 'unknown') return 'Unknown';
+  try { return LANGUAGE_NAMES?.of(tag) || tag; } catch { return tag; }
+}
+export const languageText = (tag: string | null | undefined): string => (tag && languageName(tag) !== tag ? `${languageName(tag)} (${tag})` : tag || '');
+
 export const dimensionText = (dimension: string, value: string): string => (dimension === 'country' ? countryText(value) : value);
 
 export const shortId = (id: string): string => (id.length > 18 ? `${id.slice(0, 8)}…${id.slice(-6)}` : id);

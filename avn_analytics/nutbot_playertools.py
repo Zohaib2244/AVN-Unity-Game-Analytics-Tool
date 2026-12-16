@@ -93,7 +93,7 @@ PLAYER_TOOLS = [
     ),
     _tool(
         "get_player_profile",
-        "Who one player is, in a single call: first and last seen, where they came from (media source, campaign, channel, creative, organic or not), their device (tier, RAM, CPU cores, model, OS), their latest saved state (highest level, coin balances, power-up stock, purchased, subscribed, ads removed), what their ads earned (full-screen plus banner, and impressions by format), how their sessions ended (previous exit reasons at launch, levels ended by the app being killed) and a summary of their play (levels, ads, sessions, coins, power-ups). Attribution, device and the saved state look at everything the player ever sent; ad money and exits count only start to end.",
+        "Who one player is, in a single call: first and last seen, where they came from (media source, campaign, channel, creative, organic or not), their device (tier, RAM, CPU cores, model, OS, language), their latest saved state (highest level, coin balances, power-up stock, purchased, subscribed, ads removed), what their ads earned (full-screen plus banner, and impressions by format), how their sessions ended (previous exit reasons at launch, levels ended by the app being killed) and a summary of their play (levels, ads, sessions, coins, power-ups). Attribution, device and the saved state look at everything the player ever sent; ad money and exits count only start to end.",
         {**PLAYER_ONLY_RANGE, "player": PLAYER},
         required=("player",),
     ),

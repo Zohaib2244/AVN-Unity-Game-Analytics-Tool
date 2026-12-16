@@ -14,10 +14,41 @@ from ...insights import (
     summary_periods,
 )
 from .. import sessions
-from ..filters import IDENTIFIED, Binder, Scope, local_day
+from ..filters import IDENTIFIED, Binder, Scope, local_day, param
 from . import exact, rows
 
 BREAKDOWN_ROWS = 15
+
+
+def languages(clickhouse, game_id, start, end, filters):
+    """Players by the language their device was set to at their newest session start in the range.
+
+    The SDK sends a language tag ("pt-BR", "zh-Hans-CN"). Regions are dropped (Country shows
+    them), except that Chinese keeps its script, since the two are translated separately. Players
+    whose build doesn't send the tag are "unknown"."""
+    b = Binder()
+    scope = Scope(b, game_id, start, end, filters)
+    tag = param(b, "language")
+    found = rows(
+        clickhouse,
+        f"""SELECT multiIf(NOT match(language, '^[a-z]{{2,3}}$') OR language = 'und', 'unknown',
+                           language != 'zh', language,
+                           has(parts, 'hant') OR (NOT has(parts, 'hans')
+                               AND hasAny(parts, ['tw', 'hk', 'mo'])), 'zh-Hant', 'zh-Hans')
+                       AS value,
+                   count() AS players
+            FROM (SELECT splitByChar('-', replaceAll(lower(trimBoth(
+                             argMax({tag}, (events.client_time, events.event_id)))), '_', '-'))
+                             AS parts,
+                         parts[1] AS language
+                  FROM {scope.from_sql}
+                  WHERE {scope.where} AND {IDENTIFIED} AND events.name = 'session_start'
+                  GROUP BY events.player)
+            GROUP BY value ORDER BY players DESC, value""",
+        b.values,
+    )
+    known = [row for row in found if row["value"] != "unknown"]
+    return known[:BREAKDOWN_ROWS] + [row for row in found if row["value"] == "unknown"]
 
 
 def summary(clickhouse, storage, game_id, start, end, filters, timezone_offset_minutes=0):
@@ -143,6 +174,7 @@ def summary(clickhouse, storage, game_id, start, end, filters, timezone_offset_m
         raw_events=counts["raw_events"],
         days=days,
         breakdowns=breakdowns,
+        languages=languages(clickhouse, game_id, start, end, filters),
         top_events=top_events,
         active=active_numbers(daily, counts["wau"], counts["mau"], end, offset),
         playtime=sessions.playtime(clickhouse, game_id, start, end, filters),

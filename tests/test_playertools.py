@@ -147,7 +147,15 @@ def events_of_the_game():
             SITE_ID="s1",
         ),
         at("a", 8, 0, "session_start", day=3, device_model="Pixel 7", os_version="Android 13"),
-        at("a", 8, 0, "session_start", device_model="Pixel 8", os_version="Android 14"),
+        at(
+            "a",
+            8,
+            0,
+            "session_start",
+            device_model="Pixel 8",
+            os_version="Android 14",
+            language="pt-BR",
+        ),
         at("a", 8, 1, "DEVICE_ANALYSIS", day=3, STATE="Snapshot", TIER="Low", RAM_MB=2000),
         at(
             "a",
@@ -400,6 +408,7 @@ def test_the_player_profile_answers_who_they_are(game):
         "quality_level": 2,
         "model": "Pixel 8",
         "os_version": "Android 14",
+        "language": "pt-BR",
         "snapshot_at": "2026-10-04T08:01:00.000000+00:00",
     }
     saved = data["latest_snapshot"]
