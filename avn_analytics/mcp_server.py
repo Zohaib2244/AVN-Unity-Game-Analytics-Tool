@@ -6,7 +6,9 @@ named here cannot be called, whatever its name, so a new NutBot tool that change
 until someone adds it on purpose (tests/test_mcp.py checks that a read key can't write).
 
 A key the admin lets write also gets mcp_write.py's memory tools and NutBot's test tools that
-save drafts and proposals. None of them changes what players get: a person approves that.
+save drafts and proposals. Two more permissions, set per key, open mcp_manage.py: running the A/B
+test pipeline (start, stop, queue, ship winners) and editing Remote Config (variables, overrides,
+publish, roll back). Without them a key never changes what players get.
 
 A key sees only the games its scope allows; NutBot's tools run with no rights to write, and their
 own date and filter defaults are replaced by "the last 30 days, test data hidden".
@@ -20,7 +22,7 @@ from collections import defaultdict, deque
 
 from fastapi import HTTPException
 
-from . import mcp_protocol, mcp_write, usage
+from . import mcp_manage, mcp_protocol, mcp_write, usage
 from .nutbot import TOOLS, Run
 from .nutbot_base import ToolError
 from .nutbot_experiments import EXPERIMENT_READ_ONLY, EXPERIMENT_WRITES
@@ -75,20 +77,43 @@ INSTRUCTIONS = (
 )
 
 # Said instead of the read-only instructions to a key that may write.
-MANAGER_INSTRUCTIONS = (
+_MANAGER_HEAD = (
     "You help manage mobile games. Call list_games first, then pass game_id to every other tool. "
     "Before advising, read get_analysis_guide (topics remote-config and experiments), "
     "get_history (builds, config changes, findings, decisions) and "
     "get_next_build, so you don't repeat what was already tried. Judge results from the "
     "analytics tools and say how many players they rest on. Record what you learn or what is "
     "decided with record_finding. Put changes that need a build in add_to_next_build, and mark "
-    "them done with the version once they ship. For A/B tests: plan_experiment, then "
+    "them done with the version once they ship. "
+)
+_DRAFTS_ONLY = (
+    "For A/B tests: plan_experiment, then "
     "draft_experiment, then propose_change so a person can start it; read results with "
     "get_experiment_results. add_variable puts a new config variable in the draft; a person "
     "publishes it. A published value changes only through propose_change (kind config). "
-    "You never change what players get: tell the person what is waiting in Tests → AI. If a tool "
-    "says access is off, ask them to set it to Propose there. Dates are YYYY-MM-DD in UTC; editor "
-    "and development builds are left out unless include_test_data is true."
+)
+_NEVER_CHANGES_PLAYERS = (
+    "You never change what players get: tell the person what is waiting in Tests → AI. "
+)
+_DATES = (
+    "Dates are YYYY-MM-DD in UTC; editor and development builds are left out unless "
+    "include_test_data is true."
+)
+MANAGER_INSTRUCTIONS = _MANAGER_HEAD + _DRAFTS_ONLY + _NEVER_CHANGES_PLAYERS + _DATES
+
+# Said to a key that may run tests and/or edit config, instead of the drafts-only paragraph.
+OPERATOR_INSTRUCTIONS = (
+    "This key can run the game's A/B tests and Remote Config yourself, so the person does not "
+    "have to open the website. Changes you make reach real players: read get_analysis_guide "
+    "(topics remote-config and experiments) first, check get_config, list_experiments and "
+    "get_queue_plan before acting, and give a `why` with the evidence for every change; it is "
+    "kept in the audit log under this key's name. Flow: plan_experiment, draft_experiment, "
+    "get_experiment_room, then start_experiment (or queue_experiment to wait for a free slot); "
+    "read get_experiment_results and judge it before stopping a test or shipping a winner with "
+    "ship_experiment. Config changes are a draft until publish_config; pass expected_version "
+    "and use rollback_config if a published change hurts players. A player is in one test at a "
+    "time, and players who buy stay out of tests unless the test adds them. If a tool says this "
+    "key may not use it, tell the person which permission to add under Agent access."
 )
 
 LIST_GAMES = {
@@ -161,21 +186,32 @@ class McpServer:
         self.tools = [list_games, *(external_tool(by_name[name]) for name in READ_ONLY_TOOLS)]
         drafting = [by_name[name] for name in sorted(EXPERIMENT_WRITES)]
         self.write_tools = [write_tool(tool) for tool in (*mcp_write.WRITE_TOOLS, *drafting)]
+        self.manage_tools = {
+            tool["name"]: write_tool(tool)
+            for tool in (*mcp_manage.TEST_TOOLS, *mcp_manage.CONFIG_TOOLS)
+        }
 
     def _names(self, key):
         extra = WRITE_NAMES if key.get("can_write") else ()
-        return (*LOCAL_TOOLS, *READ_ONLY_TOOLS, *extra)
+        return (*LOCAL_TOOLS, *READ_ONLY_TOOLS, *extra, *mcp_manage.names_for(key))
 
     # ---- one JSON-RPC message from someone holding a key
 
     def handle(self, key, payload):
         writes = bool(key.get("can_write"))
+        managed = mcp_manage.names_for(key)
+        tools = [*self.tools, *self.write_tools] if writes else list(self.tools)
+        tools += [self.manage_tools[name] for name in managed]
+        if managed:
+            instructions = _MANAGER_HEAD + OPERATOR_INSTRUCTIONS + " " + _DATES
+        else:
+            instructions = MANAGER_INSTRUCTIONS if writes else INSTRUCTIONS
         return mcp_protocol.handle(
             payload,
-            tools=[*self.tools, *self.write_tools] if writes else self.tools,
+            tools=tools,
             call=lambda name, arguments: self._call(key, name, arguments),
             name="avn-analytics",
-            instructions=MANAGER_INSTRUCTIONS if writes else INSTRUCTIONS,
+            instructions=instructions,
         )
 
     def _within_rate(self, key_id):
@@ -232,6 +268,8 @@ class McpServer:
         usage.note(game_id=game_id)
         if name in mcp_write.WRITE_NAMES:
             return self._write(key, game_id, name, arguments)
+        if name in mcp_manage.MANAGE_NAMES:
+            return self._manage(key, game_id, name, arguments)
         run = Run(
             token="mcp",
             principal=self.keys.principal(key, games),
@@ -256,6 +294,18 @@ class McpServer:
         if self.invalidate_reads:
             self.invalidate_reads(game_id)
         return json.dumps(result, ensure_ascii=False, default=str), False
+
+    def _manage(self, key, game_id, name, arguments):
+        actor = self.keys.principal(key).email
+        try:
+            result = mcp_manage.run(self.nutbot.storage, game_id, name, arguments, actor, key)
+        except ToolError as error:
+            return str(error), True
+        except HTTPException as error:
+            return str(error.detail), True
+        if self.invalidate_reads:
+            self.invalidate_reads(game_id)
+        return mcp_manage.answer(result), False
 
     def _list_games(self, games):
         names = self.accounts.workspace_names()

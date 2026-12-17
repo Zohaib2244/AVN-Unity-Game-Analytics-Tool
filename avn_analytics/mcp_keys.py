@@ -2,8 +2,11 @@
 
 An admin makes a key, names it and picks what it may read: whole workspaces (including games
 added to them later) and/or single games. A key only reads unless the admin lets it write
-(mcp_write.py: findings, the next-build list and config drafts), which a key used in a link
-can't, because addresses end up in logs. The key text is kept
+(mcp_write.py: findings, the next-build list and config drafts), run the A/B test pipeline
+(`can_run_tests`: edit and delete tests, start, pause, stop, queue, ship winners) or edit Remote
+Config (`can_edit_config`: variables, overrides, settings, publish, roll back; mcp_manage.py).
+Each permission is the admin's choice per key; the two bigger ones include saving drafts. A key
+used in a link can't do any of them, because addresses end up in logs. The key text is kept
 as is, so the admin can show it again and hand it to someone; whoever holds it can read what
 it allows, so switch it off or regenerate it when it leaks. A key is sent in the
 `Authorization: Bearer` header; a key that has `url_access` on may also be put in the URL path,
@@ -22,6 +25,9 @@ from .ch.records import registry_lock
 from .models import timestamp
 
 PREFIX = "avn_mcp_"
+# What a key may do besides reading. The last two include the first: running tests and editing
+# config both save drafts on the way.
+PERMISSIONS = ("can_write", "can_run_tests", "can_edit_config")
 MAX_SCOPE_ITEMS = 200
 
 
@@ -72,7 +78,8 @@ class McpKeys:
         item["game_ids"] = json.loads(item["game_ids"])
         item["url_access"] = bool(item["url_access"])
         item["enabled"] = bool(item["enabled"])
-        item["can_write"] = bool(item.get("can_write"))
+        for name in PERMISSIONS:
+            item[name] = bool(item.get(name))
         return item
 
     def _use_totals(self, key_id=None):
@@ -163,13 +170,33 @@ class McpKeys:
         return name
 
     @staticmethod
-    def _checked_access(url_access, can_write):
-        if url_access and can_write:
+    def _checked_access(url_access, permissions):
+        if url_access and any(permissions.values()):
             raise HTTPException(400, "A key that works as a link can't write. Use a second key.")
 
-    def create(self, actor, name, workspace_ids, game_ids, url_access=False, can_write=False):
+    @staticmethod
+    def _permissions(can_write, can_run_tests, can_edit_config):
+        run, edit = bool(can_run_tests), bool(can_edit_config)
+        return {
+            "can_write": bool(can_write) or run or edit,
+            "can_run_tests": run,
+            "can_edit_config": edit,
+        }
+
+    def create(
+        self,
+        actor,
+        name,
+        workspace_ids,
+        game_ids,
+        url_access=False,
+        can_write=False,
+        can_run_tests=False,
+        can_edit_config=False,
+    ):
         name = self._name(name)
-        self._checked_access(url_access, can_write)
+        permissions = self._permissions(can_write, can_run_tests, can_edit_config)
+        self._checked_access(url_access, permissions)
         records = self.storage.records
         with registry_lock:
             workspace_ids, game_ids = self._checked_scope(workspace_ids, game_ids)
@@ -184,7 +211,7 @@ class McpKeys:
                         "workspace_ids": workspace_ids,
                         "game_ids": game_ids,
                         "url_access": bool(url_access),
-                        "can_write": bool(can_write),
+                        **permissions,
                         "created_by": getattr(actor, "email", str(actor)),
                         "created_at": timestamp(),
                     }
@@ -204,8 +231,10 @@ class McpKeys:
             )
             enabled = bool(changes.get("enabled", key["enabled"]))
             url_access = bool(changes.get("url_access", key["url_access"]))
-            can_write = bool(changes.get("can_write", key.get("can_write")))
-            self._checked_access(url_access, can_write)
+            permissions = self._permissions(
+                *(changes.get(name, key.get(name)) for name in PERMISSIONS)
+            )
+            self._checked_access(url_access, permissions)
             row = records.one("mcp_keys", id=key_id)
             records.write(
                 "mcp_keys",
@@ -217,7 +246,7 @@ class McpKeys:
                         "game_ids": game_ids,
                         "enabled": enabled,
                         "url_access": url_access,
-                        "can_write": can_write,
+                        **permissions,
                     }
                 ],
             )

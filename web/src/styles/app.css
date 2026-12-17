@@ -828,6 +828,7 @@ tr:hover .heat-n.on-hover, tr:focus-within .heat-n.on-hover { opacity: 1; }
 @media (max-width: 620px) { .danger-row { flex-direction: column; align-items: flex-start; } }
 .agent-dialog input[type="checkbox"] { width: 20px; height: 20px; flex-shrink: 0; }
 .agent-dialog .check-row { margin-bottom: 12px; }
+.agent-dialog .scope-group + .check-row { margin-top: 14px; align-items: flex-start; }
 .scope-group .check-list .check-row { padding: 4px; margin-bottom: 0; }
 .agent-dialog .modal-actions { position: sticky; bottom: -1px; margin-top: 12px; padding: 12px 0 2px; background: var(--bg-card, var(--panel)); }
 @media (max-width: 620px) {

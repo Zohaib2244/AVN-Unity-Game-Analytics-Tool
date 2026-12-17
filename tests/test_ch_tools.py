@@ -292,7 +292,7 @@ def test_tools_use_clickhouse(ch_games, monkeypatch):
     bot.accounts = type("Accounts", (), {"games_in": lambda self, *_: []})()
     # The experiment tests cover the feature and AI mode gates. Exercise the reads here
     # without enabling the feature on the shared golden game.
-    monkeypatch.setattr(bot, "_ai_mode", lambda _game_id: "advise")
+    monkeypatch.setattr(bot, "_ai_mode", lambda _game_id, **_: "advise")
     steps = [{"event": "session_start"}, {"event": "session_end"}]
     asked = {
         "get_context": {},
@@ -371,6 +371,9 @@ def test_tools_use_clickhouse(ch_games, monkeypatch):
             "list_audiences": {},
             "preview_audience": {"rules": {}},
             "list_experiments": {},
+            "get_queue_plan": {},
+            "list_config_versions": {},
+            "get_config_audit": {},
             "plan_experiment": {"goal": "retention_d1"},
             "list_goals": {},
             "get_learnings": {},

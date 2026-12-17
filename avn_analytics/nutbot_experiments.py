@@ -11,6 +11,7 @@ from . import (
     agent_story,
     audiences,
     experiment_ai,
+    experiment_queue,
     experiments,
     features,
     remote_config,
@@ -109,6 +110,25 @@ EXPERIMENT_TOOLS = [
         "the queue: drafts that start one by one, in order, as running tests finish (reason says "
         "what holds one back).",
         {},
+    ),
+    _tool(
+        "get_queue_plan",
+        "The test queue in order with when each queued test should start and how many days it "
+        "needs, how many tests run at once, and whether the queue is on.",
+        {},
+    ),
+    _tool(
+        "list_config_versions",
+        "Published config versions, newest first: number, when, who and the note. Use it to "
+        "pick a version to roll back to, or to see what changed lately.",
+        {},
+    ),
+    _tool(
+        "get_config_audit",
+        "The game's change log for config and tests: who (a person, or an agent key) did what, "
+        "when, the before and after, and the reason. Narrow with target (a variable key, a test "
+        "id).",
+        {"target": {"type": "string"}},
     ),
     _tool(
         "get_experiment_results",
@@ -321,6 +341,9 @@ EXPERIMENT_LABELS = {
     "preview_audience": "Sizing an audience",
     "list_experiments": "Reading the tests",
     "get_experiment_results": "Reading a test's results",
+    "get_queue_plan": "Reading the test queue",
+    "list_config_versions": "Reading the published versions",
+    "get_config_audit": "Reading the change log",
     "plan_experiment": "Planning a test",
     "list_goals": "Reading the goals",
     "get_learnings": "Reading what was learned",
@@ -361,9 +384,13 @@ def _model(model, data):
 class ExperimentTools:
     """Handlers of EXPERIMENT_TOOLS; NutBot supplies storage and accounts."""
 
-    def _ai_mode(self, game_id, *, write=False):
+    def _ai_mode(self, game_id, *, write=False, run=None):
         if not features.enabled(self.storage, game_id, fresh=True):
             raise ToolError("Remote Config is turned off for this game.")
+        if getattr(getattr(run, "principal", None), "source", "") == "mcp":
+            # An outside agent's key is its own permission (set per key under Agent access), so
+            # the game's NutBot/planner setting doesn't apply to it.
+            return "propose"
         mode = remote_config.settings(self.storage, game_id)["ai_mode"]
         if mode == "off":
             raise ToolError(
@@ -384,19 +411,19 @@ class ExperimentTools:
         return lambda game_id: self.accounts.can_see_game(principal, str(game_id))
 
     def tool_get_config(self, run, game_id, args):
-        self._ai_mode(game_id)
+        self._ai_mode(game_id, run=run)
         return remote_config.overview(self.storage, game_id)
 
     def tool_get_config_health(self, run, game_id, args):
-        self._ai_mode(game_id)
+        self._ai_mode(game_id, run=run)
         return remote_config.health(self.storage, game_id, int(args.get("days") or 7))
 
     def tool_get_config_stats(self, run, game_id, args):
-        self._ai_mode(game_id)
+        self._ai_mode(game_id, run=run)
         return remote_config_stats.read(self.storage, game_id, int(args.get("days") or 7))
 
     def tool_list_audiences(self, run, game_id, args):
-        self._ai_mode(game_id)
+        self._ai_mode(game_id, run=run)
         protected = audiences.protected_summary(self.storage, game_id)
         return {
             "audiences": audiences.list_audiences(self.storage, game_id),
@@ -404,7 +431,7 @@ class ExperimentTools:
         }
 
     def tool_preview_audience(self, run, game_id, args):
-        self._ai_mode(game_id)
+        self._ai_mode(game_id, run=run)
         from .experiment_models import AudienceRules
 
         return audiences.preview(
@@ -412,24 +439,36 @@ class ExperimentTools:
         )
 
     def tool_list_experiments(self, run, game_id, args):
-        self._ai_mode(game_id)
+        self._ai_mode(game_id, run=run)
         return experiments.list_experiments(self.storage, game_id)
 
+    def tool_get_queue_plan(self, run, game_id, args):
+        self._ai_mode(game_id, run=run)
+        return experiment_queue.plan(self.storage, game_id)
+
+    def tool_list_config_versions(self, run, game_id, args):
+        self._ai_mode(game_id, run=run)
+        return remote_config.versions(self.storage, game_id)
+
+    def tool_get_config_audit(self, run, game_id, args):
+        self._ai_mode(game_id, run=run)
+        return remote_config.audit_log(self.storage, game_id, target=args.get("target") or None)
+
     def tool_get_experiment_results(self, run, game_id, args):
-        self._ai_mode(game_id)
+        self._ai_mode(game_id, run=run)
         return experiments.read(self.storage, game_id, str(args.get("experiment_id") or ""))
 
     def tool_plan_experiment(self, run, game_id, args):
-        self._ai_mode(game_id)
+        self._ai_mode(game_id, run=run)
         query = _model(PlanQuery, {key: value for key, value in args.items() if key != "game_id"})
         return experiments.plan(self.storage, game_id, query)
 
     def tool_list_goals(self, run, game_id, args):
-        self._ai_mode(game_id)
+        self._ai_mode(game_id, run=run)
         return experiment_ai.goals(self.storage, game_id, progress=True)
 
     def tool_get_learnings(self, run, game_id, args):
-        self._ai_mode(game_id)
+        self._ai_mode(game_id, run=run)
         return experiment_ai.learnings(
             self.storage,
             game_id,
@@ -441,7 +480,7 @@ class ExperimentTools:
         )
 
     def tool_estimate_change(self, run, game_id, args):
-        self._ai_mode(game_id)
+        self._ai_mode(game_id, run=run)
         return experiment_ai.estimate(
             self.storage,
             game_id,
@@ -453,19 +492,19 @@ class ExperimentTools:
         )
 
     def tool_get_inbox(self, run, game_id, args):
-        self._ai_mode(game_id)
+        self._ai_mode(game_id, run=run)
         return experiment_ai.inbox(
             self.storage, game_id, include_decided=bool(args.get("include_decided"))
         )
 
     def tool_get_story(self, run, game_id, args):
-        self._ai_mode(game_id)
+        self._ai_mode(game_id, run=run)
         return agent_story.story(
             self.storage, game_id, str(args.get("kind") or ""), args.get("item")
         )
 
     def tool_add_variable(self, run, game_id, args):
-        self._ai_mode(game_id, write=True)
+        self._ai_mode(game_id, write=True, run=run)
         why = str(args.get("why") or "").strip()
         if not why:
             raise ToolError("why: say why the game needs this variable")
@@ -475,14 +514,14 @@ class ExperimentTools:
         )
 
     def tool_request_variable(self, run, game_id, args):
-        self._ai_mode(game_id)
+        self._ai_mode(game_id, run=run)
         body = _model(VariableRequestIn, {k: v for k, v in args.items() if k != "game_id"})
         return remote_config.request_variable(
             self.storage, game_id, body, run.principal.email, via="ai"
         )
 
     def tool_save_audience(self, run, game_id, args):
-        self._ai_mode(game_id, write=True)
+        self._ai_mode(game_id, write=True, run=run)
         body = _model(
             AudienceIn,
             {
@@ -496,12 +535,12 @@ class ExperimentTools:
         )
 
     def tool_draft_experiment(self, run, game_id, args):
-        self._ai_mode(game_id, write=True)
+        self._ai_mode(game_id, write=True, run=run)
         body = _model(ExperimentIn, {k: v for k, v in args.items() if k != "game_id"})
         return experiments.save(self.storage, game_id, body, run.principal.email, via="ai")
 
     def tool_propose_change(self, run, game_id, args):
-        self._ai_mode(game_id, write=True)
+        self._ai_mode(game_id, write=True, run=run)
         kind = args.get("kind")
         if kind == "profile":
             payload = dict(args.get("profile") or {})
@@ -530,7 +569,7 @@ class ExperimentTools:
         )
 
     def tool_record_learning(self, run, game_id, args):
-        self._ai_mode(game_id, write=True)
+        self._ai_mode(game_id, write=True, run=run)
         body = _model(LearningIn, {k: v for k, v in args.items() if k != "game_id"})
         return experiment_ai.add_learning(
             self.storage, game_id, body, run.principal.email, via="ai"

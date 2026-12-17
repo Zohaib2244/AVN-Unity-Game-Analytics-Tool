@@ -110,6 +110,8 @@ def _write_setting(storage, game_id, key, value):
 
 
 def audit(storage, game_id, actor, via, action, target="", before=None, after=None, reason=""):
+    if str(actor).startswith("mcp:"):  # an agent's key: shown as the AI whichever path it took
+        via = "ai"
     storage.records.write(
         "rc_audit",
         [

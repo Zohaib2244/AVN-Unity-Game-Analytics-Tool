@@ -784,6 +784,8 @@ def create_app(settings: Settings, *, admin: bool = False, access_keys=None):
             [str(item) for item in body.game_ids],
             body.url_access,
             body.can_write,
+            body.can_run_tests,
+            body.can_edit_config,
         )
         return mcp_key_view(request, key)
 

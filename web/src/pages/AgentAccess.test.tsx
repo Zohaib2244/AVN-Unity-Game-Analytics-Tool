@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Game, WorkspaceItem } from '@/lib/types';
 import { render, screen } from '@testing-library/react';
-import { StepText, connectGuides, maskSecret, scopeText } from './AgentAccess';
+import { StepText, connectGuides, maskSecret, permissionText, scopeText } from './AgentAccess';
 
 
 const workspaces = [{ id: 'w1', name: 'Work', games: 3, members: 1, nutbot_access: 'leads' }, { id: 'w2', name: 'Other', games: 1, members: 1, nutbot_access: 'leads' }] as WorkspaceItem[];
@@ -74,5 +74,21 @@ describe('StepText', () => {
     expect(screen.getByText('Authentication').tagName).toBe('STRONG');
     expect(screen.getByText('No sign-in').tagName).toBe('STRONG');
     expect(screen.getByText(/Under/).textContent).toBe('Under Authentication, choose No sign-in.');
+  });
+});
+
+describe('permissionText', () => {
+  const none = { can_write: false, can_run_tests: false, can_edit_config: false };
+  it('says plainly what a key may change', () => {
+    expect(permissionText(none)).toBe('It can only read. It can’t change anything.');
+    expect(permissionText({ ...none, can_write: true })).toContain('can’t publish or start anything');
+  });
+  it('names the tests and the config when the key may run them, and says where the changes are logged', () => {
+    const tests = permissionText({ can_write: true, can_run_tests: true, can_edit_config: false });
+    expect(tests).toContain('run the A/B tests');
+    expect(tests).not.toContain('Remote Config');
+    const both = permissionText({ can_write: true, can_run_tests: true, can_edit_config: true });
+    expect(both).toContain('run the A/B tests (start, stop, queue, ship winners) and edit Remote Config');
+    expect(both).toContain('change log under this key’s name');
   });
 });

@@ -162,7 +162,10 @@ def propose(storage, game_id, kind, title, payload, reasoning, evidence, actor, 
         _check_payload(storage, game_id, kind, payload)
         if via == "ai":
             features.require(storage, game_id)
-            if remote_config.settings(storage, game_id)["ai_mode"] != "propose":
+            # An outside agent's key carries its own permission (Agent access); the game's
+            # NutBot and planner setting is for NutBot and the planner.
+            keyed = str(actor).startswith("mcp:")
+            if not keyed and remote_config.settings(storage, game_id)["ai_mode"] != "propose":
                 raise HTTPException(403, "Set this game's AI to “propose” first")
             pending = storage.records.rows(
                 "experiment_proposals", game_id=game_id, status="pending", via="ai"

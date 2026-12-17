@@ -142,10 +142,9 @@ def test_a_writing_key_only_drafts_and_proposes(world):
     published = admin.post(f"{base}/publish", headers=AUTH, json={"note": "first"})
     assert published.status_code == 200, published.text
 
-    # The game's own AI switch still has to allow it.
-    assert "Tests → AI" in refused(admin, key, "get_config")
-    allowed = admin.put(f"{base}/settings", headers=AUTH, json={"ai_mode": "propose"})
-    assert allowed.status_code == 200, allowed.text
+    # A key's own permission is what lets it in: the game's NutBot/planner switch (Tests → AI)
+    # stays off, and the key still reads and drafts.
+    assert admin.get(base, headers=AUTH).json()["settings"]["ai_mode"] == "off"
     assert answer(admin, key, "get_config")["published_version"] == 1
 
     test = answer(
