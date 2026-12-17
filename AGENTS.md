@@ -45,7 +45,7 @@ scripts/check.sh   # web typecheck + Vitest + build, then ruff check + ruff form
 scripts/dev.sh     # admin website on 127.0.0.1:${PORT:-8201} with a throwaway ./data (serves the last web build)
 cd web && npm run dev   # live-reloading website on 127.0.0.1:5190, proxying /v1 to the server above
 cd web && npm run e2e   # Playwright screenshot self-check at three widths (needs scripts/dev.sh running)
-scripts/release.sh # (owner) run the gate, tag main vX.Y.Z, push, GitHub release page (scripts/release-page.sh)
+scripts/release.sh # (owner) run the gate, tag main vX.Y.Z, push, GitHub release page (scripts/release-page.sh); works from a branch that is ahead of main (fast-forwards main, even when another worktree holds it)
 scripts/deploy.sh  # (owner) deploy the newest tag on the server, health-checked, auto-rollback, push alert (scripts/notify.sh)
 scripts/nutbot_questions.py [--json out.json]  # can NutBot's tools answer real questions: checked against raw events of a synthetic game, spends no allowance
 docker compose exec -T admin python - < scripts/nutbot_usage.py  # (owner) read-only: which tools real answers used, totals only

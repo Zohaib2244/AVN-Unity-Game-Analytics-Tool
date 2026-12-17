@@ -255,3 +255,78 @@ def test_the_gate_drops_the_deploy_settings_before_testing():
     gate = (ROOT / "scripts" / "check.sh").read_text()
     cleared = gate.index("unset AVN_DEPLOY_SSH AVN_DEPLOY_REMOTE_ROOT AVNS_APPS_ROOT")
     assert cleared < gate.index("pytest -q")
+
+
+def _git(cwd, *args):
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.fixture
+def real_repos(tmp_path):
+    """A bare origin, a checkout that has main, and a second worktree on a feature branch."""
+    origin, main = tmp_path / "origin.git", tmp_path / "main tree"
+    _git(tmp_path, "init", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "clone", "-q", str(origin), str(main))
+    for key, value in (("user.email", "t@example.com"), ("user.name", "t")):
+        _git(main, "config", key, value)
+    (main / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts" / "release.sh", main / "scripts" / "release.sh")
+    (main / "scripts" / "check.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+    for name in ("release.sh", "check.sh"):
+        (main / "scripts" / name).chmod(0o755)
+    _git(main, "add", ".")
+    _git(main, "commit", "-qm", "first")
+    _git(main, "tag", "-a", "v0.1.0", "-m", "v0.1.0")
+    _git(main, "push", "-q", "origin", "main", "v0.1.0")
+    feature = tmp_path / "feature tree"
+    _git(main, "worktree", "add", "-q", "-b", "feat/x", str(feature))
+    (feature / "new.txt").write_text("work\n")
+    _git(feature, "add", ".")
+    _git(feature, "commit", "-qm", "work")
+    return origin, main, feature
+
+
+def _release_from(feature):
+    return subprocess.run(
+        ["bash", "scripts/release.sh", "--yes"],
+        cwd=feature,
+        capture_output=True,
+        text=True,
+        env={k: v for k, v in os.environ.items() if k != "GIT_DIR"},
+    )
+
+
+def test_release_from_a_branch_fast_forwards_main_held_by_another_worktree(real_repos):
+    origin, main, feature = real_repos
+    result = _release_from(feature)
+    assert result.returncode == 0, result.stdout + result.stderr
+    head = _git(feature, "rev-parse", "HEAD")
+    assert _git(main, "rev-parse", "main") == head
+    assert (main / "new.txt").exists()  # the checkout that has main was updated too
+    assert _git(origin, "rev-parse", "main") == head
+    assert _git(origin, "rev-parse", "v0.1.1^{commit}") == head
+
+
+def test_release_from_a_branch_that_is_behind_main_changes_nothing(real_repos):
+    origin, main, feature = real_repos
+    (main / "other.txt").write_text("x\n")
+    _git(main, "add", ".")
+    _git(main, "commit", "-qm", "main moved on")
+    _git(main, "push", "-q", "origin", "main")
+    before = _git(origin, "rev-parse", "main")
+    result = _release_from(feature)
+    assert result.returncode != 0
+    assert "not ahead of main" in result.stderr
+    assert _git(origin, "rev-parse", "main") == before
+    assert _git(origin, "tag", "-l", "v0.1.1") == ""
+
+
+def test_release_from_a_branch_refuses_a_dirty_main_checkout(real_repos):
+    origin, main, feature = real_repos
+    (main / "scratch.txt").write_text("unsaved\n")
+    result = _release_from(feature)
+    assert result.returncode != 0
+    assert "is not clean" in result.stderr
+    assert _git(origin, "tag", "-l", "v0.1.1") == ""

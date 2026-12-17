@@ -7,6 +7,9 @@
 #   scripts/release.sh v1.2.3     an explicit version
 #   scripts/release.sh --deploy  release and deploy with one confirmation
 #
+# Run it on main, or on a feature branch that is ahead of main: main is then fast-forwarded to the
+# branch (in whichever checkout has main) just before the tag, so no `git switch main` is needed.
+#
 # Release only by default. The T3 Deploy action uses scripts/deploy.sh --release.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -23,9 +26,24 @@ for a in "$@"; do
 done
 set -- ${args[@]+"${args[@]}"}
 
-[ "$(git branch --show-current)" = main ] || die "releases are cut from main (you are on $(git branch --show-current))"
+branch=$(git branch --show-current)
+main_tree=""   # the checkout that has main, when it is not this one
 [ -z "$(git status --porcelain)" ] || die "working tree is not clean; commit or stash first"
 git fetch --quiet --tags origin
+if [ "$branch" != main ]; then
+  # A feature branch can be released when main is only a fast-forward behind it. Git refuses
+  # `git switch main` while another worktree has main checked out, so main is moved forward
+  # where it lives, after the gate and the confirmation. Nothing else about main changes.
+  [ -n "$branch" ] || die "releases are cut from main or a branch that is ahead of it (HEAD is detached)"
+  git rev-parse -q --verify refs/heads/main > /dev/null || die "there is no local main branch"
+  git merge-base --is-ancestor main HEAD \
+    || die "$branch is not ahead of main; merge main into it first (releases only fast-forward main)"
+  main_tree=$(git worktree list --porcelain | awk '/^worktree /{p=substr($0,10)} $0=="branch refs/heads/main"{print p; exit}')
+  if [ -n "$main_tree" ]; then
+    [ -z "$(git -C "$main_tree" status --porcelain)" ] \
+      || die "main is checked out in $main_tree and that checkout is not clean; commit or stash there first"
+  fi
+fi
 [ -z "$(git rev-list HEAD..origin/main)" ] || die "origin/main has commits you don't have; pull first"
 
 last=$(git tag -l 'v*' --sort=-v:refname | head -1)
@@ -63,10 +81,21 @@ git log --oneline -30 "${last:+$last..}HEAD"
 echo
 if [ "$YES" != 1 ]; then
   [ -t 0 ] || die "needs a terminal to confirm"
-  question="Tag $next and push main + tag to origin?"
-  [ "$DEPLOY" = 1 ] && question="Tag $next, push main + tag, and deploy $next to the live server?"
+  moves=""; [ "$branch" != main ] && moves="fast-forward main to $branch, "
+  question="${moves^}Tag $next and push main + tag to origin?"
+  [ "$DEPLOY" = 1 ] && question="${moves^}Tag $next, push main + tag, and deploy $next to the live server?"
   read -r -p "$question [y/N] " answer
   [ "$answer" = y ] || [ "$answer" = Y ] || die "cancelled, nothing changed"
+fi
+
+if [ "$branch" != main ]; then
+  # Fast-forward main to this branch, in the checkout that has main (or just the ref if none does).
+  if [ -n "$main_tree" ]; then
+    git -C "$main_tree" merge --ff-only --quiet "$(git rev-parse HEAD)" || die "main could not be fast-forwarded; nothing was tagged"
+  else
+    git update-ref refs/heads/main HEAD
+  fi
+  echo "main is now at $(git rev-parse --short HEAD) (fast-forwarded from $branch)"
 fi
 
 git tag -a "$next" -m "AVN Analytics $next"
