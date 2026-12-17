@@ -8,7 +8,7 @@ vi.mock('./editors', () => ({
 }));
 vi.mock('../experiments/parts', () => ({ useRoles: () => ({ lead: true, admin: true }) }));
 
-import { Parameters, fullValue } from './Parameters';
+import { Parameters, fetchGlance, fullValue } from './Parameters';
 
 afterEach(cleanup);
 
@@ -48,4 +48,26 @@ it('opens a row to show the whole JSON value and adds a conditional value for th
 it('fullValue lays objects over lines and leaves plain values alone', () => {
   expect(fullValue({ a: 1 })).toBe('{\n  "a": 1\n}');
   expect(fullValue(5)).toBe('5');
+});
+
+const stats = { totals: { served: 40 }, variables: [{ key: 'max_lives', type: 'int', fetches: 1240, players: 310, value_mix: { default: 900, 'override:abc': 340 }, last_published_change: null }] } as never;
+
+it('shows how often each variable was fetched, and says so when nobody fetched one', async () => {
+  const user = userEvent.setup();
+  render(<Parameters game={{ id: 'g' } as never} data={data} audiences={[]} slot={null} inSlot={() => null} fetched={{ days: 7, stats }} />);
+  const rows = screen.getAllByRole('listitem').filter((item) => item.classList.contains('param'));
+  expect(rows[1]).toHaveTextContent('1,240');
+  expect(rows[1]).toHaveTextContent('310 players');
+  expect(rows[0]).toHaveTextContent('Not fetched');
+  await user.click(screen.getByRole('button', { name: /AdConfig: show details/ }));
+  expect(within(screen.getByRole('region', { name: 'Fetch status' })).getByText(/No player fetched this variable/)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: /max_lives: show details/ }));
+  const status = screen.getAllByRole('region', { name: 'Fetch status' })[1]!;
+    expect(status).toHaveTextContent('900 Built-in default');
+});
+
+it('fetchGlance shows a dash until the game has reported fetches, and nothing when stats could not be read', () => {
+  expect(fetchGlance(undefined, 'a')).toEqual({ text: '—', note: '' });
+  expect(fetchGlance({ totals: { served: 0 }, variables: [] } as never, 'a')).toEqual({ text: '—', note: '' });
+  expect(fetchGlance(stats, 'zzz')).toEqual({ text: 'Not fetched', note: '' });
 });

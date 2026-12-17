@@ -44,6 +44,26 @@ describe('PlayerSummaryView', () => {
     expect(within(card).getByText('Enable app open ad').parentElement).toHaveTextContent('on');
   });
 
+  it('shows whether the player got their remote config: launches by source, failed fetches by reason, the latest few', () => {
+    const config_fetch = { launches: 5, sources: { fresh: 3, cached: 1, default: 1 }, failed: 2, failure_reasons: { offline: 2 }, rejected_values: 0, config_version: 7, median_ms: 84.5, last_at: '2026-10-30T10:00:00+00:00', recent: [{ at: '2026-10-30T10:00:00+00:00', result: 'fresh', version: 7, ms: 120 }, { at: '2026-10-29T10:00:00+00:00', result: 'failed', reason: 'offline' }] };
+    render(<PlayerSummaryView data={{ ...base, config_fetch }} />);
+    const card = screen.getByRole('heading', { name: /^Remote config fetch/ }).closest('section')!;
+    expect(card).toHaveTextContent('on version 7');
+    expect(card).toHaveTextContent('5 launches got config, 2 fetches failed · median fetch 84.5 ms');
+    expect(within(card).getByText('Fresh').parentElement).toHaveTextContent('Fresh3');
+    expect(within(card).getByText('Built-in default').parentElement).toHaveTextContent('Built-in default1');
+    expect(within(card).getByText('Failed: no network').parentElement).toHaveTextContent('Failed: no network2');
+    expect(within(card).getByText('Fetch failed: no network')).toBeInTheDocument();
+    expect(within(card).getByText(/Fresh · v7/)).toBeInTheDocument();
+    expect(card).toHaveTextContent('Latest 2 of 7');
+  });
+
+  it('says so, in words, when a player has no config reports', () => {
+    const config_fetch = { launches: 0, sources: {}, failed: 0, failure_reasons: {}, rejected_values: 0, config_version: null, median_ms: null, last_at: null, recent: [] };
+    render(<PlayerSummaryView data={{ ...base, config_fetch }} />);
+    expect(screen.getByText(/No config reports from this player/)).toBeInTheDocument();
+  });
+
   it('says so, in words, when the game sends no levels or economy', () => {
     const empty: PlayerSummaryData = { ...base, ads: { formats: {}, shown: 0, failed: 0, average_seconds_on_screen: null }, levels: { ...base.levels, cleared: 0, highest: null, hardest: [], pace: [] }, economy: { ...base.economy, balances: {}, earned: {}, spent: {}, inventory: {} }, powerups: { used: {}, obtained: [] } };
     render(<PlayerSummaryView data={empty} />);

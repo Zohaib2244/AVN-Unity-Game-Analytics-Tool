@@ -11,13 +11,22 @@ import type { Game } from '@/lib/types';
 import { boundsText, targetingWords, typeLabel, valueText } from '../experiments/model';
 import { useRoles } from '../experiments/parts';
 import type { Audience, ConfigOverview, Override, Variable } from '../experiments/types';
+import { ValueMix, type Stats } from './Delivery';
 import { OverrideDrawer, VariableDrawer } from './editors';
 
 /** The whole value as text: JSON laid out over lines, anything else as it is. */
 export const fullValue = (value: unknown): string => (value !== null && typeof value === 'object' ? JSON.stringify(value, null, 2) : valueText(value));
 
 
-export function Parameters({ game, data, audiences, slot, inSlot }: { game: Game; data: ConfigOverview; audiences: Audience[]; slot: HTMLElement | null; inSlot: (slot: HTMLElement | null, node: ReactElement) => ReactElement | null }): ReactElement {
+/** What the list says about one variable's fetches: "—" until the game has reported any, "None" when others were fetched but not this one. */
+export function fetchGlance(stats: Stats | undefined, key: string): { text: string; note: string } {
+  if (!stats) return { text: '—', note: '' };
+  const item = stats.variables.find((row) => row.key === key);
+  if (item) return { text: number(item.fetches), note: `${number(item.players)} ${item.players === 1 ? 'player' : 'players'}` };
+  return stats.totals.served ? { text: 'Not fetched', note: '' } : { text: '—', note: '' };
+}
+
+export function Parameters({ game, data, audiences, slot, inSlot, fetched }: { game: Game; data: ConfigOverview; audiences: Audience[]; slot: HTMLElement | null; inSlot: (slot: HTMLElement | null, node: ReactElement) => ReactElement | null; fetched?: { days: number; stats: Stats } }): ReactElement {
   const { lead } = useRoles();
   const [editing, setEditing] = useState<Variable | null | undefined>(undefined);
   const [rule, setRule] = useState<{ override: Override | null; key: string } | undefined>(undefined);
@@ -45,7 +54,7 @@ export function Parameters({ game, data, audiences, slot, inSlot }: { game: Game
             <div className="params-search"><Ico name="search" size={14} /><input type="search" aria-label="Search variables" placeholder="Search variables" value={search} onChange={(event) => setSearch(event.target.value)} /></div>
             <span className="muted small" role="status">{needle ? `${number(shown.length)} of ${number(data.variables.length)}` : `${number(data.variables.length)} variable${data.variables.length === 1 ? '' : 's'}`}</span>
           </div>
-          <div className="params-head" aria-hidden="true"><span>Variable</span><span>Default value</span><span>Conditional values</span><span>Applies</span><span /></div>
+          <div className="params-head" aria-hidden="true"><span>Variable</span><span>Default value</span><span>Conditional values</span><span>Applies</span><span title={`Times the game fetched this variable in the last ${fetched?.days ?? 7} days`}>Fetched, {fetched?.days ?? 7} days</span><span /></div>
           {shown.length ? (
             <ul className="params-list">
               {shown.map((variable) => {
@@ -53,6 +62,8 @@ export function Parameters({ game, data, audiences, slot, inSlot }: { game: Game
                 const isOpen = open.includes(variable.key);
                 const found = builds.filter((build) => build.keys.includes(variable.key));
                 const panel = `param-${variable.key}`;
+                const glance = fetchGlance(fetched?.stats, variable.key);
+                const served = fetched?.stats.variables.find((row) => row.key === variable.key);
                 return (
                   <li key={variable.key} className="param" data-open={isOpen ? '' : undefined}>
                     <div className="param-row" onClick={() => toggle(variable.key)}>
@@ -67,6 +78,7 @@ export function Parameters({ game, data, audiences, slot, inSlot }: { game: Game
                         {rules.length > 2 ? <span className="param-more">+{rules.length - 2} more</span> : null}
                       </div>
                       <div className="param-applies" data-label="Applies">{variable.live ? 'Live' : 'At launch'}</div>
+                      <div className="param-fetched" data-label={`Fetched, ${fetched?.days ?? 7} days`} title={glance.note ? `${glance.text} fetches, ${glance.note}` : undefined}><b>{glance.text}</b>{glance.note ? <small className="muted">{glance.note}</small> : null}</div>
                       <div className="param-actions"><Button size="sm" onClick={(event) => { event.stopPropagation(); setEditing(variable); }}>Edit</Button></div>
                     </div>
                     {isOpen ? (
@@ -94,6 +106,12 @@ export function Parameters({ game, data, audiences, slot, inSlot }: { game: Game
                             </ol>
                           ) : <p className="small muted">Everyone gets the default value.</p>}
                           <Button icon="plus" size="sm" onClick={() => setRule({ override: null, key: variable.key })}>Add conditional value</Button>
+                        </section>
+                        <section className="param-block param-fetch" aria-label="Fetch status">
+                          <h4>Values handed out, last {fetched?.days ?? 7} days</h4>
+                          {!fetched ? <p className="small muted">Fetch numbers are not available.</p> : served ? (
+                            <ValueMix item={served} />
+                          ) : <p className="small muted">{fetched.stats.totals.served ? 'No player fetched this variable. No build may read it yet, or nobody has launched since it was published.' : 'The game has not reported any fetches yet.'}</p>}
                         </section>
                       </div>
                     ) : null}

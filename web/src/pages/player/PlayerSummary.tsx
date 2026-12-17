@@ -211,6 +211,40 @@ function SettingsCard({ data }: { data: PlayerSummaryData }): ReactElement | nul
   );
 }
 
+const FETCH_WORDS: Record<string, string> = { fresh: 'Fresh', cached: 'Cached', default: 'Built-in default', unknown: 'Unknown source' };
+const FAIL_WORDS: Record<string, string> = { timeout: 'timed out', offline: 'no network', http_4xx: 'server refused it', http_5xx: 'server error', bad_response: 'unreadable reply' };
+const fetchWord = (result: string, reason?: string): string => (result === 'failed' ? `Fetch failed: ${FAIL_WORDS[reason ?? ''] ?? reason ?? 'unknown reason'}` : FETCH_WORDS[result] ?? result);
+
+/** Whether the game got this player's remote config: each launch's values came fresh, cached or from the build's defaults. */
+export function ConfigFetchCard({ data }: { data: PlayerSummaryData }): ReactElement | null {
+  const fetch = data.config_fetch;
+  if (!fetch) return null;
+  const empty = !fetch.launches && !fetch.failed;
+  const sources = Object.entries(fetch.sources);
+  const reasons = Object.entries(fetch.failure_reasons);
+  const total = fetch.launches + fetch.failed;
+  const words = empty ? '' : fetch.launches ? `${plural(fetch.launches, 'launch', 'launches')} got config${fetch.failed ? `, ${plural(fetch.failed, 'fetch', 'fetches')} failed` : ''}` : `No launch got config; ${plural(fetch.failed, 'fetch', 'fetches')} failed`;
+  return (
+    <section className="ps-card">
+      <h3>Remote config fetch <small>{fetch.config_version != null ? `on version ${fetch.config_version}` : ''}</small></h3>
+      {empty ? <p className="ps-empty">No config reports from this player. The game may not send them (the AVN SDK 1.2 does), or the player opted out of analytics.</p> : (
+        <>
+          <p className="ps-note">{words}{fetch.median_ms != null ? ` · median fetch ${fetch.median_ms} ms` : ''}</p>
+          <div className="ps-pills">
+            {sources.map(([name, count]) => <span key={name} className="ps-pill">{FETCH_WORDS[name] ?? name}<b>{number(count)}</b></span>)}
+            {reasons.map(([name, count]) => <span key={name} className="ps-pill off">Failed: {FAIL_WORDS[name] ?? name}<b>{number(count)}</b></span>)}
+            {fetch.rejected_values ? <span className="ps-pill off">Values rejected<b>{number(fetch.rejected_values)}</b></span> : null}
+          </div>
+          {total > fetch.recent.length ? <p className="ps-note">Latest {fetch.recent.length} of {number(total)}</p> : null}
+          <ul className="ps-hard">
+            {fetch.recent.map((item, index) => <li key={`${item.at}-${index}`}><span>{fetchWord(item.result, item.reason)}{item.version != null ? ` · v${item.version}` : ''}</span><span><time dateTime={item.at}>{whenText(item.at)}</time>{item.ms != null ? ` · ${item.ms} ms` : ''}</span></li>)}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
 function HabitsCard({ data }: { data: PlayerSummaryData }): ReactElement {
   const { sessions } = data;
   const days = sessions.per_day;
@@ -251,7 +285,7 @@ export function PlayerSummaryView({ data, ads: adScope }: { data: PlayerSummaryD
       <p className="ps-scope">All time<small> · not limited to the days chosen above</small></p>
       <div className="ps-tiles">{tiles.map(([label, value, note]) => <div className="ps-tile" key={label}><span>{label}</span><b>{value}</b>{note ? <small>{note}</small> : null}</div>)}</div>
       {/* One flow in two columns that the browser balances by height, so no card leaves a hole beside it. */}
-      <div className="ps-flow"><WalletCard data={data} /><HabitsCard data={data} /><SettingsCard data={data} /><ValueCard data={data} /><LevelsCard data={data} /></div>
+      <div className="ps-flow"><WalletCard data={data} /><HabitsCard data={data} /><SettingsCard data={data} /><ConfigFetchCard data={data} /><ValueCard data={data} /><LevelsCard data={data} /></div>
       {adScope ? <><h2 className="ps-section">Ads</h2><AdWidgets scope={adScope} /></> : null}
     </div>
   );

@@ -822,6 +822,11 @@ tr:hover .heat-n.on-hover, tr:focus-within .heat-n.on-hover { opacity: 1; }
 .danger-zone { margin-top: 22px; padding-top: 14px; border-top: var(--bw) solid var(--line); display: grid; gap: 10px; }
 .danger-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); font-size: var(--fs-sm); }
 .danger-row .button { flex-shrink: 0; }
+/* The legacy rules gave each row its own padding and rule and left the buttons as bare red words. */
+.agent-dialog .danger-zone { border-top-color: var(--line); }
+.agent-dialog .danger-row { padding: 0; border: 0; }
+.agent-dialog .danger-row .button.danger.table-action { min-height: 34px; padding: 6px 14px; border-color: var(--bad); }
+.agent-dialog .danger-row .button.danger.table-action:hover { background: color-mix(in srgb, var(--bad) 12%, transparent); }
 .snippet { position: relative; margin: 6px 0 4px; }
 .snippet pre { margin: 0; padding: 12px 44px 12px 12px; overflow-x: auto; background: var(--nested); border: var(--bw) solid var(--line); border-radius: var(--r-ctl); font-family: var(--font-mono); font-size: var(--fs-sm); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
 .snippet > button { position: absolute; top: 6px; right: 6px; }
@@ -2221,7 +2226,7 @@ body:has(.drawer .df) .toasts { bottom: calc(max(16px, env(safe-area-inset-botto
 .params-search { display: flex; align-items: center; gap: 8px; flex: 1; max-width: 340px; min-width: 0; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--bg); color: var(--muted); }
 .params-search input { flex: 1; min-width: 0; height: 32px; border: 0; background: transparent; color: var(--text); font: inherit; outline: 0; }
 .params-search:focus-within { border-color: var(--accent); }
-.params-head, .param-row { display: grid; grid-template-columns: minmax(180px, 1.4fr) minmax(140px, 1.2fr) minmax(160px, 1.3fr) 90px 64px; gap: 14px; align-items: center; padding: 10px 14px; }
+.params-head, .param-row { display: grid; grid-template-columns: minmax(180px, 1.4fr) minmax(140px, 1.2fr) minmax(160px, 1.3fr) 90px 110px 64px; gap: 14px; align-items: center; padding: 10px 14px; }
 .params-head { font-size: .78rem; color: var(--muted); border-bottom: 1px solid var(--line); }
 .params-list { list-style: none; margin: 0; padding: 0; }
 .param { border-bottom: 1px solid var(--line); }
@@ -2241,6 +2246,9 @@ body:has(.drawer .df) .toasts { bottom: calc(max(16px, env(safe-area-inset-botto
 .param-chip.off { opacity: .55; text-decoration: line-through; }
 .param-more { font-size: .8rem; color: var(--muted); }
 .param-actions { text-align: right; }
+.param-fetched { display: flex; flex-direction: column; font-variant-numeric: tabular-nums; }
+.param-fetched small { font-size: .78rem; }
+.param-fetch { grid-column: 1 / -1; }
 .param-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; padding: 4px 14px 16px 42px; }
 .param-block h4 { margin: 0 0 6px; font-size: .85rem; }
 .param-block p { margin: 6px 0 0; }
@@ -2256,8 +2264,9 @@ body:has(.drawer .df) .toasts { bottom: calc(max(16px, env(safe-area-inset-botto
   .param-row { grid-template-columns: 1fr auto; row-gap: 6px; }
   .param-name { grid-column: 1; }
   .param-actions { grid-column: 2; grid-row: 1; }
-  .param-default, .param-rules, .param-applies { grid-column: 1 / -1; padding-left: 28px; }
-  .param-default::before, .param-rules::before, .param-applies::before { content: attr(data-label) ': '; color: var(--muted); font-family: inherit; }
+  .param-default, .param-rules, .param-applies, .param-fetched { grid-column: 1 / -1; padding-left: 28px; }
+  .param-fetched { flex-direction: row; gap: 6px; align-items: baseline; }
+  .param-default::before, .param-rules::before, .param-applies::before, .param-fetched::before { content: attr(data-label) ': '; color: var(--muted); font-family: inherit; }
   .param-body { grid-template-columns: 1fr; padding-left: 14px; }
 }
 

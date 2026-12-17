@@ -30,6 +30,9 @@ PACE_LEVELS = 120
 DAYS_SHOWN = 30
 HARDEST = 5
 SETTING_CHANGES_SHOWN = 30
+FETCHES_SHOWN = 8
+FETCH_SOURCES = ("fresh", "cached", "default")
+FETCH_REASONS = ("timeout", "offline", "http_4xx", "http_5xx", "bad_response")
 
 
 def _number(value):
@@ -384,6 +387,53 @@ def _settings(events):
     }
 
 
+def _count(value):
+    """A number the SDK may have sent as text ("12") or as a number."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _config_fetch(events):
+    """Did the game get this player's remote config: each launch's REMOTE_CONFIG_ANALYSIS Applied
+    (SOURCE fresh, cached or the build's default; the ads plugin's own Applied carries no
+    CONFIG_VERSION and is not a config report) and each FetchFailed with its reason."""
+    sources, reasons, rejected = Counter(), Counter(), 0
+    version, times, recent = None, [], []
+    for event in events:
+        if event["name"] != "REMOTE_CONFIG_ANALYSIS":
+            continue
+        params, state = event["params"], event["params"].get("STATE")
+        if state == "Applied" and params.get("CONFIG_VERSION"):
+            source = str(params.get("SOURCE") or "unknown")
+            sources[source] += 1
+            number = _count(params["CONFIG_VERSION"])
+            version = int(number) if number is not None else version
+            # A cached or default launch fetched nothing (FETCH_MS 0): no time to show.
+            ms = _count(params.get("FETCH_MS")) if source == "fresh" else None
+            if ms is not None:
+                times.append(ms)
+            recent.append({"at": event["ts"], "result": source, "version": version, "ms": ms})
+        elif state == "FetchFailed" and params.get("REASON") in FETCH_REASONS:
+            reasons[params["REASON"]] += 1
+            recent.append({"at": event["ts"], "result": "failed", "reason": params["REASON"]})
+        elif state == "Rejected":
+            rejected += 1
+    launches, failed = sum(sources.values()), sum(reasons.values())
+    return {
+        "launches": launches,
+        "sources": {name: sources[name] for name in (*FETCH_SOURCES, "unknown") if sources[name]},
+        "failed": failed,
+        "failure_reasons": dict(reasons.most_common()),
+        "rejected_values": rejected,
+        "config_version": version,
+        "median_ms": round(median(times), 1) if times else None,
+        "last_at": recent[-1]["at"] if recent else None,
+        "recent": recent[-FETCHES_SHOWN:][::-1],  # newest first
+    }
+
+
 def summarize(events, spans):
     """events: [{name, ts, params}] oldest first; spans: [(first_ts, last_ts)] per session."""
     return {
@@ -395,6 +445,7 @@ def summarize(events, spans):
         "economy": _economy(events),
         "powerups": _powerups(events),
         "settings": _settings(events),
+        "config_fetch": _config_fetch(events),
         **_habits(events),
     }
 

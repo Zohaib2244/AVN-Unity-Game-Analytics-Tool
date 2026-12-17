@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { Game, WorkspaceItem } from '@/lib/types';
 import { render, screen } from '@testing-library/react';
-import { StepText, connectGuides, maskSecret, permissionText, scopeText } from './AgentAccess';
+import { ToastProvider } from '@avn/ui';
+import userEvent from '@testing-library/user-event';
+import { ConnectDialog, StepText, connectGuides, maskSecret, permissionText, scopeText } from './AgentAccess';
 
 
 const workspaces = [{ id: 'w1', name: 'Work', games: 3, members: 1, nutbot_access: 'leads' }, { id: 'w2', name: 'Other', games: 1, members: 1, nutbot_access: 'leads' }] as WorkspaceItem[];
@@ -83,12 +85,27 @@ describe('permissionText', () => {
     expect(permissionText(none)).toBe('It can only read. It can’t change anything.');
     expect(permissionText({ ...none, can_write: true })).toContain('can’t publish or start anything');
   });
-  it('names the tests and the config when the key may run them, and says where the changes are logged', () => {
+  it('names the tests and the config when the key may run them', () => {
     const tests = permissionText({ can_write: true, can_run_tests: true, can_edit_config: false });
-    expect(tests).toContain('run the A/B tests');
+    expect(tests).toBe('It can run A/B tests.');
     expect(tests).not.toContain('Remote Config');
     const both = permissionText({ can_write: true, can_run_tests: true, can_edit_config: true });
-    expect(both).toContain('run the A/B tests (start, stop, queue, ship winners) and edit Remote Config');
-    expect(both).toContain('change log under this key’s name');
+    expect(both).toBe('It can run A/B tests and edit Remote Config.');
+  });
+});
+
+describe('ConnectDialog', () => {
+  const key = { id: 'k1', name: 'Agent', secret: 'avn_mcp_abcdefghijklmnop', url_access: false, workspace_ids: ['w1'], game_ids: [], can_write: false, can_run_tests: false, can_edit_config: false } as never;
+  const open = async (item: object) => {
+    render(<ToastProvider><ConnectDialog keyItem={{ ...(key as object), ...item } as never} scope="All of Work" onClose={() => {}} /></ToastProvider>);
+    await userEvent.click(screen.getByRole('button', { name: 'ChatGPT' }));
+  };
+  it('offers the link to a read-only key', async () => {
+    await open({});
+    expect(screen.getByRole('button', { name: 'Allow the link for this key' })).toBeInTheDocument();
+  });
+  it('offers the link to a key that can change things too', async () => {
+    await open({ can_run_tests: true, can_write: true });
+    expect(screen.getByRole('button', { name: 'Allow the link for this key' })).toBeInTheDocument();
   });
 });

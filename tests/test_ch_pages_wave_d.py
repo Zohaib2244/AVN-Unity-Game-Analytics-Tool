@@ -48,6 +48,9 @@ def test_player(ch_games, game):
         profile = ch_player.profile(ch, s, gid, player, *MONTH)
         # newer than the recorded answers; tests/test_playertools.py pins it
         (profile.get("device") or {}).pop("language", None)
+        (profile.get("summary") or {}).pop(
+            "config_fetch", None
+        )  # likewise, pinned in test_player_summary
         _same(golden(), profile)
         for offset in (0, 2):
             for event in (None, "LEVEL_ANALYSIS"):

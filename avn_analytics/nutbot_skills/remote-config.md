@@ -18,7 +18,7 @@ Before you touch anything, read the history instead of asking or guessing:
 1. get_config for what exists and what is unpublished.
 2. get_story with kind variable, test or audience for one thing: why it exists, every change with
    who and why, and what was learned. get_history shows the whole game's timeline.
-3. get_config_health and get_config_stats for whether values actually reach players.
+3. get_config_health and get_config_stats for whether values actually reach players (stats list fetches and players per variable). For one player, get_player_raw_events with event REMOTE_CONFIG_ANALYSIS shows each launch's SOURCE (fresh, cached, default) and any FetchFailed REASON.
 
 Unless you have the tools named below, you never change what players get. A value changes only
 through propose_change (kind config) and a lead approves it; a new variable is asked for with

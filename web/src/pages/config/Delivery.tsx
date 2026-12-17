@@ -88,7 +88,7 @@ export function DeliveryReport({ stats, days, chart, onDays, onChart }: { stats:
   </div>;
 }
 
-function ValueMix({ item }: { item: VariableStat }): ReactElement {
+export function ValueMix({ item }: { item: VariableStat }): ReactElement {
   const total = item.fetches || 1;
   const entries = Object.entries(item.value_mix).sort((a, b) => b[1] - a[1]);
   return <div className="rc-mix"><div className="rc-mix-bar" aria-label="Value source mix">{entries.map(([source, count]) => { const category = source.split(':')[0] ?? source; return <span key={source} className={`rc-mix-part rc-mix-${category}`} style={{ width: `${count / total * 100}%` }} title={`${SOURCE_NAMES[category] ?? source}: ${number(count)}`} />; })}</div>

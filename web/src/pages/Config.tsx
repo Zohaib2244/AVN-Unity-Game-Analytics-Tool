@@ -19,7 +19,7 @@ import { Facts, LEAD_ONLY, Region, RemoteConfigGate, Tabs, configPath, useAudien
 import type { Audience, AuditRow, ConfigOverview, ConfigSettings, ConfigVersion, Override, VariableRequest } from './experiments/types';
 import { OverrideDrawer, VariableDrawer } from './config/editors';
 import { Parameters } from './config/Parameters';
-import { Delivery } from './config/Delivery';
+import { Delivery, type Stats } from './config/Delivery';
 
 const TABS = ['variables', 'overrides', 'requests', 'history', 'delivery', 'settings'] as const;
 type Tab = (typeof TABS)[number];
@@ -134,10 +134,13 @@ function PublishDialog({ game, open, data, onClose }: { game: Game; open: boolea
 
 /* ─── Variables ─── */
 type Slot = HTMLElement | null;
+const FETCH_DAYS = 7;
 const inSlot = (slot: Slot, node: ReactElement) => (slot ? createPortal(node, slot) : null);
 
 function Variables({ game, data, audiences, slot }: { game: Game; data: ConfigOverview; audiences: Audience[]; slot: Slot }): ReactElement {
-  return <Parameters game={game} data={data} audiences={audiences} slot={slot} inSlot={inSlot} />;
+  // The fetch numbers sit beside each variable; if they can't be read the list still works.
+  const stats = useRead<Stats>(`${configPath(game)}/stats?days=${FETCH_DAYS}`);
+  return <Parameters game={game} data={data} audiences={audiences} slot={slot} inSlot={inSlot} fetched={stats.data ? { days: FETCH_DAYS, stats: stats.data } : undefined} />;
 }
 
 /* ─── Overrides: ordered, the first that matches a player wins ─── */

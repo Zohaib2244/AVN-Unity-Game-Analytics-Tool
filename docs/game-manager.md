@@ -66,7 +66,7 @@ change log (**Config → Audit**, or `get_config_audit`) as `mcp:<key name>` and
 to the people's changes. To stop an agent, untick its permission or switch the key off: it takes
 effect on the next call.
 
-A key that works as a link (for ChatGPT) can only read.
+A key that works as a link (for ChatGPT) keeps its permissions: whoever has the link can do what the key may, so keep it private.
 
 Release notes don't need the agent: the Unity editor plugin sends the version, commit subjects and
 notes after a build (**AVN → Release Notes**).

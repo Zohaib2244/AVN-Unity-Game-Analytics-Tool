@@ -329,6 +329,8 @@ def test_player_summary_matches(ch_games, monkeypatch, game):
             actual = ch_players_summary.player_summary_page(
                 ch_games.clickhouse, storage, game_id, player
             )
+            # newer than the recorded answers; tests/test_player_summary.py pins it
+            actual.pop("config_fetch", None)
             _same(expected, actual)
     assert expected["events_counted"] == 0  # "nobody-at-all"
 
@@ -340,6 +342,7 @@ def test_player_summary_route(ch_games, apps):
             expected, reads = same_answer(
                 apps, f"/v1/games/{game_id}/insights/player-summary", player=player
             )
+            reads.pop("config_fetch", None)  # newer than the recorded answers (see above)
             _same(expected, reads)
 
 

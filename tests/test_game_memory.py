@@ -189,17 +189,21 @@ def test_a_writing_key_stays_inside_its_games(world):
     assert admin.get(f"/v1/games/{other}/next-build", headers=AUTH).json()["open"] == []
 
 
-def test_a_link_key_cannot_write(world):
+def test_a_link_key_keeps_what_it_may_change(world):
     admin, game = world
     both = admin.post(
         "/v1/mcp-keys",
         headers=AUTH,
         json={"name": "Link", "game_ids": [game], "url_access": True, "can_write": True},
     )
-    assert both.status_code == 400, both.text
+    assert both.status_code == 201, both.text
+    assert both.json()["url_access"] and both.json()["can_write"]
     key = make_key(admin, game_ids=[game], can_write=True)
     changed = admin.patch(f"/v1/mcp-keys/{key['id']}", headers=AUTH, json={"url_access": True})
-    assert changed.status_code == 400, changed.text
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["can_write"] is True
+    listed = rpc(admin, key["secret"], "tools/list").json()["result"]["tools"]
+    assert set(WRITE_NAMES) <= {tool["name"] for tool in listed}
     off = admin.patch(f"/v1/mcp-keys/{key['id']}", headers=AUTH, json={"can_write": False})
     assert off.json()["can_write"] is False
     listed = rpc(admin, key["secret"], "tools/list").json()["result"]["tools"]

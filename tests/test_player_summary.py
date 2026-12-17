@@ -219,6 +219,51 @@ def test_settings_show_what_the_player_switched_and_the_config_they_got():
     assert settings["remote_config"] == {"RC_INTER_AD_DELAY": 30}
 
 
+def test_config_fetch_counts_launches_by_source_and_failures_by_reason():
+    def e(ts, **params):
+        return {"name": "REMOTE_CONFIG_ANALYSIS", "ts": ts, "params": params}
+
+    events = [
+        e("2026-10-04T09:00:00+00:00", STATE="FetchFailed", REASON="offline"),
+        e(
+            "2026-10-04T09:00:01+00:00",
+            STATE="Applied",
+            CONFIG_VERSION="4",
+            SOURCE="cached",
+            FETCH_MS=0,
+        ),
+        e(
+            "2026-10-05T10:00:00+00:00",
+            STATE="Applied",
+            CONFIG_VERSION=5,
+            SOURCE="fresh",
+            FETCH_MS="120.5",
+        ),
+        # the ads plugin's own Applied has no CONFIG_VERSION: not a config report
+        e("2026-10-05T10:00:02+00:00", STATE="Applied", RC_X=1),
+        e("2026-10-05T10:00:03+00:00", STATE="Rejected", KEY="lives", REASON="type_mismatch"),
+        e("2026-10-05T10:00:04+00:00", STATE="FetchFailed", REASON="something_new"),
+    ]
+    fetch = player_summary.summarize(events, [])["config_fetch"]
+    assert fetch["launches"] == 2
+    assert fetch["sources"] == {"fresh": 1, "cached": 1}
+    assert fetch["failed"] == 1 and fetch["failure_reasons"] == {"offline": 1}
+    assert fetch["rejected_values"] == 1
+    assert fetch["config_version"] == 5
+    assert fetch["median_ms"] == 120.5  # only a fresh fetch has a time
+    assert fetch["recent"][1]["ms"] is None
+    assert fetch["last_at"] == "2026-10-05T10:00:00+00:00"
+    newest_first = [row["result"] for row in fetch["recent"]]
+    assert newest_first == ["fresh", "cached", "failed"]
+    assert fetch["recent"][2]["reason"] == "offline"
+
+
+def test_a_player_with_no_config_reports_has_an_empty_fetch_block():
+    fetch = player_summary.summarize([], [])["config_fetch"]
+    assert fetch["launches"] == 0 and fetch["failed"] == 0 and fetch["recent"] == []
+    assert fetch["config_version"] is None and fetch["last_at"] is None
+
+
 def test_a_game_without_the_standard_events_gets_empty_sections():
     summary = player_summary.summarize(
         [], [("2026-10-04T09:00:00+00:00", "2026-10-04T09:01:00+00:00")]

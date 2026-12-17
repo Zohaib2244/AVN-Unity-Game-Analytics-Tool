@@ -30,9 +30,9 @@ type Permissions = Pick<McpKey, 'can_write' | 'can_run_tests' | 'can_edit_config
 
 /** What a key may do besides read, in the words the key's edit form uses. Running tests and editing config include saving. */
 export function permissionText(key: Permissions): string {
-  const parts = [key.can_run_tests && 'run the A/B tests (start, stop, queue, ship winners)', key.can_edit_config && 'edit Remote Config (variables, overrides, publish)'].filter(Boolean);
-  if (parts.length) return `It can ${parts.join(' and ')}, and save findings and drafts. Each change is kept in the game’s change log under this key’s name.`;
-  if (key.can_write) return 'It can save findings, the next build list and config drafts. It can’t publish or start anything.';
+  const parts = [key.can_run_tests && 'run A/B tests', key.can_edit_config && 'edit Remote Config'].filter(Boolean);
+  if (parts.length) return `It can ${parts.join(' and ')}.`;
+  if (key.can_write) return 'It can save findings and drafts. It can’t publish or start anything.';
   return 'It can only read. It can’t change anything.';
 }
 
@@ -143,14 +143,14 @@ function ScopePicker({ workspaces, games, chosenWorkspaces, chosenGames, onWorks
 function KeyDialog({ existing, workspaces, games, onClose, onSaved, onDanger }: { existing: McpKey | null; workspaces: WorkspaceItem[]; games: Game[]; onClose: () => void; onSaved: (key: McpKey, created: boolean) => void; onDanger: (kind: 'regenerate' | 'delete', key: McpKey) => void }): ReactElement {
   const [chosenWorkspaces, setWorkspaces] = useState<string[]>(existing?.workspace_ids ?? []);
   const [chosenGames, setGames] = useState<string[]>(existing?.game_ids ?? []);
-  // A new key starts with every permission on; a link key (ChatGPT) can only read, so the two exclude each other.
+  // A new key starts with every permission on.
   const [link, setLink] = useState(existing?.url_access ?? false);
   const [save, setSave] = useState(existing ? existing.can_write : true);
   const [runTests, setRunTests] = useState(existing ? existing.can_run_tests : true);
   const [editConfig, setEditConfig] = useState(existing ? existing.can_edit_config : true);
   const { onSubmit, busy, error } = useSubmit(async (values) => {
     if (!chosenWorkspaces.length && !chosenGames.length) throw new Error('Choose at least one workspace or game for this key to read.');
-    const body = { name: values.name, workspace_ids: chosenWorkspaces, game_ids: chosenGames, url_access: link, can_write: !link && (save || runTests || editConfig), can_run_tests: !link && runTests, can_edit_config: !link && editConfig, ...(existing ? { enabled: values.enabled === 'on' } : {}) };
+    const body = { name: values.name, workspace_ids: chosenWorkspaces, game_ids: chosenGames, url_access: link, can_write: save || runTests || editConfig, can_run_tests: runTests, can_edit_config: editConfig, ...(existing ? { enabled: values.enabled === 'on' } : {}) };
     const saved = existing
       ? await write<McpKey>(`/v1/mcp-keys/${existing.id}`, { method: 'PATCH', body: JSON.stringify(body) })
       : await write<McpKey>('/v1/mcp-keys', { method: 'POST', body: JSON.stringify(body) });
@@ -163,11 +163,11 @@ function KeyDialog({ existing, workspaces, games, onClose, onSaved, onDanger }: 
         <div className="field"><label>What it can read</label><ScopePicker workspaces={workspaces} games={games} chosenWorkspaces={chosenWorkspaces} chosenGames={chosenGames} onWorkspaces={setWorkspaces} onGames={setGames} /></div>
         <fieldset className="scope-group">
           <legend>What it may change</legend>
-          <label className="check-row"><input type="checkbox" checked={!link && (save || runTests || editConfig)} disabled={link || runTests || editConfig} onChange={(event) => setSave(event.target.checked)} /> Save findings, the next build list and drafts</label>
-          <label className="check-row"><input type="checkbox" checked={!link && runTests} disabled={link} onChange={(event) => setRunTests(event.target.checked)} /> Run the A/B tests: start, pause, stop, queue, ship winners</label>
-          <label className="check-row"><input type="checkbox" checked={!link && editConfig} disabled={link} onChange={(event) => setEditConfig(event.target.checked)} /> Edit Remote Config: variables, overrides, publish, roll back</label>
+          <label className="check-row"><input type="checkbox" checked={save || runTests || editConfig} disabled={runTests || editConfig} onChange={(event) => setSave(event.target.checked)} /> Save findings, the next build list and drafts</label>
+          <label className="check-row"><input type="checkbox" checked={runTests} onChange={(event) => setRunTests(event.target.checked)} /> Run the A/B tests: start, pause, stop, queue, ship winners</label>
+          <label className="check-row"><input type="checkbox" checked={editConfig} onChange={(event) => setEditConfig(event.target.checked)} /> Edit Remote Config: variables, overrides, publish, roll back</label>
         </fieldset>
-        <label className="check-row"><input type="checkbox" checked={link} onChange={(event) => setLink(event.target.checked)} /> Allow a ChatGPT link (ChatGPT can only take a link, so the key is part of the address and can show up in server logs). A link key can only read.</label>
+        <label className="check-row"><input type="checkbox" checked={link} onChange={(event) => setLink(event.target.checked)} /> Allow a ChatGPT link (ChatGPT can only take a link, so the key sits in the address and can show up in server logs; whoever has the link can do whatever this key may)</label>
         {existing ? <label className="check-row"><input type="checkbox" name="enabled" defaultChecked={existing.enabled} /> Key is on (switch it off to stop it working without deleting it)</label> : null}
         <FormError error={error} />
         <div className="modal-actions"><button type="button" className="button" onClick={onClose} disabled={busy}>Cancel</button><button type="submit" className="button primary" disabled={busy} aria-busy={busy || undefined}>{busy ? 'Working…' : existing ? 'Save' : 'Create key'}</button></div>
@@ -183,7 +183,7 @@ function KeyDialog({ existing, workspaces, games, onClose, onSaved, onDanger }: 
   );
 }
 
-function ConnectDialog({ keyItem, scope, onClose }: { keyItem: McpKey; scope: string; onClose: () => void }): ReactElement {
+export function ConnectDialog({ keyItem, scope, onClose }: { keyItem: McpKey; scope: string; onClose: () => void }): ReactElement {
   const { toastError } = useNotify();
   const [current, setCurrent] = useState(keyItem);
   const [choice, setChoice] = useState<ConnectGuide['id']>(keyItem.can_write ? 'code' : 'claude');

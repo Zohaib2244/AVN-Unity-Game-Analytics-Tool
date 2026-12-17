@@ -170,11 +170,6 @@ class McpKeys:
         return name
 
     @staticmethod
-    def _checked_access(url_access, permissions):
-        if url_access and any(permissions.values()):
-            raise HTTPException(400, "A key that works as a link can't write. Use a second key.")
-
-    @staticmethod
     def _permissions(can_write, can_run_tests, can_edit_config):
         run, edit = bool(can_run_tests), bool(can_edit_config)
         return {
@@ -196,7 +191,6 @@ class McpKeys:
     ):
         name = self._name(name)
         permissions = self._permissions(can_write, can_run_tests, can_edit_config)
-        self._checked_access(url_access, permissions)
         records = self.storage.records
         with registry_lock:
             workspace_ids, game_ids = self._checked_scope(workspace_ids, game_ids)
@@ -234,7 +228,6 @@ class McpKeys:
             permissions = self._permissions(
                 *(changes.get(name, key.get(name)) for name in PERMISSIONS)
             )
-            self._checked_access(url_access, permissions)
             row = records.one("mcp_keys", id=key_id)
             records.write(
                 "mcp_keys",

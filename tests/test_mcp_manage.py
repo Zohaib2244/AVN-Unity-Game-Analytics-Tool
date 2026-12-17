@@ -319,12 +319,18 @@ def test_keys_carry_the_permissions_and_tools_follow_them(world):
     error, text = call(admin, runner["secret"], "publish_config", why="x")
     assert error and "no tool called publish_config" in text
 
+    # A key may be a link (ChatGPT) and change things too: nothing switches the permissions off.
     link = admin.post(
         "/v1/mcp-keys",
         headers=AUTH,
         json={"name": "Link", "game_ids": [game], "url_access": True, "can_run_tests": True},
     )
-    assert link.status_code == 400
+    assert link.status_code == 201
+    assert link.json()["url_access"] and link.json()["can_run_tests"]
+    allowed = admin.patch(
+        f"/v1/mcp-keys/{runner['id']}", headers=AUTH, json={"url_access": True}
+    ).json()
+    assert allowed["url_access"] and allowed["can_run_tests"] and allowed["can_write"]
 
     lowered = admin.patch(
         f"/v1/mcp-keys/{runner['id']}", headers=AUTH, json={"can_run_tests": False}

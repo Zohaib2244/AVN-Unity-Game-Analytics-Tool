@@ -18,6 +18,13 @@ A game with the feature has a **Config** page:
   be restored. Settings changes make a new version with the previous values.
 - **Delivery**: how many launches used fresh, cached or built-in values, failed fetches by reason
   and which version players are on.
+- **Fetch status beside each variable and player**: the Variables list shows how often each
+  variable was fetched in the last 7 days (and by how many players), says "Not fetched" when
+  others were but it wasn't, and an open row shows which values were handed out. A player's
+  Summary has a "Remote config fetch" card: launches on fresh, cached or default values, failed
+  fetches by reason, the version they are on and their latest few launches, all from their own
+  `REMOTE_CONFIG_ANALYSIS` reports. A failed fetch carries no variables, so it counts per player
+  and per game, never per variable.
 - **Settings**: how often games ask again, and a pause switch that sends every player back to the
   values built into the game.
 

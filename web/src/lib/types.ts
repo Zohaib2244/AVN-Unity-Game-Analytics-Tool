@@ -440,6 +440,7 @@ export type PlayerSummaryData = {
   };
   powerups: { used: Record<string, number>; obtained: Array<{ powerup: string; source: string; count: number }> };
   settings?: { opened: number; switches: Record<string, string>; taps: Record<string, number>; changes: Array<{ at: string; action: string; level: number | null }>; changes_total: number; remote_config: Record<string, string | number | boolean> };
+  config_fetch?: { launches: number; sources: Record<string, number>; failed: number; failure_reasons: Record<string, number>; rejected_values: number; config_version: number | null; median_ms: number | null; last_at: string | null; recent: Array<{ at: string; result: string; version?: number | null; ms?: number | null; reason?: string }> };
   screens: Record<string, number>; background: Record<string, number>; tutorials: { shown: number; completed: number }; shop_taps: number; levels_ended_by_kill: number;
 };
 
