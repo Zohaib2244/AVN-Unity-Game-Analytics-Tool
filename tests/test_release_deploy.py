@@ -16,6 +16,9 @@ import json, os, sys
 from pathlib import Path
 name = Path(sys.argv[0]).name
 args = sys.argv[1:]
+if name == 'git' and os.environ.get('PAGER_LOG'):
+    with open(os.environ['PAGER_LOG'], 'a') as pager:
+        pager.write(os.environ.get('GIT_PAGER', '') + '\n')
 with open(os.environ['SCRIPT_CALLS'], 'a') as log:
     log.write(json.dumps([name, *args]) + '\n')
 if name == 'docker':
@@ -330,3 +333,13 @@ def test_release_from_a_branch_refuses_a_dirty_main_checkout(real_repos):
     assert result.returncode != 0
     assert "is not clean" in result.stderr
     assert _git(origin, "tag", "-l", "v0.1.1") == ""
+
+
+def test_deploy_never_waits_on_a_pager(sandbox, tmp_path):
+    """A host without `less` made `git log` fail and stopped a real deploy (v0.6.3)."""
+    log = tmp_path / "pager.txt"
+    code, output, _ = run_script(
+        sandbox, "deploy.sh", ("v1.2.3",), PAGER_LOG=str(log), GIT_PAGER="less"
+    )
+    assert code == 0, output
+    assert set(log.read_text().split()) == {"cat"}

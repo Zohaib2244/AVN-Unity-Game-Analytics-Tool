@@ -13,6 +13,9 @@
 #   $AVNS_APPS_ROOT/avn-analytics/config   .env and compose.override.yaml (never in git)
 # This script is run from the dev clone but acts on the deploy checkout above.
 set -euo pipefail
+# Nothing here may wait on a pager: a host without `less` fails `git log` with "unable to execute
+# pager" and the deploy stops before it changes anything. This script runs on the host too.
+export GIT_PAGER=cat PAGER=cat
 
 # --yes skips the confirmation (for scripted use); the T3 action stays interactive.
 YES=0; args=()
