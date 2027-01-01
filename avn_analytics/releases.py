@@ -231,6 +231,8 @@ def config_entries(storage, game_id):
                 changes.append({"what": "test started", "key": test_id})
             elif previous["enrol"] != test["enrol"]:
                 action = "test paused" if test["enrol"] == "none" else "test resumed"
+                if test.get("finishing"):
+                    action = "test finishing"
                 changes.append({"what": action, "key": test_id})
             elif previous["variants"] != test["variants"]:
                 changes.append({"what": "test weights changed", "key": test_id})

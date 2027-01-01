@@ -967,6 +967,11 @@ def test_team_members_can_save_drafts_and_leads_can_start_them(team):  # noqa: F
     start = f"{base}/experiments/{response.json()['id']}/start"
     assert client.post(start, headers=member, json={}).status_code == 403
     assert "No build" in client.post(start, headers=lead, json={}).json()["detail"]
+    extend = start.removesuffix("start") + "extend"
+    longer = {"max_days": 60, "why": "Slow week"}
+    assert client.post(extend, headers=member, json=longer).status_code == 403
+    refused = client.post(extend, headers=lead, json=longer)
+    assert refused.status_code == 409 and "Edit the draft" in refused.json()["detail"]
     settings = f"{base}/remote-config/settings"
     assert client.put(settings, headers=lead, json={"ai_mode": "propose"}).status_code == 403
     assert client.put(settings, headers=boss, json={"ai_mode": "propose"}).status_code == 200

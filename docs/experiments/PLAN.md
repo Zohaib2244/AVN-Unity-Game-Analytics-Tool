@@ -30,7 +30,7 @@ Leads add, remove, reorder and pause; members and agents can only read it, and m
 or delete a queued draft, because it will start by itself.
 
 - `tests_at_once` (1 by default) is how many tests run side by side. Running and paused tests
-  both count. With more than one, the tests share the players equally.
+  both count; finishing ones do not. With more than one, the tests share the players equally.
 - A test that can't start yet (its variable isn't published, no build reads it, its audience is
   gone) is passed over and shows why. So is one that changes the same variable as a test still
   waiting for a decision: shipping that one later would move the values this one is compared with.
@@ -55,6 +55,22 @@ a player who buys while in it. The other protections still apply. Every game get
 "Players who buy" audience from the background pass; a deleted one does not come back. The worker
 keeps buyers in their own member set (`__buyers`), apart from the other protected players
 (`__protected`), so one config request can tell them apart.
+
+## Length, extending and finishing
+
+`max_days` is how long a test takes new players, counted from its start (paused time included).
+A lead, or a key that may run tests (`extend_experiment`), can raise it on a running test. Nothing
+else changes: no new config version, so buckets, groups, the first-day ramp and results stay.
+
+At `max_days` the pass closes a test whose goal has a follow-up window to new players
+(`finishing`): players already in it keep their variant, and it ends with its final verdict after
+the UTC day on which the last join's window closes (`results_at`). A goal without a window ends at
+once. A finishing test holds no share of the players and no place in `tests_at_once`, so a queued
+test starts when it would have before. Its players join no other test. Safety checks still apply,
+and a stop by a person or a safety check ends it at once. It cannot be paused or extended.
+
+The planner counts the smaller first day (`ramp_percent`) and reports per variant how many players
+have a complete goal by the end date and at the final verdict.
 
 ## Results and the background pass
 

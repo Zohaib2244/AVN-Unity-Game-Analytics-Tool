@@ -143,8 +143,8 @@ describe('tests', () => {
   });
   it('groups tests by what they need next', () => {
     const make = (id: string, status: Experiment['status']) => ({ id, status }) as Experiment;
-    const groups = groupTests([make('a', 'running'), make('b', 'paused'), make('c', 'ended'), make('d', 'draft'), make('e', 'decided')]);
-    expect(groups.running.map((t) => t.id)).toEqual(['a', 'b']);
+    const groups = groupTests([make('a', 'running'), make('b', 'paused'), make('c', 'ended'), make('d', 'draft'), make('e', 'decided'), make('f', 'finishing')]);
+    expect(groups.running.map((t) => t.id)).toEqual(['a', 'b', 'f']);
     expect(groups.decide.map((t) => t.id)).toEqual(['c']);
     expect(groups.drafts.map((t) => t.id)).toEqual(['d']);
     expect(groups.past.map((t) => t.id)).toEqual(['e']);

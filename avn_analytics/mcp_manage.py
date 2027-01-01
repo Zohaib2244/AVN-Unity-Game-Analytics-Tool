@@ -31,6 +31,7 @@ from . import (
 from .experiment_models import (
     AudienceIn,
     ExperimentAction,
+    ExperimentExtend,
     ExperimentIn,
     ExperimentStart,
     GameProfileIn,
@@ -122,7 +123,8 @@ TEST_TOOLS = [
         "get_experiment_room",
         "Whether a draft can start beside the tests already running (a player is in one test at "
         "a time), or the split of players that would let it, with the days each test then needs. "
-        "Check it before start_experiment.",
+        "Its estimate counts the smaller first day (ramp_percent) and gives the players per "
+        "variant with a complete goal by the end date. Check it before start_experiment.",
         {"experiment_id": EXPERIMENT_ID},
         ["experiment_id"],
     ),
@@ -143,6 +145,19 @@ TEST_TOOLS = [
         ["experiment_id", "why"],
     ),
     _tool(
+        "extend_experiment",
+        "Give a running test a longer max_days. It is not paused or restarted: players keep "
+        "their variant, and the start, first-day ramp, split and results stay. Only a higher "
+        "number than now. Returns the old and new max_days, ends_at (when it stops taking new "
+        "players, UTC) and results_at (the final verdict, after the last players' goal window).",
+        {
+            "experiment_id": EXPERIMENT_ID,
+            "max_days": {"type": "integer", "minimum": 2, "maximum": 180},
+            "why": WHY_NOW,
+        },
+        ["experiment_id", "max_days", "why"],
+    ),
+    _tool(
         "pause_experiment",
         "Pause a running test: its players get the build defaults until start_experiment "
         "resumes it. Its results so far are kept.",
@@ -151,8 +166,8 @@ TEST_TOOLS = [
     ),
     _tool(
         "stop_experiment",
-        "End a running or paused test without shipping anything: players go back to the current "
-        "values. It writes a learning with your reason.",
+        "End a running, finishing or paused test at once, without shipping anything: players "
+        "go back to the current values. It writes a learning with your reason.",
         {"experiment_id": EXPERIMENT_ID, "why": WHY_NOW},
         ["experiment_id", "why"],
     ),
@@ -435,6 +450,11 @@ def _start_experiment(storage, game_id, args, actor):
     )
 
 
+def _extend_experiment(storage, game_id, args, actor):
+    body = _model(ExperimentExtend, {"max_days": args.get("max_days"), "why": _why(args)})
+    return experiments.extend(storage, game_id, _id(args), body.max_days, actor, body.why, via="ai")
+
+
 def _pause_experiment(storage, game_id, args, actor):
     note = _model(ExperimentAction, {"note": _why(args)}).note
     return experiments.pause(storage, game_id, _id(args), actor, note)
@@ -627,6 +647,7 @@ _HANDLERS = {
     "delete_experiment": _delete_experiment,
     "get_experiment_room": _get_experiment_room,
     "start_experiment": _start_experiment,
+    "extend_experiment": _extend_experiment,
     "pause_experiment": _pause_experiment,
     "stop_experiment": _stop_experiment,
     "ship_experiment": _ship_experiment,

@@ -171,6 +171,7 @@ export function changeWords(change: ConfigChange): string {
     case 'override order changed': return 'Overrides reordered';
     case 'test started': case 'test paused': case 'test resumed': case 'test ended':
       return `${change.name ? `Test “${change.name}”` : 'A test'} ${change.what.slice(5)}`;
+    case 'test finishing': return `${change.name ? `Test “${change.name}”` : 'A test'} stopped taking new players`;
     case 'test weights changed': return `${change.name ? `Test “${change.name}”` : 'A test'}: player split changed`;
     default: return [change.what, key].filter(Boolean).join(' ');
   }
@@ -274,22 +275,23 @@ export const fromEventConditions = (conditions: EventCondition[] = []): Audience
 }));
 
 /* ─── tests ─── */
-export const STATUS_WORDS: Record<TestStatus, string> = { draft: 'Draft', running: 'Running', paused: 'Paused', ended: 'To decide', decided: 'Decided' };
+export const STATUS_WORDS: Record<TestStatus, string> = { draft: 'Draft', running: 'Running', finishing: 'Finishing', paused: 'Paused', ended: 'To decide', decided: 'Decided' };
 export const STATE_TAGS: Record<ResultState, { label: string; kind: 'ok' | 'info' | 'warn' | 'bad' | 'plain' }> = {
   waiting: { label: 'Waiting for players', kind: 'plain' },
   collecting: { label: 'Collecting', kind: 'info' },
   winner: { label: 'Has a winner', kind: 'ok' },
   control_wins: { label: 'Current values win', kind: 'ok' },
   inconclusive: { label: 'No clear winner', kind: 'warn' },
+  finishing: { label: 'Finishing', kind: 'info' },
   broken: { label: 'Split broken', kind: 'bad' },
 };
 
-/** Tests by what they need next: running (and paused), to decide, drafts, past. */
+/** Tests by what they need next: running (with finishing and paused), to decide, drafts, past. */
 export function groupTests(tests: Experiment[]): Record<'running' | 'decide' | 'drafts' | 'past', Experiment[]> {
   const groups = { running: [] as Experiment[], decide: [] as Experiment[], drafts: [] as Experiment[], past: [] as Experiment[] };
   for (const test of tests) {
     if (test.status === 'ended') groups.decide.push(test);
-    else if (test.status === 'running' || test.status === 'paused') groups.running.push(test);
+    else if (test.status === 'running' || test.status === 'finishing' || test.status === 'paused') groups.running.push(test);
     else if (test.status === 'draft') groups.drafts.push(test);
     else groups.past.push(test);
   }
@@ -347,7 +349,7 @@ const ACTIONS: Record<string, string> = {
   'override.save': 'Saved override', 'override.delete': 'Deleted override', 'override.order': 'Reordered overrides',
   'request.create': 'Requested variable', 'request.accepted': 'Accepted request', 'request.declined': 'Declined request',
   'audience.save': 'Saved audience', 'audience.delete': 'Deleted audience', 'experiment.save': 'Saved test', 'experiment.delete': 'Deleted draft test',
-  'experiment.start': 'Started test', 'experiment.share': 'Changed test’s share', 'experiment.queue': 'Queued test', 'experiment.unqueue': 'Took test out of the queue', 'experiment.order': 'Reordered the test queue', 'experiment.pause': 'Paused test', 'experiment.resume': 'Resumed test', 'experiment.end': 'Ended test',
+  'experiment.start': 'Started test', 'experiment.share': 'Changed test’s share', 'experiment.queue': 'Queued test', 'experiment.unqueue': 'Took test out of the queue', 'experiment.order': 'Reordered the test queue', 'experiment.pause': 'Paused test', 'experiment.resume': 'Resumed test', 'experiment.extend': 'Extended test', 'experiment.finishing': 'Test stopped taking new players', 'experiment.end': 'Ended test',
   'experiment.decide': 'Decided test', 'goal.save': 'Saved goal', 'goal.delete': 'Deleted goal', 'proposal.create': 'Proposed',
   'feature.on': 'Remote Config turned on', 'feature.off': 'Remote Config turned off',
   'proposal.approved': 'Approved proposal', 'proposal.rejected': 'Rejected proposal', 'proposal.failed': 'Approved, but it failed',

@@ -5,8 +5,8 @@ import type { Room } from '../experiments/types';
 import { SplitStart } from './SplitStart';
 
 const room: Room = { fits: false, same_variable: null, tests: [
-  { id: 'a', name: 'Ad delay', status: 'running', share_percent: 100, split_percent: 50, days: 14, split_days: 28, max_days: 42 },
-  { id: 'b', name: 'Level order', status: 'draft', share_percent: 100, split_percent: 50, days: 24, split_days: 47, max_days: 42 },
+  { id: 'a', name: 'Ad delay', status: 'running', share_percent: 100, split_percent: 50, days: 14, split_days: 28, max_days: 42, split_too_long: false },
+  { id: 'b', name: 'Level order', status: 'draft', share_percent: 100, split_percent: 50, days: 24, split_days: 47, max_days: 42, split_too_long: true },
 ] };
 
 describe('SplitStart', () => {

@@ -60,6 +60,8 @@ export function TestResults({ game, id, variables, audiences, onEdit, onDeleted 
                 ['Goal', metricLabel(test.goal)],
                 ['Safety checks', test.guardrails.map((guard) => `${metricLabel(guard.metric)} (stops it at a ${Math.round(guard.max_drop * 100)}% drop)`).join(', ') || '—'],
                 ['Length', `${test.min_days} to ${test.max_days} days`],
+                ...(test.status === 'running' && test.ends_at ? [['Takes new players until', whenText(test.ends_at)] as [string, string]] : []),
+                ...(test.status !== 'paused' && test.results_at ? [['Final verdict', whenText(test.results_at)] as [string, string]] : []),
                 ['Made by', `${test.created_by}${test.via === 'ai' ? ' (AI)' : ''}, ${whenText(test.created_at)}`],
               ]} />
             </Fold>
@@ -77,7 +79,7 @@ const variantValues = (variant: Variant, variables: Variable[]): string => Objec
 
 /* ─── The plain answer ─── */
 function Answer({ game, test, audienceName }: { game: Game; test: ExperimentDetail; audienceName: string | null }): ReactElement {
-  const planBody = test.status === 'draft' ? { goal: test.goal, audience_id: test.audience_id, share_percent: test.share_percent, variants: test.variants.length, enrol: test.enrol } : undefined;
+  const planBody = test.status === 'draft' ? { goal: test.goal, audience_id: test.audience_id, share_percent: test.share_percent, variants: test.variants.length, enrol: test.enrol, include_buyers: test.include_buyers, max_days: test.max_days } : undefined;
   const plan = useRead<Plan>(planBody ? `${testsPath(game)}/plan` : null, { body: planBody });
   const answer = test.status === 'draft'
     ? test.queue
@@ -87,7 +89,7 @@ function Answer({ game, test, audienceName }: { game: Game; test: ExperimentDeta
   const safety = stoppedBySafety(test) && !test.decision;
   return (
     <section className="panel xp-test-answer" aria-label="Answer">
-      <div><Tag kind={safety ? 'bad' : test.status === 'running' ? 'info' : test.status === 'ended' ? 'warn' : 'plain'}>{safety ? 'Ended' : test.queue ? 'In queue' : STATUS_WORDS[test.status]}</Tag></div>
+      <div><Tag kind={safety ? 'bad' : test.status === 'running' || test.status === 'finishing' ? 'info' : test.status === 'ended' ? 'warn' : 'plain'}>{safety ? 'Ended' : test.queue ? 'In queue' : STATUS_WORDS[test.status]}</Tag></div>
       <h2>{answer.lead}</h2>
       {answer.confidence ? <p data-keep>{answer.confidence}</p> : null}
       {answer.next ? <p data-keep>{answer.next}</p> : null}
@@ -109,7 +111,7 @@ function Actions({ game, test, onEdit, onDeleted }: { game: Game; test: Experime
   const { lead } = useRoles();
   const { toast, toastError } = useNotify();
   const [busy, setBusy] = useState('');
-  const [confirm, setConfirm] = useState<'stop' | 'delete' | 'split' | 'same' | null>(null);
+  const [confirm, setConfirm] = useState<'stop' | 'delete' | 'split' | 'same' | 'extend' | null>(null);
   const queue = useQueue(game);
   const path = `${testsPath(game)}/${encodeURIComponent(test.id)}`;
   const room = useRead<Room>(lead && test.status === 'draft' ? `${path}/room` : null);
@@ -135,12 +137,13 @@ function Actions({ game, test, onEdit, onDeleted }: { game: Game; test: Experime
     finally { setBusy(''); }
   };
   const draft = test.status === 'draft';
-  const active = test.status === 'running' || test.status === 'paused';
+  const active = test.status === 'running' || test.status === 'finishing' || test.status === 'paused';
   return (
     <div className="heading-actions xp-actions">
       {draft ? <><Button onClick={onEdit}>Edit</Button><Button variant="ghost" onClick={() => setConfirm('delete')}>Delete</Button></> : null}
       {lead ? <>
         {active ? <Button loading={busy === 'refresh'} loadingLabel="Working…" onClick={() => void act('refresh')}>Update results</Button> : null}
+        {test.status === 'running' ? <Button onClick={() => setConfirm('extend')}>Extend</Button> : null}
         {test.status === 'running' ? <Button loading={busy === 'pause'} loadingLabel="Pausing…" onClick={() => void act('pause')}>Pause</Button> : null}
         {active ? <Button variant="danger-o" onClick={() => setConfirm('stop')}>Stop</Button> : null}
         {draft ? <Button loading={busy === 'queue'} loadingLabel="Saving…" onClick={() => void queueOrNot()}>{test.queue ? 'Remove from queue' : 'Add to queue'}</Button> : null}
@@ -151,6 +154,7 @@ function Actions({ game, test, onEdit, onDeleted }: { game: Game; test: Experime
           try { started(await write(`${path}/start`, { method: 'POST', body: JSON.stringify({ note: '', split }) })); }
           catch (caught) { void room.refetch(); throw caught; }
         }} /> : null}
+      <ExtendDialog path={path} test={test} open={confirm === 'extend'} onClose={() => setConfirm(null)} />
       <ConfirmDialog open={confirm === 'same'} onClose={() => setConfirm(null)} title={`Start ${test.name} now?`} label="Start anyway"
         message={sameVariable(room.data?.same_variable)} onConfirm={() => act('start')} />
       <ConfirmDialog open={confirm === 'stop'} onClose={() => setConfirm(null)} title={`Stop ${test.name}?`} label="Stop test" danger
@@ -160,6 +164,37 @@ function Actions({ game, test, onEdit, onDeleted }: { game: Game; test: Experime
         message="It has never run, so no player is affected."
         onConfirm={async () => { await write(path, { method: 'DELETE' }).catch((error: unknown) => { toastError(error); throw error; }); toast('Draft deleted.'); onDeleted(); }} />
     </div>
+  );
+}
+
+function ExtendDialog({ path, test, open, onClose }: { path: string; test: ExperimentDetail; open: boolean; onClose: () => void }): ReactElement {
+  const { toast } = useNotify();
+  const [days, setDays] = useState('');
+  const [why, setWhy] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const close = () => { setDays(''); setWhy(''); setError(''); onClose(); };
+  const extend = async () => {
+    const wanted = Number(days);
+    if (!Number.isInteger(wanted) || wanted <= test.max_days || wanted > 180) { setError(`Give a whole number of days from ${test.max_days + 1} to 180.`); return; }
+    if (!why.trim()) { setError('Say why it needs to run longer.'); return; }
+    setBusy(true); setError('');
+    try {
+      await write(`${path}/extend`, { method: 'POST', body: JSON.stringify({ max_days: wanted, why }) });
+      toast(`Test now runs up to ${wanted} days.`); close();
+    } catch (caught) { setError(serverMessage(errorMessage(caught))); }
+    finally { setBusy(false); }
+  };
+  return (
+    <DialogShell open={open} onOpenChange={(next) => { if (!next && !busy) close(); }} title={`Extend ${test.name}`}>
+      <form className="panel-form" noValidate onSubmit={(event) => { event.preventDefault(); void extend(); }}>
+        <p>It runs up to {test.max_days} days now. The test is not restarted: players keep their values and the results stay.</p>
+        <Field label="New length (days)" htmlFor="extend-days"><input id="extend-days" type="number" min={test.max_days + 1} max={180} value={days} onChange={(event) => setDays(event.target.value)} /></Field>
+        <Field label="Why" htmlFor="extend-why"><input id="extend-why" maxLength={2000} value={why} onChange={(event) => setWhy(event.target.value)} /></Field>
+        {error ? <FormError error={error} /> : null}
+        <div className="modal-actions"><Button type="button" onClick={close} disabled={busy}>Cancel</Button><Button type="submit" variant="primary" loading={busy} loadingLabel="Extending…">Extend</Button></div>
+      </form>
+    </DialogShell>
   );
 }
 

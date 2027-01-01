@@ -24,7 +24,7 @@ export function SplitStart({ room, starting, open, onClose, onQueue, onStart }: 
     catch (caught) { setError(serverMessage(errorMessage(caught))); setBusy(false); }
   };
   const known = room.tests.some((test) => test.split_days !== null);
-  const late = room.tests.filter((test) => test.split_days !== null && test.split_days > test.max_days);
+  const late = room.tests.filter((test) => test.split_too_long);
   return (
     <DialogShell open={open} onOpenChange={(next) => { if (!next && !busy) onClose(); }} title="Split players between tests?">
       <p>A player is only in one test at a time.</p>

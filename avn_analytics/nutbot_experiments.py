@@ -141,8 +141,10 @@ EXPERIMENT_TOOLS = [
     _tool(
         "plan_experiment",
         "How long a test would take at this game's traffic: the goal metric's current value, "
-        "players needed per variant to detect change_percent, days needed, and the smallest "
-        "change 6 weeks could detect. Call it before proposing any test.",
+        "players needed per variant to detect change_percent, days needed, the share let in on "
+        "day one (ramp_percent), the players per variant with a complete goal by day max_days "
+        "and at the final verdict, and the smallest change 6 weeks could detect. "
+        "Call it before proposing any test.",
         {
             "goal": METRIC,
             "change_percent": {"type": "number", "description": "Relative change, e.g. 10."},
@@ -151,6 +153,7 @@ EXPERIMENT_TOOLS = [
             "variants": {"type": "integer", "minimum": 2, "maximum": 5},
             "enrol": {"type": "string", "enum": ["new", "all"]},
             "include_buyers": {"type": "boolean", "description": "Count players who bought too."},
+            "max_days": {"type": "integer", "description": "The longest length; default 42."},
         },
         ["goal"],
     ),

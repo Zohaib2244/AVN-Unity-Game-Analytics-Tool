@@ -78,8 +78,8 @@ export function abTestsFixture(path: string): unknown {
     case 'experiments/queue/plan': return queuePlan;
     case 'experiments/plan': return { available: false, reason: 'Collect more player data to estimate the duration.' };
     case 'experiments/waiting/room': return { fits: false, same_variable: null, tests: [
-      { id: 'running', name: 'Shorter tutorial', status: 'running', share_percent: 100, split_percent: 50, days: 14, split_days: 28, max_days: 42 },
-      { id: 'waiting', name: 'Longer gap between ads', status: 'draft', share_percent: 100, split_percent: 50, days: 24, split_days: 47, max_days: 42 },
+      { id: 'running', name: 'Shorter tutorial', status: 'running', share_percent: 100, split_percent: 50, days: 14, split_days: 28, max_days: 42, split_too_long: false },
+      { id: 'waiting', name: 'Longer gap between ads', status: 'draft', share_percent: 100, split_percent: 50, days: 24, split_days: 47, max_days: 42, split_too_long: true },
     ] };
     case 'experiment-inbox': return { proposals: [], variable_requests: [] };
     case 'experiment-goals':

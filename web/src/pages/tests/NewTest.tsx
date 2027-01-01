@@ -206,14 +206,14 @@ function GoalStep({ game, draft, update }: StepProps & { game: Game }): ReactEle
 
 function PlanStep({ game, draft, update }: StepProps & { game: Game }): ReactElement {
   const change = Number(draft.change);
-  const body = useDebounced({ goal: draft.goal, change_percent: change > 0 ? change : 10, audience_id: draft.audience || null, share_percent: Number(draft.share) || 100, variants: draft.variants.length, enrol: draft.enrol, include_buyers: draft.includeBuyers });
+  const body = useDebounced({ goal: draft.goal, change_percent: change > 0 ? change : 10, audience_id: draft.audience || null, share_percent: Number(draft.share) || 100, variants: draft.variants.length, enrol: draft.enrol, include_buyers: draft.includeBuyers, max_days: Math.min(180, Math.max(1, Math.round(Number(draft.maxDays)) || 42)) });
   const plan = useRead<Plan>(`${testsPath(game)}/plan`, { body });
   return (
     <>
       <Field label={`Change to detect in ${metricLabel(draft.goal)} (%)`} htmlFor="plan-change"><input id="plan-change" type="number" min={1} max={500} value={draft.change} onChange={(event) => update({ change: event.target.value })} /></Field>
       {plan.data ? (plan.data.available ? <>
         <p className="answer-line">{plan.data.summary}</p>
-        {plan.data.days_needed != null && plan.data.days_needed > Number(draft.maxDays) ? <p className="xp-warning" role="alert"><Tag kind="warn">Too long</Tag> That is more than the longest length of {draft.maxDays} days, so the test would end undecided. Look for a bigger change, a bigger share or a longer length.</p> : null}
+        {plan.data.length_needed != null && plan.data.length_needed > Number(draft.maxDays) ? <p className="xp-warning" role="alert"><Tag kind="warn">Too long</Tag> That is more than the longest length of {draft.maxDays} days, so the test would end undecided. Look for a bigger change, a bigger share or a longer length.</p> : null}
         <Facts rows={[
           ['New players a day', plan.data.new_players_per_day.toLocaleString(undefined, { maximumFractionDigits: 1 })],
           ['Played this week', number(plan.data.active_players_7d)],

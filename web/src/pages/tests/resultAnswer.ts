@@ -1,3 +1,4 @@
+import { whenText } from '@/lib/format';
 import { decisionWords, metricLabel, valueText } from '../experiments/model';
 import type { Experiment, ExperimentDetail } from '../experiments/types';
 
@@ -34,14 +35,15 @@ export function resultAnswer(test: ExperimentDetail, audienceName: string | null
     !leader || goal!.vs_control[variant.id]!.chance_better > goal!.vs_control[leader.id]!.chance_better ? variant : leader
   ), undefined);
   const comparison = best && goal?.vs_control[best.id];
-  const next = test.status === 'ended'
+  const next = test.status === 'finishing' ? `No new players join. The final verdict comes ${test.results_at ? whenText(test.results_at) : 'when they have finished'}.`
+    : test.status === 'ended'
     ? results?.recommended && results.recommended !== control?.id ? 'Review the result before publishing the winning value.' : 'Keep the current values.'
     : test.status === 'paused' ? 'Resume to collect more results, or stop the test.'
     : results?.recommended ? 'The test is ready for a decision.'
     : 'Let the test collect more results.';
   if (!comparison || !best || !control) return {
     lead: test.status === 'ended' ? 'No clear winner' : 'Waiting for enough results',
-    ...(test.status === 'running' ? { confidence: soFar(results?.players ?? 0, test.ramp_until) } : {}),
+    ...(test.status === 'running' || test.status === 'finishing' ? { confidence: soFar(results?.players ?? 0, test.ramp_until) } : {}),
     next,
   };
 

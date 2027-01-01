@@ -19,7 +19,11 @@ from .remote_config import BUCKETS, audit
 
 logger = logging.getLogger(__name__)
 
-ACTIVE = ("running", "paused")
+# Live on players: they keep their variant. A finishing test reached its longest length: it takes
+# no new players and waits for the last ones' goal window, so it no longer holds their place.
+ACTIVE = ("running", "paused", "finishing")
+HOLDING = ("running", "paused")  # takes a share of the players and one of tests_at_once
+MAX_DAYS = 180
 LAYER = "main"  # every test shares one set of buckets: a player is in one test at a time
 RAMP_HOURS = 24
 ENROL_LAG = timedelta(seconds=30)
@@ -91,11 +95,30 @@ def _row(row, result=None):
         "ramp_until": row["ramp_until"],
         "weights": json.loads(row["weights"]) if row["weights"] else None,
     }
+    if row["status"] in ACTIVE:
+        item["ends_at"], item["results_at"] = _ends(row["started_at"], definition)
     if result is not None:
         item["summary"] = result.get("summary")
         item["state"] = result.get("state")
         item["players"] = result.get("players")
     return item
+
+
+def _ends(started_at, definition):
+    """(when a started test stops taking players, when its final verdict comes), both UTC.
+
+    A player's goal is known once the UTC day `horizon` days after the day they joined is over, so
+    the verdict waits that long after the last join. Goals without a window end at once."""
+    closes = datetime.fromisoformat(started_at) + timedelta(days=definition["max_days"])
+    horizon = METRICS[definition["goal"]][2]
+    if not horizon:
+        return timestamp(closes), timestamp(closes)
+    day = closes.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    return timestamp(closes), timestamp(day + timedelta(days=horizon + 1))
+
+
+def _holding(rows):
+    return [row for row in rows if row["status"] in HOLDING]
 
 
 def _rows(storage, game_id, *, active=False):
@@ -124,7 +147,7 @@ def list_experiments(storage, game_id):
     from . import experiment_queue
 
     rows = sorted(_rows(storage, game_id), key=lambda row: row["updated_at"], reverse=True)
-    order = ["running", "paused", "draft", "ended", "decided"]
+    order = ["running", "finishing", "paused", "draft", "ended", "decided"]
     rows.sort(key=lambda row: order.index(row["status"]))
     return {
         "experiments": [_row(row, results.get(row["id"])) for row in rows],
@@ -212,7 +235,7 @@ def serving(storage, game_id):
                 "ramp_until": row["ramp_until"],
                 "ramp_percent": ramp,
                 "audience_id": definition.get("audience_id"),
-                "enrol": "none" if row["status"] == "paused" else definition["enrol"],
+                "enrol": definition["enrol"] if row["status"] == "running" else "none",
                 "variants": variants,
                 "keys": sorted({key for variant in variants for key in variant["values"]}),
                 "remove_when_protected": definition.get("remove_when_protected", True),
@@ -220,6 +243,8 @@ def serving(storage, game_id):
                 or definition.get("audience_id") in buyers,
             }
         )
+        if row["status"] == "finishing":
+            found[-1]["finishing"] = True  # the history tells it apart from a pause
     return found
 
 
@@ -400,22 +425,31 @@ def _repack(storage, active, shares, actor, now):
 def room(storage, game_id, experiment_id, now=None):
     """Can this draft start beside the running tests? If not, the split that makes room, with the
     days each test still needs before and after it. `same_variable` names an undecided test that
-    changes the same variable: shipping that one later would move this one's values."""
+    changes the same variable: shipping that one later would move this one's values. `estimate`
+    says how many players a draft can expect per variant within its longest length, at the share
+    it would start with."""
     from . import experiment_queue
 
     row = get(storage, game_id, experiment_id)
     rows = _rows(storage, game_id)
-    active = [item for item in rows if item["status"] in ACTIVE]
+    active = _holding(rows)
     same = experiment_queue.undecided_on_same(rows, row) if row["status"] == "draft" else None
     same = same and same["name"]
     shares = _split_for(active, row) if row["status"] == "draft" else None
+    plans = {}
+    found = {"fits": shares is None, "tests": [], "same_variable": same}
+    if row["status"] == "draft":
+        definition = json.loads(row["definition"])
+        share = (shares or {}).get(row["id"], definition["share_percent"])
+        found["estimate"] = _estimate(storage, game_id, row, share, now, plans)
     if shares is None:
-        return {"fits": True, "tests": [], "same_variable": same}
-    tests = []
+        return found
+    tests = found["tests"]
     for item in (*active, row):
         definition = json.loads(item["definition"])
         share = definition["share_percent"]
-        days = _days_left(storage, game_id, item, now)
+        days = _days_left(storage, game_id, item, now, plans)
+        after = days(shares[item["id"]])
         tests.append(
             {
                 "id": item["id"],
@@ -424,22 +458,21 @@ def room(storage, game_id, experiment_id, now=None):
                 "share_percent": share,
                 "split_percent": shares[item["id"]],
                 "days": days(share),
-                "split_days": days(shares[item["id"]]),
+                "split_days": after,
                 "max_days": definition["max_days"],
+                "split_too_long": after is not None
+                and _length_needed(after, definition["goal"]) > definition["max_days"],
             }
         )
-    return {"fits": False, "tests": tests, "same_variable": same}
+    return found
 
 
 def _days_left(storage, game_id, row, now=None, plans=None):
     """share percent -> days until this test has the players its plan needs, or None. `plans`
     keeps the estimates of one answer: tests with the same goal and players share theirs."""
     item = _row(row)
-    plans = {} if plans is None else plans
-    same = (item["goal"], item["audience_id"], len(item["variants"]), item["enrol"])
-    if same not in plans:
-        plans[same] = plan_for(storage, game_id, {**item, "share_percent": 100}, now)
-    estimate = plans[same]
+    estimate = _full_plan(storage, game_id, item, now, plans)
+    ramp = _ramp(storage, game_id) if row["status"] == "draft" else 1.0
     if not estimate["available"] or not estimate["players_needed_per_variant"]:
         return lambda share: None
     result = _result(storage, game_id, row["id"])
@@ -452,7 +485,79 @@ def _days_left(storage, game_id, row, now=None, plans=None):
         estimate["active_players_7d"],
         estimate["share_after_holdout"] * share / 100,
         METRICS[item["goal"]][2],
+        ramp,
     )
+
+
+def _full_plan(storage, game_id, item, now, plans):
+    """The plan of a test at all the players. `plans` keeps the estimates of one answer."""
+    plans = {} if plans is None else plans
+    same = (item["goal"], item["audience_id"], len(item["variants"]), item["enrol"])
+    if same not in plans:
+        plans[same] = plan_for(storage, game_id, {**item, "share_percent": 100}, now)
+    return plans[same]
+
+
+def _ramp(storage, game_id):
+    """The share of a new test's players let in on its first day, 0-1."""
+    return remote_config.settings(storage, game_id)["ramp_percent"] / 100
+
+
+def _length_needed(days_needed, goal):
+    """The longest length a test needs to get its players: the days until the verdict, less the
+    follow-up a finishing test gets after it."""
+    horizon = METRICS[goal][2]
+    return days_needed - horizon - 1 if horizon else days_needed
+
+
+def _estimate(storage, game_id, row, share, now, plans):
+    item = _row(row)
+    found = _full_plan(storage, game_id, item, now, plans)
+    if not found["available"]:
+        return {"available": False, "reason": found["reason"]}
+    weights = {variant["id"]: variant["weight"] for variant in item["variants"]}
+    return {
+        "available": True,
+        "players_needed_per_variant": found["players_needed_per_variant"],
+        **_expected(
+            item["enrol"],
+            item["goal"],
+            weights,
+            found["new_players_per_day"],
+            found["active_players_7d"],
+            found["share_after_holdout"] * share / 100,
+            _ramp(storage, game_id),
+            item["max_days"],
+        ),
+    }
+
+
+def _joined(enrol, days, new_per_day, active_week, keep, ramp):
+    """Players expected to have joined after `days` days, the first of them at `ramp`."""
+    if days <= 0:
+        return 0
+    full_days = days - 1 + ramp
+    if enrol == "new":
+        return new_per_day * keep * full_days
+    return active_week * keep * min(1, full_days / 7)
+
+
+def _expected(enrol, goal, weights, new_per_day, active_week, keep, ramp, max_days):
+    """Per variant: who has a complete goal by the end date (joins of the last `horizon` days
+    don't yet), and who has one at the final verdict, once the last players finished."""
+    horizon = METRICS[goal][2]
+    total = sum(weights.values())
+
+    def split(days):
+        joined = _joined(enrol, days, new_per_day, active_week, keep, ramp)
+        return {variant: int(joined * weight / total) for variant, weight in weights.items()}
+
+    return {
+        "ramp_percent": round(ramp * 100),
+        "max_days": max_days,
+        "players_per_variant_by_end": split(max_days - horizon),
+        "players_per_variant_at_verdict": split(max_days),
+    }
 
 
 def _free_range(active, size):
@@ -540,7 +645,7 @@ def start(storage, game_id, experiment_id, actor, now=None, note="", split=None,
         if row["status"] != "draft":
             raise HTTPException(409, "This test has already run")
         Ready(storage, game_id).check(row)
-        active = _rows(storage, game_id, active=True)
+        active = _holding(_rows(storage, game_id))
         shares = _split_for(active, row)
         if shares is not None and split is None:
             names = ", ".join(f"“{other['name']}”" for other in active)
@@ -588,10 +693,11 @@ def start(storage, game_id, experiment_id, actor, now=None, note="", split=None,
         logger.exception("Planner failed for test %s", experiment_id)
         estimate = None
     if estimate and estimate.get("available") and estimate.get("days_needed"):
-        if estimate["days_needed"] > definition["max_days"]:
+        length = _length_needed(estimate["days_needed"], definition["goal"])
+        if length > definition["max_days"]:
             warnings.append(
                 "At the current traffic this test needs about "
-                f"{figure(estimate['days_needed'])} days, "
+                f"{figure(length)} days, "
                 f"longer than its {definition['max_days']}-day limit. It will likely end "
                 "inconclusive unless the change is bigger than planned."
             )
@@ -643,6 +749,95 @@ def stop(storage, game_id, experiment_id, actor, note=""):
         return _row(
             end(storage, game_id, get(storage, game_id, experiment_id), actor, "lead", note)
         )
+
+
+def extend(storage, game_id, experiment_id, max_days, actor, why, via="person", now=None):
+    """Give a running test a longer longest length. Nothing else changes: the config players get,
+    their groups, the first-day ramp and the results stay as they are."""
+    game_id = str(game_id)
+    now = now or datetime.now(UTC)
+    why = str(why or "").strip()
+    if not why:
+        raise HTTPException(400, "Say why the test needs to run longer")
+    with game_lock(game_id):
+        row = get(storage, game_id, experiment_id)
+        status = row["status"]
+        if status in ("ended", "decided"):
+            raise HTTPException(409, "This test has ended, so it can't be extended")
+        if status == "finishing":
+            raise HTTPException(
+                409,
+                "This test reached its length and takes no new players any more, so it can't "
+                "be extended",
+            )
+        if status != "running":
+            hint = " Edit the draft instead." if status == "draft" else ""
+            raise HTTPException(409, f"Only a running test can be extended.{hint}")
+        definition = json.loads(row["definition"])
+        old = definition["max_days"]
+        if max_days <= old:
+            raise HTTPException(
+                400, f"The test already runs up to {old} days; give a longer length than that"
+            )
+        if max_days > MAX_DAYS:
+            raise HTTPException(400, f"A test can run at most {MAX_DAYS} days")
+        row = _write(
+            storage,
+            row,
+            definition=json.dumps({**definition, "max_days": max_days}),
+            updated_at=timestamp(now),
+        )
+        audit(
+            storage,
+            game_id,
+            actor,
+            via,
+            "experiment.extend",
+            experiment_id,
+            {"max_days": old},
+            {"max_days": max_days},
+            why[:2000],
+        )
+        item = _row(row)
+    return {
+        "experiment_id": experiment_id,
+        "old_max_days": old,
+        "max_days": max_days,
+        "ends_at": item["ends_at"],
+        "results_at": item["results_at"],
+    }
+
+
+def _finish(storage, game_id, row, now):
+    """Close a test that reached its longest length to new players, when its goal has a window
+    the last ones still need. Under the game's lock. Returns the row as it now is."""
+    experiment = _row(row)
+    if (
+        row["status"] != "running"
+        or not METRICS[experiment["goal"]][2]
+        or _days_running(experiment, now) < experiment["max_days"]
+    ):
+        return row
+    row = _write(storage, row, status="finishing", updated_at=timestamp(now))
+    audit(
+        storage,
+        game_id,
+        "system",
+        "system",
+        "experiment.finishing",
+        row["id"],
+        None,
+        None,
+        f"Reached its {experiment['max_days']}-day limit; the players in it finish their goal.",
+    )
+    remote_config.refresh(
+        storage, game_id, "system", f"Test {row['name']} stopped taking new players"
+    )
+    return row
+
+
+def _final_due(row, now):
+    return row["status"] == "finishing" and now >= datetime.fromisoformat(_row(row)["results_at"])
 
 
 def decide(storage, game_id, experiment_id, decision, actor):
@@ -1067,6 +1262,12 @@ def compute(storage, game_id, experiment, now=None, prior=None, *, goal_arms=Non
         )
     slices = _slices(experiment, enrolled, per_player, groups)
     state, summary, recommended = _verdict(experiment, metrics, mismatch, now)
+    results_at = experiment.get("results_at")
+    waiting = experiment["status"] == "finishing" and now < datetime.fromisoformat(results_at)
+    if waiting and state != "broken":
+        day = datetime.fromisoformat(results_at)
+        state, recommended = "finishing", None
+        summary = f"No new players join. Final verdict on {day.day} {day:%B} (UTC)."
     return {
         **base,
         "available": True,
@@ -1236,23 +1437,28 @@ def plan_for(storage, game_id, experiment, now=None):
         variants=len(experiment["variants"]),
         enrol=experiment["enrol"],
         include_buyers=bool(experiment.get("include_buyers")),
+        max_days=experiment["max_days"],
     )
     return plan(storage, game_id, query, now)
 
 
-def _days_needed(enrol, players, new_per_day, active_week, keep, horizon):
-    """Days until `players` joined (keep: the share of players let in) and had their follow-up."""
+def _days_needed(enrol, players, new_per_day, active_week, keep, horizon, ramp=1.0):
+    """Days until `players` joined (keep: the share of players let in; ramp: the share of those
+    let in on the first day) and had their follow-up."""
     if enrol == "new":
         inflow = new_per_day * keep
         enrol_days = players / inflow if inflow else None
+        if enrol_days is not None:
+            enrol_days = enrol_days / ramp if enrol_days <= ramp else enrol_days + 1 - ramp
     else:
-        enrol_days = 7 if active_week * keep and active_week * keep >= players else None
+        enough = active_week * keep and active_week * keep >= players
+        enrol_days = 8 - ramp if enough else None
     return None if enrol_days is None else int(round(enrol_days + horizon + 1))
 
 
 def plan(storage, game_id, query, now=None):
-    """How long a test of this goal would take at the game's current traffic, and the smallest
-    change it could detect in its longest allowed run."""
+    """How long a test of this goal would take at the game's current traffic, the players it can
+    expect within `max_days`, and the smallest change it could detect in 42 days."""
     now = now or datetime.now(UTC)
     now_us = int(now.timestamp() * 1_000_000)
     kind, higher, horizon, words = METRICS[query.goal]
@@ -1310,6 +1516,7 @@ def plan(storage, game_id, query, now=None):
         for player in matched.values()
         if player["last_us"] >= now_us - 7 * DAY_US and not (out and player["purchases"] > 0)
     )
+    ramp = values["ramp_percent"] / 100
     needed = experiment_stats.players_needed(
         kind=kind,
         baseline=baseline,
@@ -1318,18 +1525,34 @@ def plan(storage, game_id, query, now=None):
         variants=query.variants,
     )
     days_needed = (
-        _days_needed(query.enrol, needed * query.variants, new_per_day, active_week, keep, horizon)
+        _days_needed(
+            query.enrol, needed * query.variants, new_per_day, active_week, keep, horizon, ramp
+        )
         if needed
         else None
     )
     reachable = (
-        new_per_day * keep * 42 / query.variants
+        _joined("new", 42, new_per_day, active_week, keep, ramp) / query.variants
         if query.enrol == "new"
         else active_week * keep / query.variants
     )
     detectable = experiment_stats.detectable_change(
         kind=kind, baseline=baseline, players_per_variant=reachable, sd=sd
     )
+    expected = _expected(
+        query.enrol,
+        query.goal,
+        dict.fromkeys(("per_variant",), 1),
+        new_per_day,
+        active_week,
+        keep,
+        ramp,
+        query.max_days,
+    )
+    # An even split: one figure per variant.
+    for key in ("players_per_variant_by_end", "players_per_variant_at_verdict"):
+        expected[key] = int(expected[key]["per_variant"] / query.variants)
+    length = None if days_needed is None else _length_needed(days_needed, query.goal)
     return {
         "available": True,
         "goal": query.goal,
@@ -1341,8 +1564,11 @@ def plan(storage, game_id, query, now=None):
         "share_after_holdout": round(keep, 3),
         "players_needed_per_variant": needed,
         "days_needed": days_needed,
+        "length_needed": length,
+        **expected,
         "detectable_change_in_42_days": detectable,
-        "summary": _plan_words(query, words, baseline, kind, needed, days_needed, detectable),
+        "summary": _plan_words(query, words, baseline, kind, needed, days_needed, detectable)
+        + _expected_words(expected, horizon),
     }
 
 
@@ -1379,6 +1605,18 @@ def _plan_words(query, words, baseline, kind, needed, days, detectable):
     if detectable is not None:
         text += f"In 6 weeks it could detect a change of about {detectable * 100:.0f}% or more."
     return text
+
+
+def _expected_words(expected, horizon):
+    days, ramp = expected["max_days"], expected["ramp_percent"]
+    total = expected["players_per_variant_at_verdict"]
+    text = f" In {days} days about {total:,} players per variant can join"
+    if ramp < 100:
+        text += f" (day one lets in {ramp}%)"
+    if horizon:
+        complete = expected["players_per_variant_by_end"]
+        text += f"; {complete:,} of them have a complete goal by day {days}"
+    return text + "."
 
 
 # ---- the worker's turn
@@ -1428,25 +1666,35 @@ def step(storage, game_id, now=None, *, force=False):
         worked |= _repair_snapshot(storage, game_id)
         remote_config._mark_live(storage, game_id)
         worked |= experiment_ai.weekly_review(storage, game_id, now)
-        running = _rows(storage, game_id, active=True)
+        running = [
+            _finish(storage, game_id, row, now) for row in _rows(storage, game_id, active=True)
+        ]
         results = {
             row["experiment_id"]: row
             for row in storage.records.rows("experiment_results", game_id=game_id)
         }
+        throttled = False
         for row in sorted(
-            running, key=lambda row: results.get(row["id"], {}).get("computed_at", "")
+            running,
+            key=lambda row: (
+                not _final_due(row, now),
+                results.get(row["id"], {}).get("computed_at", ""),
+            ),
         ):
             previous = results.get(row["id"])
+            final = _final_due(row, now)
+            if not final and throttled:
+                continue
             if (
                 not force
+                and not final
                 and previous
                 and micros(now) - micros(previous["computed_at"]) < RESULTS_SECONDS * 1_000_000
             ):
                 continue
             _run_result(storage, game_id, row, previous, now)
             worked = True
-            if not force:
-                break
+            throttled = not force and not final
         worked |= experiment_queue.step(storage, game_id, now)
         _last_step[game_id] = clock
         return worked
@@ -1468,7 +1716,7 @@ def _run_result(storage, game_id, row, previous, now):
     _store_result(storage, game_id, row["id"], result, now)
     old_state = json.loads(previous["result"]).get("state") if previous else None
     breaches = _breaches(experiment, result.get("metrics") or {})
-    if breaches and row["status"] == "running":
+    if breaches and row["status"] in ("running", "finishing"):
         variant, _metric, words = breaches[0]
         names = {v["id"]: v["name"] for v in experiment["variants"]}
         message = (
@@ -1490,9 +1738,12 @@ def _run_result(storage, game_id, row, previous, now):
         message = f"“{row['name']}” is ready to decide: {result['summary']}"
         _alert(storage, game_id, row["id"], "decide", message)
         experiment_ai.trigger(storage, game_id, "decision", message, experiment_id=row["id"])
-    if row["status"] != "running":
+    if row["status"] not in ("running", "finishing"):
         return
-    if _days_running(experiment, now) >= experiment["max_days"]:
+    # A finishing test ends when its last players are done; one whose goal has no window, at once.
+    if _final_due(row, now) or (
+        row["status"] == "running" and _days_running(experiment, now) >= experiment["max_days"]
+    ):
         end(storage, game_id, row, "time limit", "max_days", via="system", now=now)
         _alert(
             storage,
@@ -1501,6 +1752,8 @@ def _run_result(storage, game_id, row, previous, now):
             "max_days",
             f"“{row['name']}” reached its {experiment['max_days']}-day limit.",
         )
+    elif row["status"] == "finishing":
+        return
     elif experiment_queue.makes_room(storage, game_id, row, result):
         end(
             storage,

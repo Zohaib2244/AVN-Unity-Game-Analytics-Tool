@@ -66,13 +66,13 @@ export type ExperimentDefinition = {
   goal: MetricName; guardrails: Guardrail[]; enrol: 'new' | 'all'; kind: 'ab' | 'bandit'; min_days: number; max_days: number;
   loss_threshold?: number; remove_when_protected: boolean; include_buyers?: boolean; use_learnings: boolean;
 };
-export type TestStatus = 'draft' | 'running' | 'paused' | 'ended' | 'decided';
-export type ResultState = 'waiting' | 'collecting' | 'winner' | 'control_wins' | 'inconclusive' | 'broken';
+export type TestStatus = 'draft' | 'running' | 'finishing' | 'paused' | 'ended' | 'decided';
+export type ResultState = 'waiting' | 'collecting' | 'winner' | 'control_wins' | 'inconclusive' | 'broken' | 'finishing';
 export type Decision = { outcome: 'shipped' | 'shipped_to_audience' | 'kept_control'; variant: string; audience_id: string | null; note: string; by: string; at: string };
 export type Experiment = ExperimentDefinition & {
   id: string; status: TestStatus; created_by: string; via: string; created_at: string; updated_at: string;
   started_at: string | null; started_by: string | null; ended_at: string | null; ended_by: string | null; end_reason: string | null;
-  decision: Decision | null; ramp_until: string | null; weights: Record<string, number> | null;
+  decision: Decision | null; ramp_until: string | null; ends_at?: string; results_at?: string; weights: Record<string, number> | null;
   summary?: string | null; state?: ResultState | null; players?: number | null;
 };
 export type Comparison = { control: number; variant: number; difference: number; low: number; high: number; relative: number | null; chance_better: number; expected_loss: number; standard_error: number };
@@ -81,7 +81,7 @@ export type MetricResult = {
   players: Record<string, number>; capped_at: Record<string, number>; vs_control: Record<string, Comparison>;
 };
 /** Whether a draft fits beside the running tests; when it doesn't, the split that makes room. */
-export type RoomTest = { id: string; name: string; status: string; share_percent: number; split_percent: number; days: number | null; split_days: number | null; max_days: number };
+export type RoomTest = { id: string; name: string; status: string; share_percent: number; split_percent: number; days: number | null; split_days: number | null; max_days: number; split_too_long: boolean };
 export type Room = { fits: boolean; tests: RoomTest[]; same_variable: string | null };
 export type Slice = { dimension: string; value: string; players: number; values: Record<string, number | null>; best_variant: string | null; chance_better: number | null };
 export type Results = {
@@ -101,7 +101,7 @@ export type Plan =
   | { available: false; reason: string }
   | {
     available: true; goal: MetricName; words: string; baseline: number; sample_players: number; new_players_per_day: number;
-    active_players_7d: number; share_after_holdout: number; players_needed_per_variant: number | null; days_needed: number | null;
+    active_players_7d: number; share_after_holdout: number; players_needed_per_variant: number | null; days_needed: number | null; length_needed: number | null;
     detectable_change_in_42_days: number | null; summary: string;
   };
 

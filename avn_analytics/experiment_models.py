@@ -349,6 +349,11 @@ class ExperimentStart(ExperimentAction):
     split: dict[str, float] | None = None
 
 
+class ExperimentExtend(Strict):
+    max_days: int = Field(ge=1, le=180)
+    why: Text
+
+
 class QueueOrder(Strict):
     ids: list[Annotated[str, Field(max_length=32)]] = Field(max_length=50)
 
@@ -367,6 +372,7 @@ class PlanQuery(Strict):
     variants: int = Field(default=2, ge=2, le=5)
     enrol: Literal["new", "all"] = "new"
     include_buyers: bool = False
+    max_days: int = Field(default=42, ge=1, le=180)  # the longest length the test would have
 
 
 # ---- goals, proposals, learnings, profiles

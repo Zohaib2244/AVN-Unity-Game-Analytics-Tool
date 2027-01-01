@@ -3,7 +3,8 @@
 The order is one record (`rc_settings`, key `experiment_queue`), so every change to it is a single
 write. A queued test stays a draft until it starts. Three rules keep the queue honest:
 
-- A test starts only when fewer than `tests_at_once` tests are running or paused, and it passes
+- A test starts only when fewer than `tests_at_once` tests are running or paused (a finishing one
+  takes no new players and does not count), and it passes
   every check a person's start would. One that can't start yet is passed over, with the reason
   shown, so it never holds up the ones behind it.
 - A test never starts while another undecided test changes the same variable: shipping that one
@@ -138,7 +139,7 @@ class _Game:
         self.game_id = game_id
         self.settings = remote_config.settings(storage, game_id)
         self.rows = experiments._rows(storage, game_id)
-        self.active = [row for row in self.rows if row["status"] in experiments.ACTIVE]
+        self.active = experiments._holding(self.rows)
         self.waiting = _waiting(storage, game_id, self.rows)
         self.ready = experiments.Ready(storage, game_id) if self.waiting else None
 

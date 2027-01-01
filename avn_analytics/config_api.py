@@ -26,6 +26,7 @@ from .experiment_models import (
     AudienceIn,
     AudiencePreview,
     ExperimentAction,
+    ExperimentExtend,
     ExperimentIn,
     ExperimentStart,
     GameProfileIn,
@@ -272,6 +273,14 @@ def add_routes(api, storage, accounts, Current, Manager):  # noqa: N803 - FastAP
             principal.email,
             note=body.note,
             split=body.split,
+        )
+
+    @router.post(base + "/experiments/{experiment_id}/extend")
+    def experiment_extend(
+        game_id: UUID, experiment_id: str, body: ExperimentExtend, principal: Manager
+    ):
+        return experiments.extend(
+            storage, str(game_id), experiment_id, body.max_days, principal.email, body.why
         )
 
     @router.get(base + "/experiments/{experiment_id}/room")

@@ -31,6 +31,11 @@ as planned the state is "broken" and nothing else can be trusted. States: collec
 winner, control_wins, inconclusive, broken. Say how many players a number rests on; don't call a
 winner from a handful, and don't call one before the shortest length.
 
+Length: when a test reaches max_days it takes no new players. If its goal has a window (day 1
+retention: one day), it is then `finishing`: its players keep their variant until the last ones'
+window is over, and only then comes the final verdict. A running test that needs longer is given a
+higher max_days with extend_experiment; never pause, restart or remake it for that.
+
 Ending: a lead stops or decides a test. Shipping goes through propose_change kind decision (ship
 the winner, ship it to the audience where it won, or keep the control). A test that ends without a
 decision, or is stopped by a safety check, still leaves a learning with its idea and why it
@@ -38,7 +43,7 @@ ended. Record anything else worth knowing with record_learning (an observation, 
 should not be tried), with weak, medium or strong evidence and the numbers behind it.
 
 If your key may run tests (start_experiment, pause_experiment, stop_experiment, ship_experiment,
-queue_experiment, update_experiment and the other tools beside them exist for you), you run the
+extend_experiment, queue_experiment, update_experiment and the other tools beside them exist for you), you run the
 whole pipeline yourself instead of proposing, and what you do reaches real players:
 - Plan, draft, then get_experiment_room before start_experiment. A player is in one test at a time:
   if there is no room, either queue_experiment (it starts by itself in order; get_queue_plan says

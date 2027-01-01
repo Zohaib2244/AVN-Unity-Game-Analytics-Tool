@@ -157,7 +157,7 @@ function TestRow({ game, test, draft, audience, audienceNames }: { game: Game; t
   const days = test.started_at ? daysRunning(test.started_at, test.ended_at) : null;
   return (
     <tr>
-      <td><Link className="xp-name" to={gamePath(game, 'tests')} search={{ test: test.id }}>{test.name}</Link>{test.via === 'ai' ? <> <Tag kind="accent">AI</Tag></> : null}{test.status === 'paused' ? <> <Tag kind="warn">{STATUS_WORDS.paused}</Tag></> : null}</td>
+      <td><Link className="xp-name" to={gamePath(game, 'tests')} search={{ test: test.id }}>{test.name}</Link>{test.via === 'ai' ? <> <Tag kind="accent">AI</Tag></> : null}{test.status === 'paused' ? <> <Tag kind="warn">{STATUS_WORDS.paused}</Tag></> : null}{test.status === 'finishing' && test.state !== 'finishing' && !safety ? <> <Tag kind="info">{STATUS_WORDS.finishing}</Tag></> : null}</td>
       <td data-label="Goal">{metricLabel(test.goal)}</td>
       <td data-label="Who">{whoWords(test.share_percent, audience, test.enrol)}</td>
       {draft ? <QueueCell game={game} test={test} /> : <>
